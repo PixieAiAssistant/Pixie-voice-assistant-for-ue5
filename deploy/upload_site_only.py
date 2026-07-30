@@ -33,11 +33,18 @@ def main() -> None:
 
     sftp = client.open_sftp()
     try:
-        for name in os.listdir(LOCAL_SITE_DIR):
-            local_path = os.path.join(LOCAL_SITE_DIR, name)
-            if os.path.isfile(local_path):
-                remote_path = f"{REMOTE_SITE_DIR}/{name}"
-                print(f"[*] {local_path} -> {remote_path}")
+        for root, dirs, files in os.walk(LOCAL_SITE_DIR):
+            for name in files:
+                local_path = os.path.join(root, name)
+                rel_path = os.path.relpath(local_path, LOCAL_SITE_DIR)
+                remote_path = f"{REMOTE_SITE_DIR}/{rel_path.replace(os.sep, '/')}"
+                # Создаём удалённую директорию, если нужно
+                remote_dir = os.path.dirname(remote_path)
+                try:
+                    sftp.stat(remote_dir)
+                except FileNotFoundError:
+                    sftp.mkdir(remote_dir)
+                print(f"[*] {rel_path} -> {remote_path}")
                 sftp.put(local_path, remote_path)
     finally:
         sftp.close()

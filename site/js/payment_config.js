@@ -4,19 +4,12 @@
  * Все ссылки на платёжные провайдеры задаются здесь и динамически
  * подставляются в DOM при загрузке страницы. Это позволяет:
  * 1. Менять ссылки в одном месте
- * 2. Не светить их в HTML (защита от парсинга)
- * 3. Скрипты и URL платежей не зашиты в код
+ * 2. Скрипты и URL платежей не зашиты в код
  */
 const PIXIE_PAYMENT_CONFIG = {
-  lava: {
-    monthly: "https://app.lava.top/YOUR_PRODUCT_MONTHLY",
-    yearly: "https://app.lava.top/YOUR_PRODUCT_YEARLY",
-  },
-  nowpayments: {
-    crypto: "https://nowpayments.io/payment/?YOUR_NOWPAYMENTS_LINK",
-  },
-  // Базовый URL успешной оплаты (куда редиректит платёжка)
-  successUrl: "https://pixie-ai.pro/success.html",
+    lava_monthly: "https://app.lava.top/products/cb23c364-dfb4-43b1-ae98-5805216c63d0",
+    lava_yearly: "https://app.lava.top/products/3e35ab00-cacd-4418-8dcb-bcf71dbf96c0",
+    successUrl: "https://pixie-ai.pro/success.html"
 };
 
 /**
@@ -28,9 +21,8 @@ function applyPaymentLinks() {
     const key = el.getAttribute("data-payment-key");
     let url = null;
 
-    if (key === "lava_monthly") url = PIXIE_PAYMENT_CONFIG.lava.monthly;
-    else if (key === "lava_yearly") url = PIXIE_PAYMENT_CONFIG.lava.yearly;
-    else if (key === "nowpayments_crypto") url = PIXIE_PAYMENT_CONFIG.nowpayments.crypto;
+    if (key === "lava_monthly") url = PIXIE_PAYMENT_CONFIG.lava_monthly;
+    else if (key === "lava_yearly") url = PIXIE_PAYMENT_CONFIG.lava_yearly;
 
     if (url) {
       el.setAttribute("href", url);

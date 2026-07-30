@@ -3,237 +3,265 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Pixie — AI Assistant for Game Developers & Power Users</title>
+<title>Pixie — AI Voice Assistant for Game Developers & Power Users</title>
 <meta name="description" content="Pixie is a voice-controlled AI assistant for Windows and Unreal Engine 5. Control your PC and UE5 projects hands-free.">
-<link rel="icon" href="favicon.ico">
+<link rel="icon" type="image/png" href="assets/pixie-ai-icon.png">
+<link rel="apple-touch-icon" href="assets/pixie-ai-icon.png">
 <style>
-  :root {
-    --bg: #0d0f14;
-    --bg-alt: #14171f;
-    --card: #1b1f2a;
-    --accent: #8b5cf6;
-    --accent-2: #22d3ee;
-    --text: #e5e7eb;
-    --text-dim: #9ca3af;
-    --border: #2a2f3d;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: var(--bg);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    line-height: 1.6;
-  }
-  a { color: var(--accent-2); text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  .container { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  line-height: 1.6;
+  color: var(--text);
+  position: relative;
+}
 
-  header.hero {
-    background: radial-gradient(ellipse at top, rgba(139,92,246,0.25), transparent 60%), var(--bg);
-    padding: 100px 0 80px;
-    text-align: center;
-    border-bottom: 1px solid var(--border);
-  }
-  header.hero h1 {
-    font-size: 3rem;
-    font-weight: 800;
-    letter-spacing: -0.02em;
-    background: linear-gradient(90deg, var(--accent), var(--accent-2));
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-  }
-  header.hero p.subtitle {
-    font-size: 1.25rem;
-    color: var(--text-dim);
-    margin-top: 16px;
-    max-width: 640px;
-    margin-inline: auto;
-  }
-  .cta-row { margin-top: 36px; display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; }
-  .btn {
-    display: inline-block;
-    padding: 14px 28px;
-    border-radius: 10px;
-    font-weight: 600;
-    font-size: 1rem;
-    transition: transform .15s ease, box-shadow .15s ease;
-  }
-  .btn:hover { transform: translateY(-2px); text-decoration: none; }
-  .btn-primary {
-    background: linear-gradient(90deg, var(--accent), var(--accent-2));
-    color: #0d0f14;
-    box-shadow: 0 8px 24px rgba(139,92,246,0.35);
-  }
-  .btn-secondary {
-    background: transparent;
-    color: var(--text);
-    border: 1px solid var(--border);
-  }
+:root {
+  --bg: #0b0d12;
+  --bg-alt: #111318;
+  --card-bg: rgba(20,23,30,0.85);
+  --card-border: rgba(255,255,255,0.06);
+  --accent: #8b5cf6;
+  --accent-2: #22d3ee;
+  --accent-glow: rgba(139,92,246,0.25);
+  --text: #e2e8f0;
+  --text-dim: #94a3b8;
+  --text-on-accent: #0b0d12;
+  --border: #1e2230;
+  --shadow: 0 8px 32px rgba(0,0,0,0.4);
+  --shadow-hover: 0 16px 48px rgba(0,0,0,0.6);
+  --badge-free-bg: rgba(16,185,129,0.15);
+  --badge-free-text: #34d399;
+  --badge-pro-bg: rgba(139,92,246,0.15);
+  --badge-pro-text: #a78bfa;
+  --input-bg: #1a1d2a;
+  --success: #34d399;
+  --error: #f87171;
+  --warning: #fbbf24;
+}
 
-  section { padding: 80px 0; }
-  section.alt { background: var(--bg-alt); }
-  h2 { font-size: 2rem; text-align: center; margin-bottom: 12px; }
-  p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; margin: 0 auto 48px; }
+a { color: var(--accent-2); text-decoration: none; transition: opacity .2s; }
+a:hover { opacity: 0.8; }
+.container { max-width: 1120px; margin: 0 auto; padding: 0 24px; width: 100%; }
+h2 { font-size: 2.25rem; font-weight: 800; text-align: center; margin-bottom: 12px; letter-spacing: -0.03em; }
+p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; margin: 0 auto 48px; font-size: 1.1rem; }
 
-  .features-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: 24px;
-  }
-  .feature-card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 28px;
-  }
-  .feature-card .icon { font-size: 2rem; margin-bottom: 12px; }
-  .feature-card h3 { font-size: 1.15rem; margin-bottom: 8px; }
-  .feature-card p { color: var(--text-dim); font-size: 0.95rem; }
-  .badge {
-    display: inline-block;
-    font-size: 0.7rem;
-    font-weight: 700;
-    padding: 2px 8px;
-    border-radius: 6px;
-    margin-left: 8px;
-    vertical-align: middle;
-  }
-  .badge-free { background: #10b98122; color: #34d399; }
-  .badge-pro { background: #8b5cf622; color: #a78bfa; }
+/* ===== SLIDES — Apple Fade + Micro-Scale ===== */
+.slide {
+  position: fixed; inset: 0; width: 100vw; height: 100vh;
+  display: flex; align-items: center; justify-content: center;
+  overflow: hidden; z-index: 1;
+  opacity: 0; transform: scale(0.96);
+  pointer-events: none; visibility: hidden;
+  background: var(--bg);
+  transition: opacity 0.75s cubic-bezier(0.16, 1, 0.3, 1),
+              transform 0.75s cubic-bezier(0.16, 1, 0.3, 1),
+              visibility 0.75s;
+  will-change: transform, opacity;
+}
+.slide.active {
+  opacity: 1; transform: scale(1);
+  pointer-events: all; visibility: visible;
+  z-index: 5;
+}
+.slide.alt { background: var(--bg-alt); }
 
-  .pricing-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: 24px;
-    max-width: 800px;
-    margin: 0 auto;
-  }
-  .price-card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 36px 28px;
-    text-align: center;
-    position: relative;
-  }
-  .price-card.featured { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 20px 40px rgba(139,92,246,0.15); }
-  .price-card .plan-name { font-size: 1.1rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; }
-  .price-card .price { font-size: 2.75rem; font-weight: 800; margin: 12px 0; }
-  .price-card .price span { font-size: 1rem; color: var(--text-dim); font-weight: 400; }
-  .price-card ul { list-style: none; margin: 24px 0; text-align: left; color: var(--text-dim); font-size: 0.95rem; }
-  .price-card ul li { padding: 6px 0; }
-  .price-card ul li::before { content: "✓ "; color: #34d399; font-weight: 700; }
-  .save-tag { position: absolute; top: -12px; right: 20px; background: var(--accent); color: #0d0f14; font-size: 0.75rem; font-weight: 700; padding: 4px 10px; border-radius: 8px; }
+/* ===== HERO ===== */
+#slide-hero { overflow: hidden; }
+.hero-art-container {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  display: flex; align-items: center; justify-content: center;
+  pointer-events: none; z-index: 0;
+  -webkit-mask-image: radial-gradient(circle at center, rgba(0,0,0,1) 35%, rgba(0,0,0,0) 75%);
+  mask-image: radial-gradient(circle at center, rgba(0,0,0,1) 35%, rgba(0,0,0,0) 75%);
+  filter: drop-shadow(0 0 40px rgba(138, 92, 246, 0.25));
+}
+.hero-art-container img {
+  width: 100%; height: 100%;
+  object-fit: cover;
+  mix-blend-mode: lighten;
+  opacity: 0.9;
+  user-select: none; -webkit-user-drag: none;
+}
+.hero-art-container::after {
+  content: ''; position: absolute; inset: 0;
+  background: radial-gradient(circle at center, var(--accent-glow) 0%, transparent 60%);
+  opacity: 0.45; pointer-events: none;
+}
+.nowrap { white-space: nowrap; }
+#slide-hero::before {
+  content: ''; position: absolute; inset: 0;
+  background: radial-gradient(ellipse at center, transparent 0%, var(--bg) 100%);
+  opacity: 0.85; pointer-events: none; z-index: 0;
+}
+#slide-hero::after {
+  content: ''; position: absolute; inset: 0;
+  background: radial-gradient(circle at 50% 30%, var(--accent-glow) 0%, transparent 60%);
+  opacity: 0.3; pointer-events: none; z-index: 0;
+}
+.hero-glass {
+  background: rgba(10, 10, 18, 0.75); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255,255,255,0.12); padding: 2rem; border-radius: 20px;
+  max-width: 760px; margin: 0 auto; text-align: center; position: relative; z-index: 1;
+}
+.hero-glass p.subtitle { font-size: 1.25rem; color: rgba(255,255,255,0.85); line-height: 1.7; margin-bottom: 24px; }
+.cta-row { display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; }
 
-  .faq-item {
-    border-bottom: 1px solid var(--border);
-    padding: 20px 0;
-  }
-  .faq-item h3 { font-size: 1.05rem; margin-bottom: 8px; }
-  .faq-item p { color: var(--text-dim); font-size: 0.95rem; }
+/* ===== BUTTONS ===== */
+.btn {
+  display: inline-flex; align-items: center; gap: 8px; padding: 14px 32px; border-radius: 14px;
+  font-weight: 600; font-size: 1rem; cursor: pointer; border: none;
+  transition: transform .2s ease, box-shadow .2s ease, background .2s ease; text-decoration: none;
+}
+.btn:hover { transform: translateY(-3px); }
+.btn:active { transform: translateY(-1px); }
+.btn-primary {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--text-on-accent);
+  box-shadow: 0 8px 24px var(--accent-glow);
+}
+.btn-primary:hover { box-shadow: 0 12px 36px var(--accent-glow); }
+.btn-secondary {
+  background: rgba(255,255,255,0.1); color: #fff; border: 1px solid rgba(255,255,255,0.2);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+}
+.btn-secondary:hover { background: rgba(255,255,255,0.18); }
 
-  .lost-key-box {
-    max-width: 480px;
-    margin: 0 auto;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 32px;
-    text-align: center;
-  }
-  .lost-key-box input {
-    width: 100%;
-    padding: 12px 14px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--text);
-    margin: 16px 0;
-    font-size: 1rem;
-  }
-  .lost-key-box #lostKeyStatus { font-size: 0.9rem; margin-top: 12px; min-height: 1.2em; }
+/* ===== FEATURES ===== */
+.features-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px; }
+.feature-card {
+  background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 18px;
+  padding: 32px 28px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  transition: transform .25s ease, box-shadow .25s ease;
+}
+.feature-card:hover { transform: translateY(-4px); box-shadow: var(--shadow-hover); }
+.feature-card .icon { font-size: 2rem; margin-bottom: 14px; }
+.feature-card h3 { font-size: 1.15rem; margin-bottom: 10px; font-weight: 700; }
+.feature-card p { color: var(--text-dim); font-size: 0.95rem; line-height: 1.7; }
+.badge { display: inline-block; font-size: 0.65rem; font-weight: 700; padding: 3px 10px; border-radius: 20px; margin-left: 8px; vertical-align: middle; letter-spacing: 0.02em; text-transform: uppercase; }
+.badge-free { background: var(--badge-free-bg); color: var(--badge-free-text); }
+.badge-pro { background: var(--badge-pro-bg); color: var(--badge-pro-text); }
 
-  .download-box {
-    text-align: center;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 48px;
-    max-width: 640px;
-    margin: 0 auto;
-  }
+/* ===== PRICING ===== */
+.pricing-grid { display: grid; grid-template-columns: repeat(2, minmax(280px, 380px)); justify-content: center; align-items: stretch; gap: 2rem; margin: 0 auto; }
+.price-card {
+  background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 20px;
+  padding: 40px 32px; text-align: center; position: relative;
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  transition: transform .25s ease, box-shadow .25s ease;
+  display: flex; flex-direction: column; height: 100%; justify-content: space-between;
+}
+.price-card:hover { transform: translateY(-4px); box-shadow: var(--shadow-hover); }
+.price-card.featured { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow); background: linear-gradient(135deg, var(--card-bg), rgba(139,92,246,0.04)); }
+.price-card .plan-name { font-size: 1rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.08em; font-weight: 600; }
+.price-card .price { font-size: 3rem; font-weight: 800; margin: 16px 0; letter-spacing: -0.02em; }
+.price-card .price span { font-size: 1rem; color: var(--text-dim); font-weight: 400; }
+.price-card ul { list-style: none; margin: 28px 0; text-align: left; color: var(--text-dim); font-size: 0.95rem; flex-grow: 1; margin-bottom: 2rem; }
+.price-card ul li { padding: 8px 0; display: flex; align-items: center; gap: 8px; }
+.price-card ul li::before { content: "\2713"; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: var(--badge-free-bg); color: var(--badge-free-text); font-size: 0.7rem; font-weight: 700; flex-shrink: 0; }
+.price-card .btn { margin-top: auto; align-self: center; width: 100%; }
+.save-tag { position: absolute; top: -13px; right: 24px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--text-on-accent); font-size: 0.75rem; font-weight: 700; padding: 5px 14px; border-radius: 20px; letter-spacing: 0.02em; box-shadow: 0 4px 12px var(--accent-glow); }
 
-  footer {
-    padding: 40px 0;
-    text-align: center;
-    color: var(--text-dim);
-    font-size: 0.9rem;
-    border-top: 1px solid var(--border);
-  }
-  footer a { margin: 0 10px; }
+/* ===== GLASS BOX ===== */
+.glass-box { max-width: 520px; margin: 0 auto; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 20px; padding: 40px 36px; text-align: center; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: var(--shadow); }
+.glass-box input { width: 100%; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--border); background: var(--input-bg); color: var(--text); margin: 20px 0; font-size: 1rem; outline: none; transition: border-color .2s ease, box-shadow .2s ease; }
+.glass-box input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+.glass-box #lostKeyStatus { font-size: 0.9rem; margin-top: 14px; min-height: 1.4em; }
+.glass-box .btn { width: 100%; justify-content: center; }
+
+/* ===== FAQ ===== */
+.faq-item { border-bottom: 1px solid var(--border); padding: 20px 0; max-width: 720px; margin: 0 auto; }
+.faq-item:last-child { border-bottom: none; }
+.faq-item h3 { font-size: 1.05rem; margin-bottom: 8px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.faq-item h3::before { content: "?"; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: var(--badge-pro-bg); color: var(--badge-pro-text); font-size: 0.8rem; font-weight: 700; flex-shrink: 0; }
+.faq-item p { color: var(--text-dim); font-size: 0.95rem; line-height: 1.7; }
+
+/* ===== DOWNLOAD SECTION FOOTER ===== */
+.download-footer { margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--border); }
+.download-footer p { color: var(--text-dim); font-size: 0.9rem; }
+.download-footer a { margin: 0 12px; color: var(--accent-2); }
+
+/* ===== NAVIGATION DOTS ===== */
+#nav-dots {
+  position: fixed; right: 20px; top: 50%; transform: translateY(-50%);
+  z-index: 30; display: flex; flex-direction: column; gap: 14px;
+}
+.nav-dot-wrapper { position: relative; display: flex; align-items: center; }
+.nav-dot {
+  width: 12px; height: 12px; border-radius: 50%;
+  background: var(--text-dim); opacity: 0.4; cursor: pointer;
+  transition: opacity .3s ease, transform .3s ease, background .3s ease;
+  border: none; padding: 0; position: relative; z-index: 1;
+}
+.nav-dot.active { opacity: 1; background: var(--accent); transform: scale(1.3); box-shadow: 0 0 12px var(--accent-glow); }
+.nav-dot:hover { opacity: 0.7; }
+.nav-dot-tooltip {
+  position: absolute; right: 28px; white-space: nowrap;
+  background: rgba(20, 20, 35, 0.85); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  padding: 4px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1);
+  font-size: 0.8rem; color: var(--text); opacity: 0; pointer-events: none;
+  transition: opacity .25s ease, transform .25s ease; transform: translateX(8px);
+}
+.nav-dot-wrapper:hover .nav-dot-tooltip,
+.nav-dot.active + .nav-dot-tooltip { opacity: 1; transform: translateX(0); }
+
+/* ===== RESPONSIVE ===== */
+@media (max-width: 768px) {
+  h2 { font-size: 1.75rem; }
+  .pricing-grid { grid-template-columns: minmax(280px, 380px); }
+  .price-card { padding: 28px 20px; }
+  .price-card .price { font-size: 2.5rem; }
+  .glass-box { padding: 28px 20px; }
+  .hero-glass { padding: 1.5rem; margin: 0 16px; }
+  .hero-glass p.subtitle { font-size: 1.1rem; }
+}
+@media (max-width: 480px) {
+  .btn { padding: 12px 24px; font-size: 0.9rem; }
+  h2 { font-size: 1.5rem; }
+}
 </style>
 </head>
 <body>
 
-<header class="hero">
-  <div class="container">
-    <h1>Pixie</h1>
-    <p class="subtitle">A voice-controlled AI assistant for Windows &amp; Unreal Engine 5 developers.
-    Talk to your PC. Talk to your engine.</p>
-    <div class="cta-row">
-      <a href="#pricing" class="btn btn-primary">Get Pixie Pro</a>
-      <a href="#download" class="btn btn-secondary">Download Free</a>
-    </div>
-  </div>
-</header>
+<nav id="nav-dots"></nav>
 
-<section id="features">
-  <div class="container">
-    <h2>What Pixie can do</h2>
-    <p class="section-lead">One voice assistant, two tiers. Free covers full Windows control.
-    Pro unlocks deep Unreal Engine 5 integration.</p>
-    <div class="features-grid">
-      <div class="feature-card">
-        <div class="icon">🖥️</div>
-        <h3>Full Windows control <span class="badge badge-free">Free</span></h3>
-        <p>Open apps, type text, press hotkeys, manage files, run terminal commands — all hands-free, by voice.</p>
-      </div>
-      <div class="feature-card">
-        <div class="icon">🗣️</div>
-        <h3>Natural voice interaction <span class="badge badge-free">Free</span></h3>
-        <p>Powered by Gemini Live API — low-latency, casual, gamer-friendly conversation, not robotic commands.</p>
-      </div>
-      <div class="feature-card">
-        <div class="icon">🎨</div>
-        <h3>Customizable assistant <span class="badge badge-free">Free</span></h3>
-        <p>Rename your assistant, pick a voice, switch language — all via a simple config.json.</p>
-      </div>
-      <div class="feature-card">
-        <div class="icon">🎬</div>
-        <h3>Unreal Engine actor &amp; scene control <span class="badge badge-pro">Pro</span></h3>
-        <p>Find, spawn, move, delete and inspect actors on the level by voice. No manual clicking through Outliner.</p>
-      </div>
-      <div class="feature-card">
-        <div class="icon">🧩</div>
-        <h3>Blueprint editing <span class="badge badge-pro">Pro</span></h3>
-        <p>Read and modify Blueprint components and Class Defaults, compile and save — straight from voice commands.</p>
-      </div>
-      <div class="feature-card">
-        <div class="icon">🎥</div>
-        <h3>Camera &amp; recipe library <span class="badge badge-pro">Pro</span></h3>
-        <p>One-shot camera mode switching (first/third person, horizon fix) plus a curated Python recipe library for UE 5.8.</p>
+<!-- SLIDE 0: HERO -->
+<section id="slide-hero" class="slide active" data-index="0">
+  <div class="hero-art-container">
+    <img src="assets/pixie-ai-main.png" alt="" draggable="false">
+  </div>
+  <div class="container" style="text-align:center;">
+    <div class="hero-glass">
+      <p class="subtitle">A voice-controlled AI assistant for <span class="nowrap">Windows & Unreal Engine 5</span> developers. Talk to your PC. Talk to your engine.</p>
+      <div class="cta-row">
+        <a class="btn btn-primary" data-nav="1">Get Pixie Pro</a>
+        <a class="btn btn-secondary" data-nav="3">Download Free</a>
       </div>
     </div>
   </div>
 </section>
 
-<section id="pricing" class="alt">
+<!-- SLIDE 1: FEATURES -->
+<section id="slide-features" class="slide" data-index="1">
+  <div class="container">
+    <h2>What Pixie can do</h2>
+    <p class="section-lead">One voice assistant, two tiers. Free covers full Windows control. Pro unlocks deep Unreal Engine 5 integration.</p>
+    <div class="features-grid">
+      <div class="feature-card"><div class="icon">🖥️</div><h3>Full Windows control <span class="badge badge-free">Free</span></h3><p>Open apps, type text, press hotkeys, manage files, run terminal commands — all hands-free, by voice.</p></div>
+      <div class="feature-card"><div class="icon">🗣️</div><h3>Natural voice interaction <span class="badge badge-free">Free</span></h3><p>Powered by Gemini Live API — low-latency, casual, gamer-friendly conversation, not robotic commands.</p></div>
+      <div class="feature-card"><div class="icon">🎨</div><h3>Customizable assistant <span class="badge badge-free">Free</span></h3><p>Rename your assistant, pick a voice, switch language — all via a simple config.json.</p></div>
+      <div class="feature-card"><div class="icon">🎬</div><h3>Unreal Engine actor & scene control <span class="badge badge-pro">Pro</span></h3><p>Find, spawn, move, delete and inspect actors on the level by voice. No manual clicking through Outliner.</p></div>
+      <div class="feature-card"><div class="icon">🧩</div><h3>Blueprint editing <span class="badge badge-pro">Pro</span></h3><p>Read and modify Blueprint components and Class Defaults, compile and save — straight from voice commands.</p></div>
+      <div class="feature-card"><div class="icon">🎥</div><h3>Camera & recipe library <span class="badge badge-pro">Pro</span></h3><p>One-shot camera mode switching (first/third person, horizon fix) plus a curated Python recipe library for UE 5.8.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- SLIDE 2: PRICING -->
+<section id="slide-pricing" class="slide alt" data-index="2">
   <div class="container">
     <h2>Pricing</h2>
-    <p class="section-lead">No trial, no subscription tricks. Your key is shown right on this site immediately
-    after payment — and also sent to your email as a backup.</p>
-
+    <p class="section-lead">No trial, no subscription tricks. Your key is shown right on this site immediately after payment — and also sent to your email as a backup.</p>
     <div class="pricing-grid">
       <div class="price-card">
         <div class="plan-name">Monthly</div>
@@ -243,7 +271,7 @@
           <li>Full UE5 Pro toolset</li>
           <li>Priority email support</li>
         </ul>
-        <a class="btn btn-primary" data-payment-key="lava_monthly" href="#" target="_blank" rel="noopener">Buy Monthly</a>
+        <a class="btn btn-primary" data-payment-key="lava_monthly" href="https://app.lava.top/products/cb23c364-dfb4-43b1-ae98-5805216c63d0" target="_blank" rel="noopener">Buy Monthly</a>
       </div>
       <div class="price-card featured">
         <span class="save-tag">Save ~17%</span>
@@ -255,61 +283,19 @@
           <li>Priority email support</li>
           <li>Best value for full-time devs</li>
         </ul>
-        <a class="btn btn-primary" data-payment-key="lava_yearly" href="#" target="_blank" rel="noopener">Buy Yearly</a>
+        <a class="btn btn-primary" data-payment-key="lava_yearly" href="https://app.lava.top/products/3e35ab00-cacd-4418-8dcb-bcf71dbf96c0" target="_blank" rel="noopener">Buy Yearly</a>
       </div>
     </div>
     <p style="text-align:center; margin-top:32px; color:var(--text-dim); font-size:0.9rem;">
-      Prefer crypto? Pay with USDT via
-      <a data-payment-key="nowpayments_crypto" href="#" target="_blank" rel="noopener">NowPayments</a>.
+      Prefer crypto? Pay with USDT via <a data-payment-key="nowpayments_crypto" href="#" target="_blank" rel="noopener">NowPayments</a>.
     </p>
   </div>
 </section>
 
-<section id="faq">
+<!-- SLIDE 3: DOWNLOAD + FOOTER -->
+<section id="slide-download" class="slide" data-index="3">
   <div class="container">
-    <h2>FAQ</h2>
-    <div class="faq-item">
-      <h3>Does Pixie work without Unreal Engine?</h3>
-      <p>Yes. The Free version works as a full Windows voice assistant on its own — no UE5 project required.</p>
-    </div>
-    <div class="faq-item">
-      <h3>Do I need to create an account?</h3>
-      <p>No registration required. After payment, your license key is emailed to you automatically.</p>
-    </div>
-    <div class="faq-item">
-      <h3>Is there a free trial for Pro?</h3>
-      <p>There is no trial period. The Free tier itself is fully functional for Windows control — Pro is a paid upgrade for UE5 features.</p>
-    </div>
-    <div class="faq-item">
-      <h3>Can I use my license on multiple machines?</h3>
-      <p>Each license is bound to one machine (via a hardware ID). If you switch PCs, contact support via email to reset your device.</p>
-    </div>
-    <div class="faq-item">
-      <h3>Which Unreal Engine version is supported?</h3>
-      <p>Pixie Pro is built and tested for UE 5.8. Other 5.x versions may partially work, but are not officially supported.</p>
-    </div>
-    <div class="faq-item">
-      <h3>I paid but didn't receive my key — what do I do?</h3>
-      <p>Use the "Lost your key?" box below — enter the email you paid with and we'll resend it instantly.</p>
-    </div>
-  </div>
-</section>
-
-<section id="lost-key" class="alt">
-  <div class="container">
-    <h2>Lost your key?</h2>
-    <p class="section-lead">Enter the email you used at checkout — we'll resend your license key right away.</p>
-    <div class="lost-key-box">
-      <input type="email" id="lostKeyEmail" placeholder="you@example.com" required>
-      <button class="btn btn-primary" id="lostKeyBtn" style="width:100%;">Resend my key</button>
-      <div id="lostKeyStatus"></div>
-    </div>
-  </div>
-</section>
-
-<section id="download">
-  <div class="container">
-    <div class="download-box">
+    <div class="glass-box">
       <h2 style="margin-bottom:8px;">Download Pixie</h2>
       <p style="color:var(--text-dim); margin-bottom:24px;">Free tier included. Activate Pro anytime with your license key.</p>
       <a class="btn btn-primary" href="https://github.com/PixieAiAssistant/voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">
@@ -317,61 +303,141 @@
       </a>
       <p style="margin-top:16px; font-size:0.85rem; color:var(--text-dim);">Windows 10/11 · ~60 MB installer</p>
       <p style="margin-top:8px; font-size:0.8rem; color:var(--text-dim);">
-        Не запускается / SmartScreen "Unknown publisher"? Это ожидаемо (пока нет платного
-        сертификата подписи кода) — нажмите "Подробнее" → "Выполнить в любом случае", или
-        смотрите <a href="https://github.com/PixieAiAssistant/voice-assistant-for-ue5/releases/latest" target="_blank" rel="noopener">все релизы на GitHub</a>.
+        Не запускается / SmartScreen "Unknown publisher"? Это ожидаемо (пока нет платного сертификата подписи кода) — нажмите "Подробнее" → "Выполнить в любом случае", или смотрите <a href="https://github.com/PixieAiAssistant/voice-assistant-for-ue5/releases/latest" target="_blank" rel="noopener">все релизы на GitHub</a>.
       </p>
+      <div class="download-footer">
+        <p>© 2026 Pixie Assistant. All rights reserved.</p>
+        <p style="margin-top:8px;">
+          <a href="mailto:support@example.com">Contact</a>
+          <a href="privacy.html">Privacy Policy</a>
+          <a href="terms.html">Terms of Service</a>
+        </p>
+      </div>
     </div>
   </div>
 </section>
 
-<footer>
+<!-- SLIDE 4: LOST KEY -->
+<section id="slide-lost-key" class="slide alt" data-index="4">
   <div class="container">
-    <p>© 2026 Pixie Assistant. All rights reserved.</p>
-    <p style="margin-top:8px;">
-      <a href="mailto:support@example.com">Contact</a>
-      <a href="privacy.html">Privacy Policy</a>
-      <a href="terms.html">Terms of Service</a>
-    </p>
+    <h2>Lost your key?</h2>
+    <p class="section-lead">Enter the email you used at checkout — we'll resend your license key right away.</p>
+    <div class="glass-box">
+      <input type="email" id="lostKeyEmail" placeholder="you@example.com" required>
+      <button class="btn btn-primary" id="lostKeyBtn">Resend my key</button>
+      <div id="lostKeyStatus"></div>
+    </div>
   </div>
-</footer>
+</section>
+
+<!-- SLIDE 5: FAQ -->
+<section id="slide-faq" class="slide" data-index="5">
+  <div class="container">
+    <h2>FAQ</h2>
+    <div class="faq-item"><h3>Does Pixie work without Unreal Engine?</h3><p>Yes. The Free version works as a full Windows voice assistant on its own — no UE5 project required.</p></div>
+    <div class="faq-item"><h3>Do I need to create an account?</h3><p>No registration required. After payment, your license key is emailed to you automatically.</p></div>
+    <div class="faq-item"><h3>Is there a free trial for Pro?</h3><p>There is no trial period. The Free tier itself is fully functional for Windows control — Pro is a paid upgrade for UE5 features.</p></div>
+    <div class="faq-item"><h3>Can I use my license on multiple machines?</h3><p>Each license is bound to one machine (via a hardware ID). If you switch PCs, contact support via email to reset your device.</p></div>
+    <div class="faq-item"><h3>Which Unreal Engine version is supported?</h3><p>Pixie Pro is built and tested for UE 5.8. Other 5.x versions may partially work, but are not officially supported.</p></div>
+    <div class="faq-item"><h3>I paid but didn't receive my key — what do I do?</h3><p>Use the "Lost your key?" box — enter the email you paid with and we'll resend it instantly.</p></div>
+  </div>
+</section>
 
 <script src="js/payment_config.js"></script>
 <script>
-  const LICENSE_API_BASE = "https://api.pixie-ai.pro"; // license_server.py endpoint
+const LICENSE_API_BASE = "https://api.pixie-ai.pro";
 
+// --- Lost Key ---
+document.getElementById("lostKeyBtn").addEventListener("click", async () => {
+  const email = document.getElementById("lostKeyEmail").value.trim();
+  const status = document.getElementById("lostKeyStatus");
+  if (!email) { status.textContent = "Please enter your email."; status.style.color = "var(--error)"; return; }
+  status.textContent = "Sending..."; status.style.color = "var(--text-dim)";
+  try {
+    const resp = await fetch(`${LICENSE_API_BASE}/license/lost?email=${encodeURIComponent(email)}`, { method: "POST" });
+    const data = await resp.json();
+    if (resp.ok && data.sent) { status.textContent = "\u2705 Key resent! Check your inbox (and spam folder)."; status.style.color = "var(--success)"; }
+    else if (resp.ok && data.email) { status.textContent = "Found your license, but email delivery is not configured on this server yet. Contact support."; status.style.color = "var(--warning)"; }
+    else { status.textContent = "No license found for this email. Contact support if you believe this is an error."; status.style.color = "var(--error)"; }
+  } catch (e) { status.textContent = "Network error — please try again later or contact support."; status.style.color = "var(--error)"; }
+});
 
-  document.getElementById("lostKeyBtn").addEventListener("click", async () => {
-    const email = document.getElementById("lostKeyEmail").value.trim();
-    const status = document.getElementById("lostKeyStatus");
-    if (!email) {
-      status.textContent = "Please enter your email.";
-      status.style.color = "#f87171";
-      return;
-    }
-    status.textContent = "Sending...";
-    status.style.color = "var(--text-dim)";
-    try {
-      const resp = await fetch(`${LICENSE_API_BASE}/license/lost?email=${encodeURIComponent(email)}`, {
-        method: "POST",
-      });
-      const data = await resp.json();
-      if (resp.ok && data.sent) {
-        status.textContent = "✅ Key resent! Check your inbox (and spam folder).";
-        status.style.color = "#34d399";
-      } else if (resp.ok && data.email) {
-        status.textContent = "Found your license, but email delivery is not configured on this server yet. Contact support.";
-        status.style.color = "#fbbf24";
-      } else {
-        status.textContent = "No license found for this email. Contact support if you believe this is an error.";
-        status.style.color = "#f87171";
-      }
-    } catch (e) {
-      status.textContent = "Network error — please try again later or contact support.";
-      status.style.color = "#f87171";
-    }
+// --- Apple-Style Fade Scroll Controller ---
+document.addEventListener("DOMContentLoaded", () => {
+  const slides = Array.from(document.querySelectorAll(".slide"));
+  const total = slides.length;
+  const LABELS = ["Home", "Features", "Pricing", "Download", "Key Recovery", "FAQ"];
+
+  let current = 0;
+  let locked = false;
+
+  function goTo(idx) {
+    if (locked) return;
+    idx = Math.max(0, Math.min(total - 1, idx));
+    if (idx === current) return;
+    locked = true;
+    current = idx;
+    slides.forEach((s, i) => s.classList.toggle("active", i === idx));
+    updateNavDots(idx);
+    setTimeout(() => { locked = false; }, 750);
+  }
+
+  // Build nav dots with tooltips
+  const dotsContainer = document.getElementById("nav-dots");
+  slides.forEach((_, i) => {
+    const wrapper = document.createElement("div");
+    wrapper.className = "nav-dot-wrapper";
+    const dot = document.createElement("button");
+    dot.className = "nav-dot" + (i === 0 ? " active" : "");
+    dot.setAttribute("aria-label", LABELS[i]);
+    dot.addEventListener("click", () => goTo(i));
+    wrapper.appendChild(dot);
+    const tooltip = document.createElement("span");
+    tooltip.className = "nav-dot-tooltip";
+    tooltip.textContent = LABELS[i];
+    wrapper.appendChild(tooltip);
+    dotsContainer.appendChild(wrapper);
   });
-</script>
+  const dots = dotsContainer.querySelectorAll(".nav-dot");
 
+  function updateNavDots(activeIdx) {
+    dots.forEach((d, i) => d.classList.toggle("active", i === activeIdx));
+  }
+
+  // Wheel scroll with cooldown
+  document.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    if (locked) return;
+    if (e.deltaY > 0) goTo(current + 1);
+    else if (e.deltaY < 0) goTo(current - 1);
+  }, { passive: false });
+
+  // Keyboard navigation
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") { e.preventDefault(); goTo(current + 1); }
+    else if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); goTo(current - 1); }
+  });
+
+  // Touch swipe
+  let touchStartY = 0;
+  document.addEventListener("touchstart", (e) => { touchStartY = e.touches[0].screenY; }, { passive: true });
+  document.addEventListener("touchend", (e) => {
+    const diff = touchStartY - e.changedTouches[0].screenY;
+    if (Math.abs(diff) > 40) {
+      if (diff > 0) goTo(current + 1);
+      else goTo(current - 1);
+    }
+  }, { passive: true });
+
+  // data-nav buttons
+  document.querySelectorAll("[data-nav]").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      const idx = parseInt(btn.getAttribute("data-nav"), 10);
+      goTo(idx);
+    });
+  });
+});
+</script>
 </body>
 </html>

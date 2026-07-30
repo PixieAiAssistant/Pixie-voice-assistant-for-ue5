@@ -1,9 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = []
+datas = [('presets.py', '.')]
 binaries = []
-hiddenimports = ['onboarding', 'app_shell', 'ui_theme', 'presets', 'config_loader', 'licensing', 'ue_tools', 'ue_bridge', 'ue58_core', 'ue_script_library', 'remote_execution']
+hiddenimports = ['customtkinter', 'onboarding', 'app_shell', 'ui_theme', 'presets']
 tmp_ret = collect_all('google.genai')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('customtkinter')
@@ -41,7 +41,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['icon.ico'],
 )
 coll = COLLECT(
     exe,
