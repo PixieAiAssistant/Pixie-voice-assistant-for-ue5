@@ -2,6 +2,112 @@ import os
 import sys
 import ctypes
 import traceback
+import threading
+
+
+# =========================================================================
+# ГЛОБАЛЬНЫЙ ПЕРЕХВАТЧИК ИСКЛЮЧЕНИЙ
+# =========================================================================
+# ВАЖНО: В собранном .exe (--windowed) консоль отсутствует, поэтому любой
+# необработанный Exception приводит к ПОЛНОСТЬЮ МОЛЧАЛИВОМУ завершению
+# процесса — пользователь видит только что окно исчезло, без единого
+# сообщения. Нижестоящие обработчики перехватывают ВСЕ типы ошибок:
+#   - sys.excepthook           — синхронные исключения верхнего уровня
+#   - asyncio callback         — исключения внутри asyncio-задач
+#   - threading.excepthook     — исключения в потоках (например, Tkinter)
+# и записывают их в pixie_debug.log + показывают MessageBox.
+# =========================================================================
+
+def _get_base_dir() -> str:
+    """Определяет папку, где лежит .exe (или main.py при разработке).
+    Дублирует логику config_loader.get_base_dir() без импорта всего модуля,
+    чтобы обработчик ошибок работал даже при сбоях в самом config_loader."""
+    if hasattr(sys, '_MEIPASS'):  # PyInstaller
+        return os.path.dirname(os.path.abspath(sys.executable))
+    if getattr(sys, "frozen", False) or "nuitka" in sys.modules or "__compiled__" in globals():
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+DEBUG_LOG = os.path.join(_get_base_dir(), "pixie_debug.log")
+
+
+def _write_debug_log(exc_type, exc_value, exc_tb, context: str = ""):
+    """Записывает полную информацию об исключении в pixie_debug.log.
+    Всегда дописывает в конец файла (append), чтобы сохранить историю ошибок."""
+    try:
+        lines = [
+            "\n" + "=" * 70,
+            f"ВРЕМЯ: {__import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            f"КОНТЕКСТ: {context}",
+            f"ТИП: {exc_type.__name__ if exc_type else 'Unknown'}",
+            f"ЗНАЧЕНИЕ: {exc_value}",
+            "TRACEBACK:",
+        ]
+        if exc_tb:
+            lines.extend(traceback.format_tb(exc_tb))
+        lines.append("=" * 70 + "\n")
+        with open(DEBUG_LOG, "a", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+    except Exception:
+        pass
+
+
+def _show_error_messagebox(title: str, message: str):
+    """Показывает MessageBox с ошибкой. Работает в любом режиме (console/windowed)."""
+    try:
+        ctypes.windll.user32.MessageBoxW(0, message, title, 0x10)  # MB_ICONERROR
+    except Exception:
+        pass
+
+
+def global_exception_handler(exc_type, exc_value, exc_tb, context: str = "global"):
+    """Единый обработчик исключений: логирует в pixie_debug.log + показывает MessageBox."""
+    # Пропускаем KeyboardInterrupt и SystemExit
+    if exc_type in (KeyboardInterrupt, SystemExit):
+        return
+    _write_debug_log(exc_type, exc_value, exc_tb, context)
+    _show_error_messagebox(
+        "Pixie — ошибка",
+        f"Произошла неожиданная ошибка:\n\n"
+        f"{exc_type.__name__ if exc_type else 'Unknown'}: {exc_value}\n\n"
+        f"Подробности записаны в файл:\n{DEBUG_LOG}",
+    )
+
+
+# --- Подключаем глобальный перехватчик ---
+sys.excepthook = lambda t, v, tb: global_exception_handler(t, v, tb, "sys.excepthook")
+
+
+def _asyncio_exception_handler(loop, context):
+    """Обработчик для asyncio (ловит ошибки внутри корутин и задач)."""
+    exc = context.get("exception")
+    if exc:
+        global_exception_handler(
+            type(exc), exc, exc.__traceback__,
+            f"asyncio: {context.get('message', '')}",
+        )
+    else:
+        _write_debug_log(
+            type(None), Exception(context.get("message", "asyncio error without exception")), None,
+            "asyncio",
+        )
+
+
+# --- threading.excepthook: ловит ошибки в фоновых потоках (например, в Tkinter) ---
+_original_threading_excepthook = threading.excepthook
+
+
+def _threading_exception_handler(args):
+    global_exception_handler(
+        args.exc_type, args.exc_value, args.exc_traceback,
+        f"threading: {args.thread.name if args.thread else 'unknown'}",
+    )
+    if _original_threading_excepthook:
+        _original_threading_excepthook(args)
+
+
+threading.excepthook = _threading_exception_handler
 
 
 def _fatal_startup_error(exc: BaseException) -> None:
@@ -12,23 +118,12 @@ def _fatal_startup_error(exc: BaseException) -> None:
     DLL, битого модуля после Nuitka-компиляции и т.п.) был бы абсолютно молчаливым —
     окно просто не появляется, и пользователь не понимает, что случилось.
     """
-    try:
-        base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
-        log_path = os.path.join(base, "pixie_startup_error.log")
-        with open(log_path, "w", encoding="utf-8") as f:
-            f.write("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
-    except Exception:
-        log_path = "(не удалось записать лог)"
-    try:
-        ctypes.windll.user32.MessageBoxW(
-            0,
-            f"Pixie не смогла запуститься:\n\n{type(exc).__name__}: {exc}\n\n"
-            f"Подробности записаны в файл:\n{log_path}",
-            "Pixie — ошибка запуска",
-            0x10,  # MB_ICONERROR
-        )
-    except Exception:
-        pass
+    _write_debug_log(type(exc), exc, exc.__traceback__, "fatal_startup_error")
+    _show_error_messagebox(
+        "Pixie — ошибка запуска",
+        f"Pixie не смогла запуститься:\n\n{type(exc).__name__}: {exc}\n\n"
+        f"Подробности записаны в файл:\n{DEBUG_LOG}",
+    )
     sys.exit(1)
 
 
@@ -49,7 +144,7 @@ try:
 except BaseException as _startup_import_exc:
     _fatal_startup_error(_startup_import_exc)
 
-# ---------- Nuitka/Windows совместимость ----------
+# ---------- Nuitka/PyInstaller Windows совместимость ----------
 
 # WindowsSelectorEventLoopPolicy нужен для стабильной работы asyncio-сокетов
 # после компиляции через Nuitka (ProactorEventLoop может вести себя иначе).
@@ -58,6 +153,13 @@ if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     except Exception:
         pass
+
+# --- Подключаем asyncio exception handler (ловит ошибки внутри корутин) ---
+try:
+    loop = asyncio.get_event_loop_policy().get_event_loop()
+    loop.set_exception_handler(_asyncio_exception_handler)
+except Exception:
+    pass
 
 from config_loader import load_config, BASE_DIR as CONFIG_BASE_DIR
 import licensing
@@ -1177,9 +1279,12 @@ async def audio_input_loop(session, p_audio, stop_event):
                 data = await asyncio.to_thread(input_stream.read, INPUT_CHUNK, False)
                 downsampled_data = b''.join([data[i:i+2] for i in range(0, len(data), 6)])
                 await session.send_realtime_input(audio=types.Blob(data=downsampled_data, mime_type="audio/pcm;rate=16000"))
-            except:
+            except Exception as _audio_err:
+                _write_debug_log(type(_audio_err), _audio_err, None, "audio_input_loop")
                 if not stop_event.is_set(): await asyncio.sleep(0.1)
     except asyncio.CancelledError: pass
+    except Exception as _audio_fatal:
+        _write_debug_log(type(_audio_fatal), _audio_fatal, _audio_fatal.__traceback__, "audio_input_loop_fatal")
     finally: input_stream.close()
 
 async def video_input_loop(session, stop_event):
@@ -1194,9 +1299,12 @@ async def video_input_loop(session, stop_event):
                     img_byte_arr = io.BytesIO()
                     img.save(img_byte_arr, format='JPEG', quality=JPEG_QUALITY)
                     await session.send_realtime_input(video=types.Blob(data=img_byte_arr.getvalue(), mime_type="image/jpeg"))
-                except: pass
+                except Exception as _video_err:
+                    _write_debug_log(type(_video_err), _video_err, None, "video_input_loop")
                 await asyncio.sleep(1.0 / STREAM_FPS)
     except asyncio.CancelledError: pass
+    except Exception as _video_fatal:
+        _write_debug_log(type(_video_fatal), _video_fatal, _video_fatal.__traceback__, "video_input_loop_fatal")
 
 async def audio_playback_worker(queue, output_stream, stop_event):
     try:

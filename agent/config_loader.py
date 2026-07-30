@@ -1,6 +1,7 @@
 """
 config_loader.py — единая точка загрузки config.json (имя ассистента, голос,
-язык, пути, лицензия) + совместимость с Nuitka --onefile/--standalone.
+язык, пути, лицензия) + совместимость с PyInstaller --onedir / --onefile
+и Nuitka --onefile/--standalone.
 """
 
 from __future__ import annotations
@@ -14,13 +15,30 @@ from typing import Any
 def get_base_dir() -> Path:
     """Папка, где реально лежит .exe (или main.py при разработке).
 
-    ВАЖНО для Nuitka --onefile: __file__ там указывает на временную
-    распакованную папку, поэтому в frozen-режиме ориентируемся на
-    sys.executable.
+    Стратегия определения (в порядке приоритета):
+      1. PyInstaller --onefile: используем sys._MEIPASS (временная распаковка).
+         Ресурсы, которые должны быть РЯДОМ с .exe (config.json, .env, ключи),
+         получаем через sys.executable. Так как --onefile не используется
+         (мы используем --onedir), этот кейс — запасной.
+      2. PyInstaller --onedir / Nuitka --standalone: sys.frozen = True,
+         sys.executable указывает на реальный .exe.
+         Path(sys.executable).parent — папка, где лежит .exe.
+      3. Nuitka --onefile: sys.frozen = True, но __file__ может указывать
+         во временную папку. В этом случае тоже используем sys.executable.
+      4. Разработка (python main.py): sys.frozen = False,
+         sys._MEIPASS отсутствует, используем __file__.
     """
+    # PyInstaller --onefile: временная папка распаковки
+    if hasattr(sys, '_MEIPASS'):
+        # Для ресурсов, которые должны быть рядом с .exe, используем sys.executable
+        return Path(sys.executable).resolve().parent
+
+    # PyInstaller --onedir / Nuitka --standalone / любой frozen-режим
     is_frozen = getattr(sys, "frozen", False) or "nuitka" in sys.modules or "__compiled__" in globals()
     if is_frozen:
         return Path(sys.executable).resolve().parent
+
+    # Разработка (python main.py)
     return Path(__file__).resolve().parent
 
 

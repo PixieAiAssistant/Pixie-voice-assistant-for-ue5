@@ -1,15 +1,34 @@
 # 1. Очистка старых билдов
 Remove-Item -Path "dist", "build", "*.spec" -Recurse -Force -ErrorAction SilentlyContinue
 
-# 2. Запуск PyInstaller с указанием скрытых импортов
+# 2. Запуск PyInstaller с указанием скрытых импортов и ресурсов
 pyinstaller --noconfirm --onedir --windowed --name Pixie `
+  --icon=icon.ico `
   --collect-all google.genai `
   --collect-all customtkinter `
-  --hidden-import customtkinter `
-  --hidden-import onboarding `
-  --hidden-import app_shell `
-  --hidden-import ui_theme `
-  --hidden-import presets `
+  --collect-all cryptography `
+  --hidden-import=customtkinter `
+  --hidden-import=onboarding `
+  --hidden-import=app_shell `
+  --hidden-import=ui_theme `
+  --hidden-import=presets `
+  --hidden-import=config_loader `
+  --hidden-import=licensing `
+  --hidden-import=ue_tools `
+  --hidden-import=ue_bridge `
+  --hidden-import=ue58_core `
+  --hidden-import=ue_script_library `
+  --hidden-import=remote_execution `
+  --hidden-import=pyaudio `
+  --hidden-import=_portaudio `
+  --hidden-import=mss `
+  --hidden-import=pyperclip `
+  --hidden-import=PIL `
+  --hidden-import=PIL._imagingtk `
+  --hidden-import=pypdf `
+  --hidden-import=cryptography `
+  --hidden-import=google.genai `
+  --hidden-import=winreg `
   --add-data "presets.py;." `
   main.py
 

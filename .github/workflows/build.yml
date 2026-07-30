@@ -75,6 +75,7 @@ jobs:
             --name Pixie `
             --collect-all google.genai `
             --collect-all customtkinter `
+            --collect-all cryptography `
             --hidden-import=onboarding `
             --hidden-import=app_shell `
             --hidden-import=ui_theme `
@@ -86,6 +87,17 @@ jobs:
             --hidden-import=ue58_core `
             --hidden-import=ue_script_library `
             --hidden-import=remote_execution `
+            --hidden-import=pyaudio `
+            --hidden-import=_portaudio `
+            --hidden-import=mss `
+            --hidden-import=pyperclip `
+            --hidden-import=PIL `
+            --hidden-import=PIL._imagingtk `
+            --hidden-import=pypdf `
+            --hidden-import=cryptography `
+            --hidden-import=google.genai `
+            --hidden-import=winreg `
+            --add-data "presets.py;." `
             --icon=icon.ico `
             main.py
 

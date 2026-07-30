@@ -177,7 +177,7 @@ def _generate_license_key(email: str, plan: str, days: int, machine_id: Optional
 # ---------------------------------------------------------------------------
 # FastAPI app
 # ---------------------------------------------------------------------------
-app = FastAPI(title="Pixie License Server", version="1.2.3")
+app = FastAPI(title="Pixie License Server", version="1.2.4")
 
 app.add_middleware(
     CORSMiddleware,
@@ -391,7 +391,7 @@ async def nowpayments_webhook(req: Request):
 # ---------- Health check ----------
 @app.get("/health")
 def health():
-    return {"status": "ok", "version": "1.2.3"}
+    return {"status": "ok", "version": "1.2.4"}
 
 
 # ========================== ЗАПУСК ==========================

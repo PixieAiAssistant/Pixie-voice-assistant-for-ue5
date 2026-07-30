@@ -1,12 +1,26 @@
 # -*- mode: python ; coding: utf-8 -*-
+# PyInstaller spec for Pixie AI Agent
+# Используется --onedir режим (см. build.ps1 / build.yml)
 from PyInstaller.utils.hooks import collect_all
 
 datas = [('presets.py', '.')]
 binaries = []
-hiddenimports = ['customtkinter', 'onboarding', 'app_shell', 'ui_theme', 'presets']
+hiddenimports = [
+    'customtkinter', 'onboarding', 'app_shell', 'ui_theme', 'presets',
+    'config_loader', 'licensing', 'ue_tools', 'ue_bridge', 'ue58_core',
+    'ue_script_library', 'remote_execution', 'pyaudio', '_portaudio',
+    'mss', 'pyperclip', 'PIL', 'PIL._imagingtk', 'pypdf', 'cryptography',
+    'google.genai', 'winreg',
+]
+
+# Collect all submodules from large packages
 tmp_ret = collect_all('google.genai')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('customtkinter')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('cryptography')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('PIL')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 

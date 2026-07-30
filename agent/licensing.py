@@ -62,7 +62,17 @@ def get_base_dir() -> Path:
     распакованную папку, а не туда, где лежит сам .exe. Поэтому для путей,
     которые должны быть "рядом с программой" (config.json, лицензия,
     рецепты), нужно ориентироваться на sys.executable в frozen-режиме.
+
+    Стратегия определения (в порядке приоритета):
+      1. PyInstaller: hasattr(sys, '_MEIPASS') — используем sys.executable
+      2. PyInstaller --onedir / Nuitka --standalone: sys.frozen + sys.executable
+      3. Nuitka --onefile: sys.frozen + sys.executable
+      4. Разработка (python main.py): sys.frozen = False, используем __file__
     """
+    # PyInstaller: sys._MEIPASS указывает на временную папку распаковки
+    if hasattr(sys, '_MEIPASS'):
+        return Path(sys.executable).resolve().parent
+
     is_frozen = getattr(sys, "frozen", False) or "nuitka" in sys.modules or "__compiled__" in globals()
     if is_frozen:
         return Path(sys.executable).resolve().parent
