@@ -1272,7 +1272,20 @@ SYSTEM_INSTRUCTION = _build_system_instruction()
 
 # ---------- ПОТОКИ ----------
 async def audio_input_loop(session, p_audio, stop_event):
-    input_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=INPUT_RATE, input=True, frames_per_buffer=INPUT_CHUNK)
+    """Поток записи микрофона и отправки аудио в Gemini Live API.
+    
+    ВАЖНО: p_audio.open() (создание входного потока) обёрнут в try/except,
+    так как в собранном .exe может отсутствовать микрофон или порт аудио-
+    драйвера. Если входной поток не удалось открыть — функция просто
+    завершается без ошибки (агент продолжает работать, но без отправки
+    голоса пользователя).
+    """
+    try:
+        input_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=INPUT_RATE, input=True, frames_per_buffer=INPUT_CHUNK)
+    except Exception as _open_err:
+        _write_debug_log(type(_open_err), _open_err, _open_err.__traceback__, "audio_input_loop: p_audio.open(input)")
+        print(f"[Система]: Не удалось открыть микрофон: {_open_err}")
+        return  # graceful exit — агент продолжает работу без голосового ввода
     try:
         while not stop_event.is_set():
             try:
@@ -1318,22 +1331,29 @@ async def audio_playback_worker(queue, output_stream, stop_event):
     except asyncio.CancelledError: pass
 
 async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state):
-    """
+    """Поток приёма аудио из Gemini Live API и воспроизведения через динамики.
+    
     session_state — общий dict с main(), через который сообщаем наружу:
       - session_state["handle"]: последний session_resumption handle (для быстрого reconnect)
       - session_state["reconnect"]: True, если нужно переподключиться (GoAway или ошибка)
       - session_state["reason"]: "go_away" | "error" | None
-
-    ИСПРАВЛЕНИЕ (freeze ~1.5 мин каждые ~10 мин):
-    Gemini Live API периодически присылает `go_away` ПЕРЕД тем, как форсированно
-    закрыть соединение (у сессии есть максимальная длительность). Раньше этот сигнал
-    вообще не обрабатывался: агент "молчал" до тех пор, пока сервер не разрывал сокет
-    сам, что и создавало ощутимое зависание. Теперь мы реагируем на go_away сразу и
-    сами инициируем быстрое переподключение, используя session_resumption handle —
-    это не требует пересборки индекса библиотеки/GDD/контекста UE и происходит за
-    секунды, а не полноценный перезапуск процесса.
+    
+    ВАЖНО: p_audio.open() (создание выходного потока) обёрнут в try/except,
+    так как в собранном .exe может отсутствовать звуковой выход или порт
+    аудио-драйвера. Если выходной поток не удалось открыть — функция
+    завершается без ошибки, и reconnect-цикл не запускается.
     """
-    output_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=OUTPUT_RATE, output=True, frames_per_buffer=OUTPUT_CHUNK)
+    try:
+        output_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=OUTPUT_RATE, output=True, frames_per_buffer=OUTPUT_CHUNK)
+    except Exception as _open_err:
+        _write_debug_log(type(_open_err), _open_err, _open_err.__traceback__, "audio_output_loop: p_audio.open(output)")
+        print(f"[Система]: Не удалось открыть динамики: {_open_err}")
+        # Всё равно продолжаем: логика/текстовые ответы будут работать без звука
+        # В этом случае output_stream не создан, поэтому playback_task не запускаем
+        # и просто слушаем session.receive() без воспроизведения
+        stop_event.set()
+        return
+    
     playback_task = asyncio.create_task(audio_playback_worker(audio_queue, output_stream, stop_event))
     
     try:
