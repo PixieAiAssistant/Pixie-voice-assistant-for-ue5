@@ -3,7 +3,14 @@ import sys
 import ctypes
 import traceback
 import threading
+import queue
+import shutil
 
+# Версия приложения
+APP_VERSION = "1.2.7"
+
+# Глобальная очередь команд для управления из панели управления (control_panel.py)
+CMD_QUEUE = None
 
 # =========================================================================
 # ГЛОБАЛЬНЫЙ ПЕРЕХВАТЧИК ИСКЛЮЧЕНИЙ
@@ -188,6 +195,215 @@ try:
 except ImportError:
     pyautogui_available = False
 
+# =========================================================================
+# ЭМУЛЯЦИЯ КЛАВИАТУРЫ ЧЕРЕЗ SendInput СО СКАН-КОДАМИ
+# =========================================================================
+# ПРОБЛЕМА: pyautogui.hotkey()/press() используют виртуальные коды клавиш
+# (VK — Virtual Key Codes), которые ЗАВИСЯТ от раскладки клавиатуры.
+# Если процесс запущен с русской раскладкой — VK_V (0x56) транслируется
+# в 'М', и Ctrl+V не срабатывает. Смена раскладки "на лету" не помогает,
+# так как input locale потока фиксируется при создании очереди сообщений
+# (окна CustomTkinter) и не обновляется при переключении системной раскладки.
+#
+# РЕШЕНИЕ: используем SendInput с флагом KEYEVENTF_SCANCODE — скан-коды
+# соответствуют физическим позициям клавиш и НЕ ЗАВИСЯТ от раскладки.
+# =========================================================================
+
+from ctypes import wintypes
+
+# Константы SendInput
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYDOWN = 0x0000
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_SCANCODE = 0x0008
+KEYEVENTF_EXTENDEDKEY = 0x0001
+
+# Скан-коды клавиш (make) — физические позиции, не зависят от раскладки
+SCANCODES = {
+    'ctrl': 0x1D,
+    'alt': 0x38,
+    'win': 0x5B,
+    'shift': 0x2A,
+    'space': 0x39,
+    'enter': 0x1C,
+    'tab': 0x0F,
+    'backtick': 0x29,
+    '`': 0x29,
+    '~': 0x29,
+    'grave': 0x29,
+    'v': 0x2F,
+    's': 0x1F,
+    'e': 0x12,
+    'd': 0x20,
+    'r': 0x13,
+    'n': 0x31,
+    'f': 0x21,
+    'a': 0x1E,
+    'c': 0x2E,
+    'x': 0x2D,
+    'z': 0x2C,
+    'y': 0x15,
+    'w': 0x11,
+    'q': 0x10,
+    'b': 0x30,
+    'm': 0x32,
+    't': 0x14,
+    'g': 0x22,
+    'h': 0x23,
+    'j': 0x24,
+    'k': 0x25,
+    'l': 0x26,
+    'u': 0x16,
+    'i': 0x17,
+    'o': 0x18,
+    'p': 0x19,
+    '0': 0x0B,
+    '1': 0x02,
+    '2': 0x03,
+    '3': 0x04,
+    '4': 0x05,
+    '5': 0x06,
+    '6': 0x07,
+    '7': 0x08,
+    '8': 0x09,
+    '9': 0x0A,
+    'escape': 0x01,
+    'backspace': 0x0E,
+    'delete': 0x53,
+    'up': 0x48,
+    'down': 0x50,
+    'left': 0x4B,
+    'right': 0x4D,
+    'home': 0x47,
+    'end': 0x4F,
+    'pageup': 0x49,
+    'pagedown': 0x51,
+    'insert': 0x52,
+    'capslock': 0x3A,
+    'f1': 0x3B,
+    'f2': 0x3C,
+    'f3': 0x3D,
+    'f4': 0x3E,
+    'f5': 0x3F,
+    'f6': 0x40,
+    'f7': 0x41,
+    'f8': 0x42,
+    'f9': 0x43,
+    'f10': 0x44,
+    'f11': 0x57,
+    'f12': 0x58,
+    'minus': 0x0C,
+    '=': 0x0D,
+    '[': 0x1A,
+    ']': 0x1B,
+    ';': 0x27,
+    "'": 0x28,
+    ',': 0x33,
+    '.': 0x34,
+    '/': 0x35,
+    '\\': 0x2B,
+}
+
+# Клавиши, требующие флага KEYEVENTF_EXTENDEDKEY (скан-код > 0x7F или extended)
+EXTENDED_KEYS = {'win', 'up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown', 'insert', 'delete'}
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ('wVk', wintypes.WORD),
+        ('wScan', wintypes.WORD),
+        ('dwFlags', wintypes.DWORD),
+        ('time', wintypes.DWORD),
+        ('dwExtraInfo', ctypes.c_void_p),
+    ]
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ('dx', wintypes.LONG),
+        ('dy', wintypes.LONG),
+        ('mouseData', wintypes.DWORD),
+        ('dwFlags', wintypes.DWORD),
+        ('time', wintypes.DWORD),
+        ('dwExtraInfo', ctypes.c_void_p),
+    ]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ('uMsg', wintypes.DWORD),
+        ('wParamL', wintypes.WORD),
+        ('wParamH', wintypes.WORD),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ('mi', _MOUSEINPUT),
+        ('ki', _KEYBDINPUT),
+        ('hi', _HARDWAREINPUT),
+    ]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [
+        ('type', wintypes.DWORD),
+        ('union', _INPUT_UNION),
+    ]
+
+
+def _send_scancode(scancode: int, keyup: bool = False, extended: bool = False) -> None:
+    """Отправляет нажатие (keyup=False) или отпускание (keyup=True) клавиши
+    по физическому скан-коду через SendInput. Не зависит от раскладки."""
+    flags = KEYEVENTF_SCANCODE
+    if keyup:
+        flags |= KEYEVENTF_KEYUP
+    if extended:
+        flags |= KEYEVENTF_EXTENDEDKEY
+
+    inp = _INPUT()
+    inp.type = INPUT_KEYBOARD
+    inp.union.ki.wVk = 0
+    inp.union.ki.wScan = scancode
+    inp.union.ki.dwFlags = flags
+    inp.union.ki.time = 0
+    inp.union.ki.dwExtraInfo = 0
+
+    ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+
+
+def _send_key_combo(keys: list) -> None:
+    """Зажимает все клавиши из списка (по скан-кодам), затем отпускает
+    в обратном порядке. Пример: _send_key_combo(['ctrl', 'v']) — Ctrl+V."""
+    # Зажать все клавиши (прямой порядок)
+    for key in keys:
+        sc = SCANCODES.get(key.lower())
+        if sc is not None:
+            _send_scancode(sc, keyup=False, extended=key.lower() in EXTENDED_KEYS)
+    # Отпустить все клавиши (обратный порядок)
+    for key in reversed(keys):
+        sc = SCANCODES.get(key.lower())
+        if sc is not None:
+            _send_scancode(sc, keyup=True, extended=key.lower() in EXTENDED_KEYS)
+
+
+def _send_key_combo_str(combo_str: str) -> None:
+    """Парсит строку вида 'ctrl+v' или 'win+d' и отправляет комбинацию
+    через _send_key_combo. Разделитель — '+'. Пробелы вокруг '+' игнорируются."""
+    parts = [p.strip() for p in combo_str.split('+') if p.strip()]
+    if parts:
+        _send_key_combo(parts)
+
+
+def _send_single_key(key_name: str) -> None:
+    """Отправляет нажатие и отпускание одной клавиши по имени (из SCANCODES)."""
+    sc = SCANCODES.get(key_name.lower())
+    if sc is not None:
+        extended = key_name.lower() in EXTENDED_KEYS
+        _send_scancode(sc, keyup=False, extended=extended)
+        _send_scancode(sc, keyup=True, extended=extended)
+
+
 LOG_DIR = str(CONFIG_BASE_DIR)
 LOG_FILE = os.path.join(LOG_DIR, "pixie_agent.log")
 
@@ -307,6 +523,155 @@ JPEG_QUALITY = 40
 # прежде чем агент сдастся и завершит процесс (тогда его должен поднять .bat).
 MAX_CONSECUTIVE_CONNECTION_ERRORS = 8
 
+# ---------- АУДИОУСТРОЙСТВА: автоопределение + отладка ----------
+# Проблема: SteelSeries Sonar подменяет дефолтные устройства ввода/вывода
+# Windows, и в собранном PyInstaller .exe pyaudio может открывать НЕ то
+# устройство (другой host API, MME вместо WASAPI) — в результате агент
+# "не слышит" и "его не слышно". Решение: явно перечисляем все устройства,
+# логируем их, выбираем лучшее (default ОС → WASAPI → остальные) и даём
+# возможность зафиксировать выбор в config.json (audio_input_device /
+# audio_output_device — числовые индексы из лога).
+
+def _select_audio_devices(p_audio):
+    """Возвращает (input_index, output_index) — индексы устройств для открытия.
+
+    - Заданные в config.json audio_input_device / audio_output_device (int)
+      имеют высший приоритет и НЕ переопределяются автоопределением.
+    - Если они не заданы/невалидны — автоопределение:
+        1) дефолтные устройства ОС (что выбрано в Windows Sound);
+        2) WASAPI-устройства с нужными каналами;
+        3) любые устройства с нужными каналами.
+    - Индексы валидны относительно host API pyaudio/PyAudio.
+    """
+    try:
+        dev_count = p_audio.get_device_count()
+    except Exception as e:
+        logger.error("Не удалось получить число аудиоустройств: %s", e)
+        return None, None
+
+    logger.debug("Доступно аудиоустройств: %d", dev_count)
+    devices = []
+    for i in range(dev_count):
+        try:
+            info = p_audio.get_device_info_by_index(i)
+            devices.append((i, info))
+            logger.debug(
+                "Аудиоустройство %d: name='%s' hostApi=%d inCh=%d outCh=%d sr=%s",
+                i, info.get("name", "?"), info.get("hostApi", -1),
+                info.get("maxInputChannels", 0), info.get("maxOutputChannels", 0),
+                info.get("defaultSampleRate", 0),
+            )
+            print(
+                f"[Аудио]: {i}: {info.get('name', '?')} "
+                f"(in={info.get('maxInputChannels', 0)}, out={info.get('maxOutputChannels', 0)}, "
+                f"sr={info.get('defaultSampleRate', 0)})"
+            )
+        except Exception:
+            pass
+
+    # --- 1. Явный выбор из config.json ---
+    input_index = APP_CONFIG.get("audio_input_device")
+    output_index = APP_CONFIG.get("audio_output_device")
+
+    if not (isinstance(input_index, int) and 0 <= input_index < dev_count):
+        if input_index is not None:
+            logger.warning("audio_input_device из config.json невалиден (%r) — игнорирую", input_index)
+        input_index = None
+    if not (isinstance(output_index, int) and 0 <= output_index < dev_count):
+        if output_index is not None:
+            logger.warning("audio_output_device из config.json невалиден (%r) — игнорирую", output_index)
+        output_index = None
+
+    if input_index is not None:
+        logger.info("Устройство ввода из config.json: index=%d", input_index)
+    if output_index is not None:
+        logger.info("Устройство вывода из config.json: index=%d", output_index)
+
+    # --- 2. Автоопределение ---
+    if input_index is None or output_index is None:
+        try:
+            default_in_idx = p_audio.get_default_input_device_info()["index"]
+        except Exception:
+            default_in_idx = None
+        try:
+            default_out_idx = p_audio.get_default_output_device_info()["index"]
+        except Exception:
+            default_out_idx = None
+
+        # Приоритет host API: WASAPI — лучший для виртуальных устройств Sonar
+        host_priority = {}
+        try:
+            for h in range(p_audio.get_host_api_count()):
+                ha = p_audio.get_host_api_info(h)
+                name = (ha.get("name") or "").lower()
+                if "wasapi" in name:
+                    host_priority[h] = 0
+                elif "wdm-ks" in name:
+                    host_priority[h] = 1
+                elif "mme" in name:
+                    host_priority[h] = 2
+                elif "directsound" in name:
+                    host_priority[h] = 3
+                else:
+                    host_priority[h] = 4
+        except Exception:
+            pass
+
+        def _choose_candidates(want_input):
+            """Упорядоченный список индексов-кандидатов для входа/выхода."""
+            candidates = []
+            default_idx = default_in_idx if want_input else default_out_idx
+            if default_idx is not None:
+                try:
+                    di = p_audio.get_device_info_by_index(default_idx)
+                    if (di.get("maxInputChannels", 0) > 0 and want_input) or \
+                       (di.get("maxOutputChannels", 0) > 0 and not want_input):
+                        candidates.append(default_idx)
+                except Exception:
+                    pass
+            # WASAPI first
+            scored = []
+            for i, info in devices:
+                if want_input and info.get("maxInputChannels", 0) <= 0:
+                    continue
+                if not want_input and info.get("maxOutputChannels", 0) <= 0:
+                    continue
+                prio = host_priority.get(info.get("hostApi", -1), 5)
+                scored.append((prio, i))
+            scored.sort(key=lambda pair: (pair[0], pair[1]))
+            for prio, i in scored:
+                if i not in candidates:
+                    candidates.append(i)
+            return candidates
+
+        if input_index is None:
+            in_candidates = _choose_candidates(True)
+            if in_candidates:
+                input_index = in_candidates[0]
+                _dev_name = "?"
+                try:
+                    _dev_name = p_audio.get_device_info_by_index(input_index).get("name", "?")
+                except Exception:
+                    pass
+                logger.info("Автовыбор входа: index=%d (%s)", input_index, _dev_name)
+
+        if output_index is None:
+            out_candidates = _choose_candidates(False)
+            if out_candidates:
+                output_index = out_candidates[0]
+                _dev_name = "?"
+                try:
+                    _dev_name = p_audio.get_device_info_by_index(output_index).get("name", "?")
+                except Exception:
+                    pass
+                logger.info("Автовыбор выхода: index=%d (%s)", output_index, _dev_name)
+
+    print(f"[Аудио]: Вход: index={input_index}, Выход: index={output_index}")
+    return input_index, output_index
+
+
+from audio_utils import get_audio_device_list
+
 PROTECTED_PATHS = ["windows", "system32", "program files", "boot", "recovery"]
 
 def is_path_safe(path: str) -> bool:
@@ -355,38 +720,41 @@ def focus_window(title_part: str) -> str:
         return f"Ошибка фокусировки окна: {str(e)}"
 
 def type_text(text: str) -> str:
-    if not pyautogui_available: return "PyAutoGUI не доступен"
+    """Вставка текста в активное окно через буфер обмена + Ctrl+V (скан-коды).
+    Не зависит от раскладки клавиатуры — использует SendInput с KEYEVENTF_SCANCODE."""
     try:
         pyperclip.copy(text)
         time.sleep(0.05)
-        pyautogui.hotkey('ctrl', 'v')
+        _send_key_combo(['ctrl', 'v'])
         time.sleep(0.05)
         return f"✅ Текст успешно отправлен в активное окно (вслепую): {text[:50]}..."
     except Exception as e: 
         return f"Ошибка ввода текста: {str(e)}"
 
 def press_key(key: str) -> str:
-    if not pyautogui_available: return "PyAutoGUI не доступен"
+    """Нажатие клавиш через SendInput со скан-кодами (не зависит от раскладки).
+    Поддерживает: 'win+space', 'ctrl+v', 'enter', '`' (backtick), 'f', 'win+r' и т.д."""
     try:
         k = key.strip().lower()
+        # Смена раскладки: win+space
         if k in ["`", "~", "тильда", "grave", "win+space", "win_space", "winspace"]:
-            pyautogui.hotkey('win', 'space')
+            _send_key_combo(['win', 'space'])
             return "Клавиша: Win+Space (смена раскладки клавиатуры)"
         
-        if '+' in key: 
-            pyautogui.hotkey(*key.split('+'))
-        else: 
-            pyautogui.press(key)
+        if '+' in key:
+            _send_key_combo_str(key)
+        else:
+            _send_single_key(key)
         time.sleep(0.05)
         return f"Клавиша: {key}"
     except Exception as e: return f"Ошибка: {str(e)}"
 
 def minimize_current_window() -> str:
-    if not pyautogui_available: return "PyAutoGUI не доступен"
+    """Свернуть активное окно через Alt+Space → N (скан-коды)."""
     try:
-        pyautogui.hotkey('alt', 'space')
+        _send_key_combo(['alt', 'space'])
         time.sleep(0.05)
-        pyautogui.press('n')
+        _send_single_key('n')
         return "Свёрнуто"
     except Exception as e: return f"Ошибка: {str(e)}"
 
@@ -469,9 +837,9 @@ def close_window_by_name(name: str) -> str:
         return f"❌ Ошибка закрытия: {e}"
 
 def show_desktop() -> str:
-    if not pyautogui_available: return "PyAutoGUI не доступен"
+    """Показать рабочий стол через Win+D (скан-коды)."""
     try:
-        pyautogui.hotkey('win', 'd')
+        _send_key_combo(['win', 'd'])
         return "Рабочий стол"
     except Exception as e: return f"Ошибка: {str(e)}"
 
@@ -1271,21 +1639,55 @@ def _build_system_instruction() -> str:
 SYSTEM_INSTRUCTION = _build_system_instruction()
 
 # ---------- ПОТОКИ ----------
-async def audio_input_loop(session, p_audio, stop_event):
+async def audio_input_loop(session, p_audio, stop_event, device_index=None):
     """Поток записи микрофона и отправки аудио в Gemini Live API.
-    
+
     ВАЖНО: p_audio.open() (создание входного потока) обёрнут в try/except,
     так как в собранном .exe может отсутствовать микрофон или порт аудио-
     драйвера. Если входной поток не удалось открыть — функция просто
     завершается без ошибки (агент продолжает работать, но без отправки
     голоса пользователя).
+
+    ИСПРАВЛЕНИЕ (SteelSeries Sonar): явно перебираем устройства ввода.
+    Сначала пробуем выбранный индекс, затем default (None), затем все
+    устройства с входными каналами — пока какое-нибудь не откроется.
     """
+    input_stream = None
+    candidates = []
+    if isinstance(device_index, int):
+        candidates.append(device_index)
+    candidates.append(None)  # default
     try:
-        input_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=INPUT_RATE, input=True, frames_per_buffer=INPUT_CHUNK)
-    except Exception as _open_err:
-        _write_debug_log(type(_open_err), _open_err, _open_err.__traceback__, "audio_input_loop: p_audio.open(input)")
-        print(f"[Система]: Не удалось открыть микрофон: {_open_err}")
+        for i in range(p_audio.get_device_count()):
+            try:
+                info = p_audio.get_device_info_by_index(i)
+                if info.get("maxInputChannels", 0) > 0 and i not in candidates:
+                    candidates.append(i)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    _open_error_msgs = []
+    for _idx in candidates:
+        try:
+            if _idx is None:
+                input_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=INPUT_RATE, input=True, frames_per_buffer=INPUT_CHUNK)
+            else:
+                input_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=INPUT_RATE, input=True, frames_per_buffer=INPUT_CHUNK, input_device_index=_idx)
+            logger.info("Аудиовход открыт: device_index=%s", _idx)
+            print(f"[Аудио]: Вход открыт: device_index={_idx}")
+            break
+        except Exception as _open_err:
+            _open_error_msgs.append(f"index={_idx}: {_open_err}")
+            _write_debug_log(type(_open_err), _open_err, _open_err.__traceback__, f"audio_input_loop: p_audio.open(input) index={_idx}")
+
+    if input_stream is None:
+        for _msg in _open_error_msgs:
+            print(f"[Аудио]: Не удалось открыть вход: {_msg}")
+        logger.warning("Не удалось открыть ни одно устройство ввода. Причины: %s", _open_error_msgs)
         return  # graceful exit — агент продолжает работу без голосового ввода
+
     try:
         while not stop_event.is_set():
             try:
@@ -1330,7 +1732,7 @@ async def audio_playback_worker(queue, output_stream, stop_event):
             except asyncio.TimeoutError: continue
     except asyncio.CancelledError: pass
 
-async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state):
+async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state, device_index=None):
     """Поток приёма аудио из Gemini Live API и воспроизведения через динамики.
     
     session_state — общий dict с main(), через который сообщаем наружу:
@@ -1342,12 +1744,44 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
     так как в собранном .exe может отсутствовать звуковой выход или порт
     аудио-драйвера. Если выходной поток не удалось открыть — функция
     завершается без ошибки, и reconnect-цикл не запускается.
+
+    ИСПРАВЛЕНИЕ (SteelSeries Sonar): явно перебираем устройства вывода,
+    начиная с выбранного индекса, затем default, затем все выходные устройства.
     """
+    output_stream = None
+    candidates = []
+    if isinstance(device_index, int):
+        candidates.append(device_index)
+    candidates.append(None)  # default
     try:
-        output_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=OUTPUT_RATE, output=True, frames_per_buffer=OUTPUT_CHUNK)
-    except Exception as _open_err:
-        _write_debug_log(type(_open_err), _open_err, _open_err.__traceback__, "audio_output_loop: p_audio.open(output)")
-        print(f"[Система]: Не удалось открыть динамики: {_open_err}")
+        for i in range(p_audio.get_device_count()):
+            try:
+                info = p_audio.get_device_info_by_index(i)
+                if info.get("maxOutputChannels", 0) > 0 and i not in candidates:
+                    candidates.append(i)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    _open_error_msgs = []
+    for _idx in candidates:
+        try:
+            if _idx is None:
+                output_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=OUTPUT_RATE, output=True, frames_per_buffer=OUTPUT_CHUNK)
+            else:
+                output_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=OUTPUT_RATE, output=True, frames_per_buffer=OUTPUT_CHUNK, output_device_index=_idx)
+            logger.info("Аудиовыход открыт: device_index=%s", _idx)
+            print(f"[Аудио]: Выход открыт: device_index={_idx}")
+            break
+        except Exception as _open_err:
+            _open_error_msgs.append(f"index={_idx}: {_open_err}")
+            _write_debug_log(type(_open_err), _open_err, _open_err.__traceback__, f"audio_output_loop: p_audio.open(output) index={_idx}")
+
+    if output_stream is None:
+        for _msg in _open_error_msgs:
+            print(f"[Аудио]: Не удалось открыть выход: {_msg}")
+        logger.warning("Не удалось открыть ни одно устройство вывода. Причины: %s", _open_error_msgs)
         # Всё равно продолжаем: логика/текстовые ответы будут работать без звука
         # В этом случае output_stream не создан, поэтому playback_task не запускаем
         # и просто слушаем session.receive() без воспроизведения
@@ -1387,10 +1821,33 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                                 audio_queue.put_nowait(part.inline_data.data)
                     
                     if response.tool_call:
+                        # ВАЖНО (фикс бесконечного цикла tool_call):
+                        # Раньше на каждый вызов инструмента отправлялся
+                        # session.send_client_content(turns=[Content(role="user", parts=[Part.from_function_response(...)])]).
+                        # Это НЕВЕРНО согласно протоколу Gemini Live API: client_content
+                        # добавляет сообщение как новый ход "пользователя" и не привязан
+                        # к конкретному tool_call.function_calls[i].id. С точки зрения
+                        # модели её открытый вызов функции так и остаётся "неотвеченным" —
+                        # сервер считает, что FunctionCall не завершён, и на следующем шаге
+                        # генерации повторно присылает тот же tool_call (спам каждые ~700мс-3с).
+                        #
+                        # Правильный протокол: ответ на tool_call отправляется ИСКЛЮЧИТЕЛЬНО
+                        # через session.send_tool_response(function_responses=[...]), где
+                        # каждый FunctionResponse обязан содержать то же самое id, что было
+                        # в соответствующем call (response.tool_call.function_calls[i].id).
+                        # Именно id — единственный способ для сервера сопоставить ответ
+                        # конкретному открытому вызову и закрыть "висящий" ход, после чего
+                        # модель переключается на генерацию аудио-ответа.
+                        #
+                        # Также один response.tool_call может содержать НЕСКОЛЬКО
+                        # function_calls одновременно — все ответы нужно отправить одним
+                        # батчем (список), а не по одному через client_content.
+                        function_responses_batch = []
                         for call in response.tool_call.function_calls:
-                            logger.info("Tool call received: %s args=%s", call.name, call.args)
+                            logger.info("Tool call received: id=%s name=%s args=%s", call.id, call.name, call.args)
                             print(f"\n[Инструмент]: {call.name}")
                             result = "?"
+
                             if call.name == "focus_window":
                                 result = focus_window(
                                     call.args.get("title_part", call.args.get("window_class", ""))
@@ -1549,12 +2006,32 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                             else: result = f"Неизвестный инструмент: {call.name}"
                             print(f"[Результат]: {result}\n")
                             logger.info("Tool %s result: %s", call.name, result)
-                            
+
+                            # Копим ответ в батч — отправим ОДНИМ сообщением tool_response
+                            # после того, как обработаны ВСЕ function_calls этого tool_call
+                            # (сервер может присылать несколько вызовов за раз и ждёт ответ
+                            # на каждый, привязанный по id, прежде чем закрыть ход).
+                            function_responses_batch.append(
+                                types.FunctionResponse(
+                                    id=call.id,
+                                    name=call.name,
+                                    response={"output": result},
+                                )
+                            )
+
+                        # --- Единственно верный способ ответить на tool_call в Live API ---
+                        # send_tool_response формирует WebSocket-сообщение {"tool_response": {...}}
+                        # (а НЕ {"client_content": {...}}, как было раньше). Именно тип сообщения
+                        # tool_response и совпадение id с исходным FunctionCall сообщают серверу,
+                        # что вызов закрыт — после этого модель продолжает ход и генерирует
+                        # аудио-ответ, вместо повторной отправки того же tool_call.
+                        if function_responses_batch:
                             try:
-                                function_response = types.Part.from_function_response(name=call.name, response={"output": result})
-                                await session.send_client_content(turns=[types.Content(role="user", parts=[function_response])])
+                                await session.send_tool_response(function_responses=function_responses_batch)
                             except Exception as e:
+                                logger.error("Ошибка отправки tool_response: %s", e)
                                 print(f"[Ошибка отправки ответа инструменту]: {e}")
+
                 
                 if not stop_event.is_set(): await asyncio.sleep(0.1)
             except Exception as e:
@@ -1573,7 +2050,127 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
         playback_task.cancel()
         output_stream.close()
 
-async def main():
+# =========================================================================
+# ДЕИНСТАЛЛЯЦИЯ (--uninstall)
+# =========================================================================
+def _uninstall() -> None:
+    """Удаляет все пользовательские следы Pixie из системы.
+
+    Вызывается при запуске с флагом --uninstall или через соответствующий
+    пункт меню. Очищает:
+      - %APPDATA%\\Pixie  (или %LOCALAPPDATA%\\Pixie)
+      - Папку конфигов и логов рядом с .exe
+      - Ярлыки из Автозагрузки и с Рабочего стола (если создавались)
+    """
+    removed_any = False
+
+    # 1. APPDATA папки
+    for _base in [os.environ.get("APPDATA", ""), os.environ.get("LOCALAPPDATA", "")]:
+        if not _base:
+            continue
+        _pixie_dir = os.path.join(_base, "Pixie")
+        if os.path.isdir(_pixie_dir):
+            try:
+                shutil.rmtree(_pixie_dir, ignore_errors=True)
+                print(f"[Удаление]: {_pixie_dir}")
+                removed_any = True
+            except Exception as exc:
+                print(f"[Ошибка]: Не удалось удалить {_pixie_dir}: {exc}")
+
+    # 2. Ярлыки из Startup (Автозагрузка)
+    _startup = os.path.join(os.environ.get("APPDATA", ""),
+                            "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
+    if os.path.isdir(_startup):
+        for _f in os.listdir(_startup):
+            if "pixie" in _f.lower():
+                try:
+                    os.remove(os.path.join(_startup, _f))
+                    print(f"[Удаление]: Ярлык автозагрузки {_f}")
+                    removed_any = True
+                except Exception:
+                    pass
+
+    # 3. Ярлыки с Рабочего стола
+    _desktop = os.path.join(os.environ["USERPROFILE"], "Desktop") if os.environ.get("USERPROFILE") else ""
+    if _desktop and os.path.isdir(_desktop):
+        for _f in os.listdir(_desktop):
+            if "pixie" in _f.lower() and _f.endswith(".lnk"):
+                try:
+                    os.remove(os.path.join(_desktop, _f))
+                    print(f"[Удаление]: Ярлык с рабочего стола {_f}")
+                    removed_any = True
+                except Exception:
+                    pass
+
+    # 4. Временные файлы Pixie
+    _tmp = os.environ.get("TEMP", "")
+    if _tmp:
+        _pixie_tmp = os.path.join(_tmp, "Pixie")
+        if os.path.isdir(_pixie_tmp):
+            try:
+                shutil.rmtree(_pixie_tmp, ignore_errors=True)
+                print(f"[Удаление]: Временные файлы {_pixie_tmp}")
+                removed_any = True
+            except Exception:
+                pass
+
+    if removed_any:
+        _show_error_messagebox(
+            "Pixie — деинсталляция",
+            "Все пользовательские файлы Pixie удалены.\n"
+            "Приложение можно удалить через Панель управления или Inno Setup.",
+        )
+    else:
+        _show_error_messagebox(
+            "Pixie — деинсталляция",
+            "Пользовательские файлы Pixie не найдены.\n"
+            "Возможно, они уже были удалены.",
+        )
+    print("[Система]: Деинсталляция завершена.")
+    sys.exit(0)
+
+
+# =========================================================================
+# GENTLE / FORCE EXIT
+# =========================================================================
+def _graceful_exit(p_audio=None, loop=None) -> None:
+    """Гарантированное завершение процесса: закрывает PyAudio, отменяет
+    asyncio-задачи и принудительно гасит процесс через os._exit(0).
+
+    Вызывается при нажатии кнопки EXIT или закрытии окна (WM_DELETE_WINDOW).
+    Обеспечивает Zero Phantom Processes — в Диспетчере задач Windows
+    не остаётся ни одного фантомного процесса Python.
+    """
+    logger.info("Graceful shutdown initiated...")
+
+    # 1. Закрываем PyAudio
+    if p_audio is not None:
+        try:
+            p_audio.terminate()
+            logger.debug("PyAudio terminated.")
+        except Exception as exc:
+            logger.debug("PyAudio terminate error: %s", exc)
+
+    # 2. Отменяем все asyncio задачи
+    if loop is not None and not loop.is_closed():
+        try:
+            for task in asyncio.all_tasks(loop):
+                task.cancel()
+            logger.debug("All asyncio tasks cancelled.")
+        except Exception as exc:
+            logger.debug("Task cancellation error: %s", exc)
+
+    # 3. Принудительно завершаем процесс
+    logger.info("Process exit with os._exit(0)")
+    try:
+        os._exit(0)
+    except SystemExit:
+        pass
+    # Финальный гарантированный выстрел
+    sys.exit(0)
+
+
+async def main(cmd_queue=None):
     if not os.environ.get("GEMINI_API_KEY"):
         msg = (
             "API-ключ Gemini не найден.\n\n"
@@ -1594,9 +2191,34 @@ async def main():
     print(f"{ASSISTANT_NAME} – UE 5.8 Full Control [Blueprint + Camera + Content]")
     print("="*50)
 
+    # Запускаем панель управления в отдельном потоке (customtkinter)
+    _panel_thread = None
+    _panel_cmd_queue = None
+    if cmd_queue is None:
+        _panel_cmd_queue = queue.Queue()
+        cmd_queue = _panel_cmd_queue
+        global CMD_QUEUE
+        CMD_QUEUE = _panel_cmd_queue
+
+        try:
+            from control_panel import run_control_panel
+            _panel_thread = threading.Thread(
+                target=run_control_panel,
+                args=(_panel_cmd_queue, ASSISTANT_NAME),
+                daemon=True,
+                name="control-panel",
+            )
+            _panel_thread.start()
+            logger.info("Control panel started in background thread.")
+        except Exception as exc:
+            logger.warning("Control panel not available: %s", exc)
+    else:
+        _panel_cmd_queue = cmd_queue
+
     minimize_our_console()
     client = genai.Client()
     p_audio = pyaudio.PyAudio()
+    AUDIO_INPUT_DEVICE, AUDIO_OUTPUT_DEVICE = _select_audio_devices(p_audio)
     model_id = "gemini-3.1-flash-live-preview"
 
     gdd_text_content = ""
@@ -1659,6 +2281,36 @@ async def main():
         pro_status = licensing.get_license_status()
         print(f"[Система]: Pixie Pro: {'активен ✅' if pro_status.valid else 'не активен (' + pro_status.reason + ')'}")
 
+    # ---------- ФУНКЦИЯ ПРОВЕРКИ КОМАНД ИЗ PANEL ----------
+    async def _check_commands():
+        """Проверяет очередь команд от панели управления.
+        Возвращает True, если нужно завершить процесс."""
+        nonlocal _panel_cmd_queue
+        if _panel_cmd_queue is None:
+            return False
+        try:
+            while True:
+                cmd = _panel_cmd_queue.get_nowait()
+                if cmd == "EXIT":
+                    logger.info("Command EXIT received from control panel.")
+                    return True  # exit process
+                elif cmd == "STOP":
+                    logger.info("Command STOP received from control panel.")
+                    # STOP: просто разрываем текущую сессию — reconnect-цикл
+                    # не переподключается, так как session_state["reconnect"] = False
+                    # Фактически прерывание произойдёт через stop_event в след. итерации
+                    # Устанавливаем reconnect=False, чтобы main() вышел из цикла
+                    # и вернулся на дашборд (если он перезапущен).
+                    # В текущей реализации просто выходим из цикла — процесс
+                    # останется жить, но без сессии.
+                    return False  # just stop session, don't exit
+                elif cmd == "START":
+                    logger.info("Command START received from control panel.")
+                    # Already handled — session will be started by the loop
+        except queue.Empty:
+            pass
+        return False
+
     # ---------- ЦИКЛ ПЕРЕПОДКЛЮЧЕНИЙ БЕЗ ПЕРЕЗАПУСКА ПРОЦЕССА ----------
     # ИСПРАВЛЕНИЕ: раньше main() подключался к Live API ОДИН раз, и при любом сбое/GoAway
     # (что происходит каждые ~10 минут — у сессии есть максимальная длительность)
@@ -1674,6 +2326,11 @@ async def main():
 
     try:
         while True:
+            # Проверяем, не пришла ли команда EXIT/STOP из панели управления
+            if await _check_commands():
+                print("[Система]: Команда EXIT — завершаю процесс.")
+                break
+
             live_config = types.LiveConnectConfig(
                 response_modalities=["AUDIO"],
                 system_instruction=types.Content(parts=[types.Part.from_text(text=dynamic_instruction)]),
@@ -1699,11 +2356,22 @@ async def main():
                         first_connect = False
                     else:
                         print("\n[Система]: Пикси переподключена (контекст и библиотека сохранены).")
+
+                    # Запускаем фоновую проверку команд параллельно с потоками
+                    _cmd_check_task = asyncio.create_task(_check_commands())
+
                     await asyncio.gather(
-                        audio_input_loop(session, p_audio, stop_event),
+                        audio_input_loop(session, p_audio, stop_event, AUDIO_INPUT_DEVICE),
                         video_input_loop(session, stop_event),
-                        audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state),
+                        audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state, AUDIO_OUTPUT_DEVICE),
+                        _cmd_check_task,
+                        return_exceptions=True,
                     )
+
+                    # Если _cmd_check_task вернул True — EXIT
+                    if _cmd_check_task.done() and _cmd_check_task.result() is True:
+                        print("[Система]: Команда EXIT из панели управления.")
+                        break
             except Exception as e:
                 error_str = str(e)
                 logger.error("Connection error: %s", error_str)
@@ -1771,10 +2439,15 @@ async def main():
             else:
                 await asyncio.sleep(0.2)
     finally:
-        p_audio.terminate()
-        sys.exit(0)
+        # Graceful shutdown через _graceful_exit с os._exit(0)
+        _graceful_exit(p_audio=p_audio, loop=asyncio.get_event_loop())
 
 if __name__ == "__main__":
+    # ---------- Обработка флага --uninstall ----------
+    if "--uninstall" in sys.argv:
+        _uninstall()
+        sys.exit(0)
+
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

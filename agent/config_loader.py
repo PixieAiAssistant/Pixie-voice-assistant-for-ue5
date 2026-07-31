@@ -60,6 +60,8 @@ DEFAULTS: dict[str, Any] = {
     "gdd_path": "./gdd.pdf",
     "license_key": "",
     "license_auto_check": True,
+    "audio_input_device": None,
+    "audio_output_device": None,
     "theme": "dark",
     "telemetry": True,
     "onboarding_complete": False,

@@ -593,6 +593,11 @@ class QuickSettingsWindow(ctk.CTk):
         self._build_field_project(scroll)
         self._build_field_ue(scroll)
         self._build_field_gdd(scroll)
+        # Импорт get_audio_device_list из audio_utils (а не из main, чтобы избежать циклического импорта)
+        # Функция создаёт собственный PyAudio внутри и гарантированно его закрывает.
+        from audio_utils import get_audio_device_list as _gadl
+        self._get_audio_device_list = _gadl
+        self._build_field_audio(scroll)
         self._build_field_license(scroll)
 
         nav = ctk.CTkFrame(outer, fg_color="transparent")
@@ -840,6 +845,101 @@ class QuickSettingsWindow(ctk.CTk):
                 text=f"❌ {result.reason}", text_color="#f87171"
             )
 
+    # --- Audio Settings ---
+
+    def _build_field_audio(self, master):
+        """Секция выбора аудиоустройств ввода/вывода.
+        
+        Создаёт временный PyAudio для перечисления устройств.
+        Первый пункт — "Default (Auto-detect)" (соответствует null в config.json).
+        """
+        self._section_label(master, "Audio Settings")
+
+        # Создаём временный PyAudio для опроса устройств
+        _p = None
+        try:
+            import pyaudio as _pa
+            _p = _pa.PyAudio()
+        except Exception:
+            pass
+
+        # --- Microphone (Input Device) ---
+        ctk.CTkLabel(
+            master, text="Microphone", font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            master, text="Select your input voice device",
+            font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
+        ).pack(anchor="w", pady=(0, 4))
+
+        # Собираем список микрофонов
+        mic_items = ["Default (Auto-detect)"]
+        self._audio_index_map = {}  # display_name -> index or None
+        self._audio_index_map["Default (Auto-detect)"] = None
+        if _p is not None:
+            try:
+                for idx, display in self._get_audio_device_list(want_input=True):
+                    mic_items.append(display)
+                    self._audio_index_map[display] = idx
+            except Exception:
+                pass
+
+        # Текущее сохранённое значение
+        current_input = self.data.get("audio_input_device")
+        current_input_display = "Default (Auto-detect)"
+        if current_input is not None:
+            for display, idx in self._audio_index_map.items():
+                if idx == current_input:
+                    current_input_display = display
+                    break
+
+        self.audio_input_var = ctk.StringVar(value=current_input_display)
+        ctk.CTkOptionMenu(
+            master, values=mic_items, variable=self.audio_input_var, width=420,
+            fg_color=theme.ACCENT, button_color=theme.ACCENT_HOVER, button_hover_color=theme.ACCENT_HOVER,
+        ).pack(anchor="w", pady=(0, 16))
+
+        # --- Speakers (Output Device) ---
+        ctk.CTkLabel(
+            master, text="Audio Output", font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            master, text="Select your playback device (e.g., SteelSeries Sonar / Headphones)",
+            font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
+        ).pack(anchor="w", pady=(0, 4))
+
+        spk_items = ["Default (Auto-detect)"]
+        self._audio_spk_map = {}
+        self._audio_spk_map["Default (Auto-detect)"] = None
+        if _p is not None:
+            try:
+                for idx, display in self._get_audio_device_list(want_input=False):
+                    spk_items.append(display)
+                    self._audio_spk_map[display] = idx
+            except Exception:
+                pass
+
+        current_output = self.data.get("audio_output_device")
+        current_output_display = "Default (Auto-detect)"
+        if current_output is not None:
+            for display, idx in self._audio_spk_map.items():
+                if idx == current_output:
+                    current_output_display = display
+                    break
+
+        self.audio_output_var = ctk.StringVar(value=current_output_display)
+        ctk.CTkOptionMenu(
+            master, values=spk_items, variable=self.audio_output_var, width=420,
+            fg_color=theme.ACCENT, button_color=theme.ACCENT_HOVER, button_hover_color=theme.ACCENT_HOVER,
+        ).pack(anchor="w", pady=(0, 16))
+
+        # Освобождаем PyAudio
+        if _p is not None:
+            try:
+                _p.terminate()
+            except Exception:
+                pass
+
     # --- Сохранение ---
 
 
@@ -854,6 +954,9 @@ class QuickSettingsWindow(ctk.CTk):
         self.data["project_type"] = self._project_label_to_key.get(self.project_var.get(), DEFAULT_PROJECT_TYPE)
         self.data["ue_project_path"] = self.path_entry.get().strip()
         self.data["gdd_path"] = self._gdd_path_value
+        # Audio settings
+        self.data["audio_input_device"] = self._audio_index_map.get(self.audio_input_var.get(), None)
+        self.data["audio_output_device"] = self._audio_spk_map.get(self.audio_output_var.get(), None)
         self.data["onboarding_complete"] = True
         return self.data
 
