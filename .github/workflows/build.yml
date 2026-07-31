@@ -76,6 +76,8 @@ jobs:
             --collect-all google.genai `
             --collect-all customtkinter `
             --collect-all cryptography `
+            --collect-all pyaudio `
+            --collect-data pyaudio `
             --hidden-import=onboarding `
             --hidden-import=app_shell `
             --hidden-import=ui_theme `

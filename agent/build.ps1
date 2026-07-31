@@ -7,6 +7,8 @@ pyinstaller --noconfirm --onedir --windowed --name Pixie `
   --collect-all google.genai `
   --collect-all customtkinter `
   --collect-all cryptography `
+  --collect-all pyaudio `
+  --collect-data pyaudio `
   --hidden-import=customtkinter `
   --hidden-import=onboarding `
   --hidden-import=app_shell `
