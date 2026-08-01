@@ -7,10 +7,8 @@ import queue
 import shutil
 
 # Версия приложения
-APP_VERSION = "1.2.7"
+APP_VERSION = "1.2.8"
 
-# Глобальная очередь команд для управления из панели управления (control_panel.py)
-CMD_QUEUE = None
 
 # =========================================================================
 # ГЛОБАЛЬНЫЙ ПЕРЕХВАТЧИК ИСКЛЮЧЕНИЙ
@@ -423,14 +421,23 @@ if not APP_CONFIG.get("onboarding_complete") or not APP_CONFIG.get("gemini_api_k
 
 # ---------- Домашний экран (дашборд): показывается на каждом запуске ----------
 # Даёт кнопки Start / Settings / Get Pro без необходимости трогать консоль или файлы.
-try:
-    from app_shell import run_dashboard
-    _dashboard_action = run_dashboard()
-except BaseException as _dashboard_exc:
-    _fatal_startup_error(_dashboard_exc)
+# v1.2.8: если процесс запущен с флагом --agent (дочерний процесс агента,
+# запущенный кнопкой Start из дашборда), дашборд ПРОПУСКАЕТСЯ — агент сразу
+# переходит к основной логике (main()), а окно дашборда остаётся активным
+# в родительском процессе.
+_is_agent_mode = any(arg == "--agent" for arg in sys.argv)
+if not _is_agent_mode:
+    try:
+        from app_shell import run_dashboard
+        _dashboard_action = run_dashboard()
+    except BaseException as _dashboard_exc:
+        _fatal_startup_error(_dashboard_exc)
 
-if _dashboard_action != "start":
-    sys.exit(0)
+    if _dashboard_action != "start":
+        sys.exit(0)
+else:
+    _dashboard_action = "start"
+    print("[Система]: Процесс-агент запущен (режим --agent). Дашборд пропущен.")
 
 # После онбординга/дашборда конфиг мог измениться (Settings) — перечитываем.
 APP_CONFIG = load_config()
@@ -2050,19 +2057,42 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
         playback_task.cancel()
         output_stream.close()
 
+
 # =========================================================================
 # ДЕИНСТАЛЛЯЦИЯ (--uninstall)
 # =========================================================================
 def _uninstall() -> None:
     """Удаляет все пользовательские следы Pixie из системы.
 
-    Вызывается при запуске с флагом --uninstall или через соответствующий
-    пункт меню. Очищает:
-      - %APPDATA%\\Pixie  (или %LOCALAPPDATA%\\Pixie)
-      - Папку конфигов и логов рядом с .exe
-      - Ярлыки из Автозагрузки и с Рабочего стола (если создавались)
+    v1.2.8: теперь также чистит pixie_agent.log, pixie_debug.log,
+    script_library_index.json и содержимое _internal (PyInstaller --onedir),
+    чтобы после удаления не оставалась "корневая папка Pixie с логами".
     """
     removed_any = False
+
+    # 0. Файлы/папки рядом с .exe (logs, index, PyInstaller --onedir)
+    _exe_dir = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+    for _name in [
+        "pixie_agent.log", "pixie_agent.log.1", "pixie_agent.log.2",
+        "pixie_agent.log.3", "pixie_debug.log", "script_library_index.json",
+        "pixie_config.json", "pixie_config.example.json", "stop.signal",
+        "_internal", "pixie_license_state.json",
+    ]:
+        _p = os.path.join(_exe_dir, _name)
+        if os.path.isdir(_p):
+            try:
+                shutil.rmtree(_p, ignore_errors=True)
+                print(f"[Удаление]: {_p}")
+                removed_any = True
+            except Exception:
+                pass
+        elif os.path.isfile(_p):
+            try:
+                os.remove(_p)
+                print(f"[Удаление]: {_p}")
+                removed_any = True
+            except Exception:
+                pass
 
     # 1. APPDATA папки
     for _base in [os.environ.get("APPDATA", ""), os.environ.get("LOCALAPPDATA", "")]:
@@ -2130,47 +2160,7 @@ def _uninstall() -> None:
     sys.exit(0)
 
 
-# =========================================================================
-# GENTLE / FORCE EXIT
-# =========================================================================
-def _graceful_exit(p_audio=None, loop=None) -> None:
-    """Гарантированное завершение процесса: закрывает PyAudio, отменяет
-    asyncio-задачи и принудительно гасит процесс через os._exit(0).
-
-    Вызывается при нажатии кнопки EXIT или закрытии окна (WM_DELETE_WINDOW).
-    Обеспечивает Zero Phantom Processes — в Диспетчере задач Windows
-    не остаётся ни одного фантомного процесса Python.
-    """
-    logger.info("Graceful shutdown initiated...")
-
-    # 1. Закрываем PyAudio
-    if p_audio is not None:
-        try:
-            p_audio.terminate()
-            logger.debug("PyAudio terminated.")
-        except Exception as exc:
-            logger.debug("PyAudio terminate error: %s", exc)
-
-    # 2. Отменяем все asyncio задачи
-    if loop is not None and not loop.is_closed():
-        try:
-            for task in asyncio.all_tasks(loop):
-                task.cancel()
-            logger.debug("All asyncio tasks cancelled.")
-        except Exception as exc:
-            logger.debug("Task cancellation error: %s", exc)
-
-    # 3. Принудительно завершаем процесс
-    logger.info("Process exit with os._exit(0)")
-    try:
-        os._exit(0)
-    except SystemExit:
-        pass
-    # Финальный гарантированный выстрел
-    sys.exit(0)
-
-
-async def main(cmd_queue=None):
+async def main():
     if not os.environ.get("GEMINI_API_KEY"):
         msg = (
             "API-ключ Gemini не найден.\n\n"
@@ -2190,30 +2180,6 @@ async def main(cmd_queue=None):
     print("="*50)
     print(f"{ASSISTANT_NAME} – UE 5.8 Full Control [Blueprint + Camera + Content]")
     print("="*50)
-
-    # Запускаем панель управления в отдельном потоке (customtkinter)
-    _panel_thread = None
-    _panel_cmd_queue = None
-    if cmd_queue is None:
-        _panel_cmd_queue = queue.Queue()
-        cmd_queue = _panel_cmd_queue
-        global CMD_QUEUE
-        CMD_QUEUE = _panel_cmd_queue
-
-        try:
-            from control_panel import run_control_panel
-            _panel_thread = threading.Thread(
-                target=run_control_panel,
-                args=(_panel_cmd_queue, ASSISTANT_NAME),
-                daemon=True,
-                name="control-panel",
-            )
-            _panel_thread.start()
-            logger.info("Control panel started in background thread.")
-        except Exception as exc:
-            logger.warning("Control panel not available: %s", exc)
-    else:
-        _panel_cmd_queue = cmd_queue
 
     minimize_our_console()
     client = genai.Client()
@@ -2281,36 +2247,6 @@ async def main(cmd_queue=None):
         pro_status = licensing.get_license_status()
         print(f"[Система]: Pixie Pro: {'активен ✅' if pro_status.valid else 'не активен (' + pro_status.reason + ')'}")
 
-    # ---------- ФУНКЦИЯ ПРОВЕРКИ КОМАНД ИЗ PANEL ----------
-    async def _check_commands():
-        """Проверяет очередь команд от панели управления.
-        Возвращает True, если нужно завершить процесс."""
-        nonlocal _panel_cmd_queue
-        if _panel_cmd_queue is None:
-            return False
-        try:
-            while True:
-                cmd = _panel_cmd_queue.get_nowait()
-                if cmd == "EXIT":
-                    logger.info("Command EXIT received from control panel.")
-                    return True  # exit process
-                elif cmd == "STOP":
-                    logger.info("Command STOP received from control panel.")
-                    # STOP: просто разрываем текущую сессию — reconnect-цикл
-                    # не переподключается, так как session_state["reconnect"] = False
-                    # Фактически прерывание произойдёт через stop_event в след. итерации
-                    # Устанавливаем reconnect=False, чтобы main() вышел из цикла
-                    # и вернулся на дашборд (если он перезапущен).
-                    # В текущей реализации просто выходим из цикла — процесс
-                    # останется жить, но без сессии.
-                    return False  # just stop session, don't exit
-                elif cmd == "START":
-                    logger.info("Command START received from control panel.")
-                    # Already handled — session will be started by the loop
-        except queue.Empty:
-            pass
-        return False
-
     # ---------- ЦИКЛ ПЕРЕПОДКЛЮЧЕНИЙ БЕЗ ПЕРЕЗАПУСКА ПРОЦЕССА ----------
     # ИСПРАВЛЕНИЕ: раньше main() подключался к Live API ОДИН раз, и при любом сбое/GoAway
     # (что происходит каждые ~10 минут — у сессии есть максимальная длительность)
@@ -2326,11 +2262,6 @@ async def main(cmd_queue=None):
 
     try:
         while True:
-            # Проверяем, не пришла ли команда EXIT/STOP из панели управления
-            if await _check_commands():
-                print("[Система]: Команда EXIT — завершаю процесс.")
-                break
-
             live_config = types.LiveConnectConfig(
                 response_modalities=["AUDIO"],
                 system_instruction=types.Content(parts=[types.Part.from_text(text=dynamic_instruction)]),
@@ -2356,22 +2287,11 @@ async def main(cmd_queue=None):
                         first_connect = False
                     else:
                         print("\n[Система]: Пикси переподключена (контекст и библиотека сохранены).")
-
-                    # Запускаем фоновую проверку команд параллельно с потоками
-                    _cmd_check_task = asyncio.create_task(_check_commands())
-
                     await asyncio.gather(
                         audio_input_loop(session, p_audio, stop_event, AUDIO_INPUT_DEVICE),
                         video_input_loop(session, stop_event),
                         audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state, AUDIO_OUTPUT_DEVICE),
-                        _cmd_check_task,
-                        return_exceptions=True,
                     )
-
-                    # Если _cmd_check_task вернул True — EXIT
-                    if _cmd_check_task.done() and _cmd_check_task.result() is True:
-                        print("[Система]: Команда EXIT из панели управления.")
-                        break
             except Exception as e:
                 error_str = str(e)
                 logger.error("Connection error: %s", error_str)
@@ -2439,14 +2359,54 @@ async def main(cmd_queue=None):
             else:
                 await asyncio.sleep(0.2)
     finally:
-        # Graceful shutdown через _graceful_exit с os._exit(0)
-        _graceful_exit(p_audio=p_audio, loop=asyncio.get_event_loop())
+        p_audio.terminate()
+        sys.exit(0)
+
+
+# =========================================================================
+# GENTLE / FORCE EXIT
+# =========================================================================
+def _graceful_exit(p_audio=None, loop=None) -> None:
+    """Гарантированное завершение процесса: закрывает PyAudio, отменяет
+    asyncio-задачи и принудительно гасит процесс через os._exit(0).
+
+    Вызывается при нажатии кнопки EXIT или закрытии окна (WM_DELETE_WINDOW).
+    Обеспечивает Zero Phantom Processes — в Диспетчере задач Windows
+    не остаётся ни одного фантомного процесса Python.
+    """
+    logger.info("Graceful shutdown initiated...")
+
+    # 1. Закрываем PyAudio
+    if p_audio is not None:
+        try:
+            p_audio.terminate()
+            logger.debug("PyAudio terminated.")
+        except Exception as exc:
+            logger.debug("PyAudio terminate error: %s", exc)
+
+    # 2. Отменяем все asyncio задачи
+    if loop is not None and not loop.is_closed():
+        try:
+            for task in asyncio.all_tasks(loop):
+                task.cancel()
+            logger.debug("All asyncio tasks cancelled.")
+        except Exception as exc:
+            logger.debug("Task cancellation error: %s", exc)
+
+    # 3. Принудительно завершаем процесс
+    logger.info("Process exit with os._exit(0)")
+    try:
+        os._exit(0)
+    except SystemExit:
+        pass
+    # Финальный гарантированный выстрел
+    sys.exit(0)
+
 
 if __name__ == "__main__":
     # ---------- Обработка флага --uninstall ----------
     if "--uninstall" in sys.argv:
         _uninstall()
-        sys.exit(0)
 
     try:
         asyncio.run(main())

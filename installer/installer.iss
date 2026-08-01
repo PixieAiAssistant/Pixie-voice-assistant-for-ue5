@@ -32,7 +32,7 @@
 
 #define MyAppName "Pixie"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.4"
+  #define MyAppVersion "1.2.8"
 #endif
 #define MyAppPublisher "Pixie Assistant"
 #define MyAppURL "https://pixie-ai.pro/"
@@ -126,3 +126,26 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}
 ; ключи на диске (пользователь может переустановить и активировать заново).
 Type: files; Name: "{app}\pixie_license_state.json"
 Type: files; Name: "{app}\config.json"
+; --- v1.2.8: полная очистка runtime-артефактов Pixie ---
+; Раньше деинсталлятор оставлял pixie_agent.log, pixie_debug.log,
+; script_library_index.json и содержимое папки _internal, из-за чего
+; после удаления приложения в каталоге оставалась "корневая папка Pixie
+; с логами и script_library_index". Теперь удаляем ВСЕ артефакты:
+;   - логи агента и отладочные логи (pixie_agent.log, pixie_agent.log.1..N,
+;     pixie_debug.log)
+;   - индекс библиотеки UE-скриптов (script_library_index.json)
+;   - pixie_config.json (если был создан)
+;   - папку _internal (PyInstaller --onedir распаковывает туда только DLL/data,
+;     все файлы регенерируются при следующей установке)
+;   - папку ue58_recipes, если она осталась пустой после удаления файлов
+Type: files; Name: "{app}\pixie_agent.log"
+Type: files; Name: "{app}\pixie_agent.log.*"
+Type: files; Name: "{app}\pixie_debug.log"
+Type: files; Name: "{app}\script_library_index.json"
+Type: files; Name: "{app}\pixie_config.json"
+Type: files; Name: "{app}\pixie_config.example.json"
+Type: files; Name: "{app}\*.log"
+Type: files; Name: "{app}\_internal\*"
+Type: dirifempty; Name: "{app}\_internal"
+Type: dirifempty; Name: "{app}\ue58_recipes"
+Type: dirifempty; Name: "{app}"

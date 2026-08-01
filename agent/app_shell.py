@@ -8,6 +8,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import webbrowser
 
 import customtkinter as ctk
@@ -21,6 +24,91 @@ from localization import _ as _loc
 PRICING_URL = "https://pixieaiassistant.github.io/voice-assistant-for-ue5/#pricing"
 WINDOW_SIZE = "560x620"
 
+# Маркер-аргумент: при запуске с этим флагом процесс является АГЕНТОМ
+# (запускается дашбордом как дочерний процесс и выполняет main()).
+AGENT_ARG = "--agent"
+
+
+def _is_agent_process() -> bool:
+    """True, если текущий процесс запущен как дочерний агент (--agent)."""
+    return AGENT_ARG in sys.argv
+
+
+def _agent_command() -> list[str]:
+    """Возвращает команду запуска дочернего процесса-агента.
+
+    В собранном .exe (PyInstaller --onedir) — это тот же исполняемый файл
+    с флагом --agent. В разработке (python main.py) — интерпретатор + main.py.
+    """
+    if getattr(sys, "frozen", False) or hasattr(sys, "_MEIPASS"):
+        return [os.path.abspath(sys.executable), AGENT_ARG]
+    return [sys.executable, os.path.abspath("main.py"), AGENT_ARG]
+
+
+def _kill_agent_tree(pid: int) -> bool:
+    """Жёстко завершает процесс агента вместе со всеми дочерними процессами.
+
+    Использует taskkill /PID <pid> /T /F — наиболее надёжный способ на Windows:
+    убивает и сам процесс, и весь его дерево (аудио/видео потоки, subprocess'ы).
+    """
+    if not pid:
+        return False
+    try:
+        proc = subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def _kill_all_pixie_agents() -> bool:
+    """Убивает ВСЕ процессы Pixie-агента (Pixie.exe / python main.py --agent).
+
+    Используется при закрытии окна (крестик), чтобы в диспетчере задач
+    не оставалось висящих процессов агента.
+    """
+    killed_any = False
+    try:
+        # Убиваем все Pixie.exe (кроме нашего процесса! taskkill /IM сам
+        # не тронет текущий процесс, только другие с тем же именем)
+        proc = subprocess.run(
+            ["taskkill", "/IM", "Pixie.exe", "/F"],
+            capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode == 0:
+            killed_any = True
+    except Exception:
+        pass
+
+    try:
+        # На случай запуска в режиме разработки (python main.py --agent) —
+        # ищем процессы python, у которых в командной строке есть --agent.
+        out = subprocess.run(
+            ["wmic", "process", "where", "name='python.exe'", "get", "ProcessId,CommandLine", "/format:csv"],
+            capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        for line in (out.stdout or "").splitlines():
+            if AGENT_ARG in line:
+                # CSV: Node,CommandLine,ProcessId
+                parts = [p.strip() for p in line.split(",")]
+                if len(parts) >= 3 and parts[-1].isdigit():
+                    pid = int(parts[-1])
+                    if pid != os.getpid():
+                        if _kill_agent_tree(pid):
+                            killed_any = True
+    except Exception:
+        pass
+
+    return killed_any
+
 
 class Dashboard(ctk.CTk):
     def __init__(self):
@@ -30,6 +118,10 @@ class Dashboard(ctk.CTk):
         self._lang = self.data.get("language", "en")
         theme.apply_theme(self.data.get("theme", "dark"))
 
+        # --- Состояние агента ---
+        self._agent_proc: subprocess.Popen | None = None
+        self._agent_pid: int | None = None
+
         self.title(_loc("window_title", self._lang, name=self.data.get("assistant_name", "Pixie")))
         self.geometry(WINDOW_SIZE)
         self.minsize(480, 560)
@@ -37,6 +129,7 @@ class Dashboard(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_exit)
 
         self._build_ui()
+        self._refresh_agent_state()
 
     def _build_ui(self):
         outer = ctk.CTkFrame(self, fg_color="transparent")
@@ -63,10 +156,11 @@ class Dashboard(ctk.CTk):
             outer, text=self.data.get("assistant_name", "Pixie"), font=theme.FONT_TITLE,
             text_color=theme.COLOR_TEXT,
         ).pack(pady=(24, 0))
-        ctk.CTkLabel(
+        self.subtitle_label = ctk.CTkLabel(
             outer, text=_loc("subtitle_ready", self._lang), font=theme.FONT_SUBTITLE,
             text_color=theme.COLOR_TEXT_DIM,
-        ).pack(pady=(4, 24))
+        )
+        self.subtitle_label.pack(pady=(4, 24))
 
         # --- Карточка статуса ---
         status_card = ctk.CTkFrame(outer, fg_color=theme.COLOR_CARD, corner_radius=theme.RADIUS)
@@ -90,12 +184,13 @@ class Dashboard(ctk.CTk):
             justify="left",
         ).pack(anchor="w", padx=18, pady=(0, 14))
 
-        # --- Основные кнопки ---
-        ctk.CTkButton(
+        # --- Основная кнопка Запуск/Остановка ---
+        self.start_stop_btn = ctk.CTkButton(
             outer, text=_loc("start_btn", self._lang), height=52, font=theme.FONT_LABEL,
             corner_radius=theme.RADIUS, fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
-            command=self._on_start,
-        ).pack(fill="x", pady=(0, 12))
+            command=self._on_start_stop,
+        )
+        self.start_stop_btn.pack(fill="x", pady=(0, 12))
 
         ctk.CTkButton(
             outer, text=_loc("settings_btn", self._lang), height=44, font=theme.FONT_BODY,
@@ -147,74 +242,97 @@ class Dashboard(ctk.CTk):
                     text_color=theme.COLOR_TEXT, border_width=1, border_color=theme.COLOR_BORDER,
                 )
 
-    def _on_start(self):
-        """Показывает индикатор загрузки, затем запускает main().
-        
-        При клике на Start:
-        1. Кнопка блокируется (disabled) и показывает "Connecting to Gemini..."
-        2. Появляется визуальный спиннер/текст загрузки
-        3. Через 50ms (чтобы UI успел обновиться) окно закрывается и
-           управление передаётся main() — асинхронная инициализация
-           (подключение к Gemini, индексация библиотеки, загрузка UE-контекста)
-           занимает ~7 секунд и идёт уже в main() без блокировки GUI.
-        """
-        # Блокируем кнопку и показываем статус загрузки
-        self._show_loading_overlay()
-        # Даём 50ms на отрисовку UI, затем закрываем и запускаем main()
-        self.after(50, self._finish_start)
+    # ------------------------------------------------------------------
+    # Управление агентом (Start/Stop)
+    # ------------------------------------------------------------------
+    def _refresh_agent_state(self):
+        """Обновляет кнопку и подпись в соответствии с состоянием агента."""
+        running = self._is_agent_running()
+        if running:
+            self.start_stop_btn.configure(
+                text=_loc("stop_btn", self._lang),
+                fg_color="#e74c3c", hover_color="#c0392b",
+            )
+            self.subtitle_label.configure(text=_loc("agent_running", self._lang))
+        else:
+            self.start_stop_btn.configure(
+                text=_loc("start_btn", self._lang),
+                fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
+            )
+            self.subtitle_label.configure(text=_loc("subtitle_ready", self._lang))
 
-    def _show_loading_overlay(self):
-        """Создаёт overlay поверх дашборда с индикатором загрузки."""
-        # Затемняющий фон
-        self._loading_overlay = ctk.CTkFrame(self, fg_color=theme.COLOR_BG, corner_radius=0)
-        self._loading_overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
+    def _is_agent_running(self) -> bool:
+        """Проверяет, жив ли дочерний процесс агента."""
+        if self._agent_proc is None:
+            return False
+        if self._agent_proc.poll() is None:
+            return True
 
-        # Контейнер по центру
-        center = ctk.CTkFrame(self._loading_overlay, fg_color="transparent")
-        center.place(relx=0.5, rely=0.5, anchor="center")
+        # Процесс завершился — проверяем PID (для случая, если процесс
+        # был убит снаружи, и _agent_proc уже устарел).
+        if self._agent_pid:
+            try:
+                os.kill(self._agent_pid, 0)
+                return True
+            except OSError:
+                pass
 
-        # Спиннер (анимированный текст)
-        self._spinner_label = ctk.CTkLabel(
-            center, text="⏳", font=("Segoe UI", 48),
-            text_color=theme.ACCENT,
-        )
-        self._spinner_label.pack(pady=(0, 16))
+        self._agent_proc = None
+        self._agent_pid = None
+        return False
 
-        # Текст статуса
-        self._loading_text = ctk.CTkLabel(
-            center, text="Connecting to Gemini...",
-            font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
-        )
-        self._loading_text.pack(pady=(0, 8))
+    def _on_start_stop(self):
+        """Обработчик главной кнопки: Start ↔ Stop."""
+        if self._is_agent_running():
+            self._stop_agent()
+        else:
+            self._start_agent()
 
-        self._loading_sub = ctk.CTkLabel(
-            center, text="This may take a few seconds",
-            font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
-        )
-        self._loading_sub.pack()
-
-        # Анимация спиннера (вращение символов)
-        self._spinner_chars = ["⏳", "⌛", "⏳", "⌛"]
-        self._spinner_idx = 0
-        self._animate_spinner()
-
-    def _animate_spinner(self):
-        """Анимирует спиннер через смену символа каждые 500ms."""
-        if not getattr(self, "_loading_overlay", None):
+    def _start_agent(self):
+        """Запускает агента как отдельный процесс (--agent), окно остаётся."""
+        if self._is_agent_running():
             return
-        self._spinner_idx = (self._spinner_idx + 1) % len(self._spinner_chars)
+
         try:
-            self._spinner_label.configure(text=self._spinner_chars[self._spinner_idx])
-        except Exception:
-            pass
-        self.after(500, self._animate_spinner)
+            self._agent_proc = subprocess.Popen(
+                _agent_command(),
+                cwd=os.path.dirname(os.path.abspath(sys.argv[0])),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            self._agent_pid = self._agent_proc.pid
+            print(f"[Система]: Агент запущен (PID {self._agent_pid}). Окно остаётся активным.")
+        except Exception as e:
+            print(f"[Система]: Ошибка запуска агента: {e}")
+            self._agent_proc = None
+            self._agent_pid = None
+            return
 
-    def _finish_start(self):
-        """Закрывает дашборд и передаёт управление main()."""
-        self.action = "start"
-        self.destroy()
+        self._refresh_agent_state()
+        # Периодически проверяем, жив ли агент (для авто-возврата кнопки)
+        self._poll_agent()
 
+    def _stop_agent(self):
+        """Останавливает агента (оставляет приложение активным)."""
+        if self._agent_pid:
+            _kill_agent_tree(self._agent_pid)
+        self._agent_proc = None
+        self._agent_pid = None
+        self._refresh_agent_state()
+
+    def _poll_agent(self):
+        """Периодически (раз в 2с) проверяет, жив ли агент, и обновляет кнопку."""
+        if not self._is_agent_running():
+            self._refresh_agent_state()
+            return
+        self.after(2000, self._poll_agent)
+
+    # ------------------------------------------------------------------
+    # Settings / Exit
+    # ------------------------------------------------------------------
     def _on_settings(self):
+        # Если агент запущен — останавливаем перед настройками
+        if self._is_agent_running():
+            self._stop_agent()
         self.destroy()
         try:
             from onboarding import run_onboarding
@@ -225,6 +343,16 @@ class Dashboard(ctk.CTk):
         self.action = "settings_done"
 
     def _on_exit(self):
+        """Закрытие через крестик: убиваем ВСЕ процессы агента и выходим."""
+        # Жёстко убиваем все процессы Pixie-агента (включая дерево дочерних)
+        _kill_all_pixie_agents()
+
+        # Если агент запущен этим дашбордом — дополнительно добиваем его PID
+        if self._agent_pid:
+            _kill_agent_tree(self._agent_pid)
+            self._agent_proc = None
+            self._agent_pid = None
+
         self.action = "exit"
         self.destroy()
 
@@ -241,6 +369,16 @@ def run_dashboard() -> str:
         if dash.action == "settings_done":
             continue
         return dash.action
+
+
+def run_agent_from_dashboard() -> None:
+    """Точка входа для дочернего процесса-агента (запуск с --agent).
+
+    Вызывается из main.py, когда процесс запущен с флагом --agent:
+    пропускает дашборд и сразу выполняет основную логику агента.
+    """
+    from main import main as agent_main
+    agent_main()
 
 
 if __name__ == "__main__":

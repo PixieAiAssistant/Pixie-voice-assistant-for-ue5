@@ -38,7 +38,6 @@ hiddenimports = [
     'ue_script_library', 'remote_execution', 'pyaudio', '_portaudio',
     'mss', 'pyperclip', 'PIL', 'PIL._imagingtk', 'pypdf', 'cryptography',
     'google.genai', 'winreg',
-    'control_panel',
 ]
 
 # Collect all submodules from large packages
