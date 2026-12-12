@@ -166,7 +166,7 @@ try:
 except Exception:
     pass
 
-from config_loader import load_config, BASE_DIR as CONFIG_BASE_DIR
+from config_loader import load_config, resolve_live_model, BASE_DIR as CONFIG_BASE_DIR
 import licensing
 
 # ---------- Обработка протокола pixie://license/<KEY> из аргументов запуска ----------
@@ -521,6 +521,48 @@ INPUT_RATE = 48000
 OUTPUT_RATE = 48000
 INPUT_CHUNK = 3072
 OUTPUT_CHUNK = 1024
+MODEL_AUDIO_RATE = 24000  # Live API отдаёт PCM16 mono 24 кГц
+
+# Защита от эха (half-duplex): пока Пикси говорит (и ECHO_TAIL_SECONDS после),
+# вместо микрофона отправляем тишину. Иначе микрофон слышит её голос из колонок,
+# серверный VAD принимает это за речь пользователя, прерывает ответ на полуслове
+# и модель начинает отвечать сама себе — бесконечный «флуд».
+# Минус: перебить Пикси голосом во время её ответа нельзя. В наушниках эха нет —
+# можно выключить через "echo_guard": false в config.json.
+ECHO_GUARD = bool(APP_CONFIG.get("echo_guard", True))
+ECHO_TAIL_SECONDS = 0.5
+
+# Барж-ин («стоп» во время ответа): пока микрофон заглушён ECHO_GUARD, локально
+# следим за громкостью. Если голос пользователя заметно громче эха из колонок
+# (BARGE_RATIO × фон эха, но не тише BARGE_MIN_RMS) дольше BARGE_HOLD_SECONDS —
+# обрываем воспроизведение и отправляем в модель реальный звук, включая
+# BARGE_PREROLL_SECONDS до срабатывания (чтобы начало слова «стоп» не потерялось).
+# Чувствительность: "barge_in_sensitivity" в config.json — low/medium/high.
+BARGE_IN = ECHO_GUARD and bool(APP_CONFIG.get("barge_in", True))
+_BARGE_PRESETS = {"low": (3.5, 2500), "medium": (2.5, 1500), "high": (1.8, 900)}
+BARGE_RATIO, BARGE_MIN_RMS = _BARGE_PRESETS.get(
+    str(APP_CONFIG.get("barge_in_sensitivity", "medium")).lower(), _BARGE_PRESETS["medium"]
+)
+BARGE_HOLD_SECONDS = 0.2
+BARGE_PREROLL_SECONDS = 0.6
+BARGE_WARMUP_SECONDS = 0.4  # первые доли секунды ответа только меряем фон эха
+
+# speaking_until — до какого момента звучит голос Пикси;
+# suppress — после барж-ина выбрасывать звук прерванного ответа, пока сервер
+#            не подтвердит прерывание (interrupted) или не закончит ход.
+# generating — сервер ещё присылает аудио текущего хода (до turn_complete);
+# flush — разово выбросить всё, что уже лежит в очереди воспроизведения.
+_PLAYBACK_STATE = {"speaking_until": 0.0, "suppress": False, "generating": False, "flush": False}
+
+
+def _pcm16_rms(chunk: bytes) -> float:
+    """RMS 16-битного PCM (mono, little-endian)."""
+    import array
+    samples = array.array("h")
+    samples.frombytes(chunk[: len(chunk) - (len(chunk) % 2)])
+    if not samples:
+        return 0.0
+    return (sum(s * s for s in samples) / len(samples)) ** 0.5
 STREAM_FPS = 0.2  
 VIDEO_WIDTH = 1280
 VIDEO_HEIGHT = 720
@@ -1645,6 +1687,16 @@ def _build_system_instruction() -> str:
 
 SYSTEM_INSTRUCTION = _build_system_instruction()
 
+# Стоп-слово: пользователь может оборвать ответ голосом (см. барж-ин в audio_input_loop).
+SYSTEM_INSTRUCTION += (
+    "\n\n--- STOP WORD ---\n"
+    "If the user says a stop word — 'стоп', 'хватит', 'замолчи', 'тихо', 'stop', 'enough', 'shut up' "
+    "(alone or at the start of a phrase) — IMMEDIATELY stop what you were saying. Do NOT continue, "
+    "repeat or summarize the interrupted answer and do NOT apologize at length. Reply with at most one "
+    "or two words (e.g. 'Ок.' / 'Слушаю.') and wait for the next command. If the stop word is followed "
+    "by a new request in the same phrase, drop the old topic and just do the new request."
+)
+
 # ---------- ПОТОКИ ----------
 async def audio_input_loop(session, p_audio, stop_event, device_index=None):
     """Поток записи микрофона и отправки аудио в Gemini Live API.
@@ -1695,11 +1747,58 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
         logger.warning("Не удалось открыть ни одно устройство ввода. Причины: %s", _open_error_msgs)
         return  # graceful exit — агент продолжает работу без голосового ввода
 
+    from collections import deque
+    chunk_seconds = INPUT_CHUNK / INPUT_RATE
+    preroll = deque(maxlen=max(1, int(BARGE_PREROLL_SECONDS / chunk_seconds)))
+    echo_floor = None      # фон эха (EMA RMS микрофона, пока Пикси говорит)
+    speaking_since = None  # когда начался текущий ответ (для прогрева)
+    loud_run = 0.0         # сколько секунд подряд микрофон громче порога
+
     try:
         while not stop_event.is_set():
             try:
                 data = await asyncio.to_thread(input_stream.read, INPUT_CHUNK, False)
                 downsampled_data = b''.join([data[i:i+2] for i in range(0, len(data), 6)])
+                now = time.monotonic()
+                speaking = ECHO_GUARD and now < _PLAYBACK_STATE["speaking_until"] + ECHO_TAIL_SECONDS
+
+                if not speaking:
+                    speaking_since, echo_floor, loud_run = None, None, 0.0
+                    preroll.clear()
+                elif BARGE_IN:
+                    preroll.append(downsampled_data)
+                    rms = _pcm16_rms(downsampled_data)
+                    speaking_since = speaking_since or now
+                    if now - speaking_since < BARGE_WARMUP_SECONDS or echo_floor is None:
+                        echo_floor = rms if echo_floor is None else 0.8 * echo_floor + 0.2 * rms
+                        loud_run = 0.0
+                    elif rms > max(BARGE_MIN_RMS, echo_floor * BARGE_RATIO):
+                        loud_run += chunk_seconds
+                    else:
+                        loud_run = 0.0
+                        echo_floor = 0.95 * echo_floor + 0.05 * rms
+
+                    if loud_run >= BARGE_HOLD_SECONDS:
+                        # Пользователь перебивает: глушим Пикси и отдаём модели его голос.
+                        logger.info("Барж-ин: rms=%.0f фон=%.0f — прерываю ответ", rms, echo_floor)
+                        print("\n[Система]: Прерываю ответ — слушаю.")
+                        _PLAYBACK_STATE["flush"] = True
+                        # Если сервер ещё генерирует прерванный ответ — его хвост
+                        # выбрасываем до interrupted/turn_complete. Если уже закончил,
+                        # следующий звук — это ответ на «стоп», его глушить нельзя.
+                        _PLAYBACK_STATE["suppress"] = _PLAYBACK_STATE["generating"]
+                        _PLAYBACK_STATE["speaking_until"] = 0.0
+                        for buffered in list(preroll)[:-1]:
+                            await session.send_realtime_input(
+                                audio=types.Blob(data=buffered, mime_type="audio/pcm;rate=16000"))
+                        preroll.clear()
+                        speaking_since, echo_floor, loud_run = None, None, 0.0
+                        speaking = False
+
+                if speaking:
+                    # Пикси говорит — шлём тишину той же длины, чтобы её голос
+                    # из колонок не вернулся в модель как «речь пользователя».
+                    downsampled_data = bytes(len(downsampled_data))
                 await session.send_realtime_input(audio=types.Blob(data=downsampled_data, mime_type="audio/pcm;rate=16000"))
             except Exception as _audio_err:
                 _write_debug_log(type(_audio_err), _audio_err, None, "audio_input_loop")
@@ -1733,7 +1832,27 @@ async def audio_playback_worker(queue, output_stream, stop_event):
         while not stop_event.is_set():
             try:
                 data = await asyncio.wait_for(queue.get(), timeout=0.5)
+                if _PLAYBACK_STATE["flush"]:
+                    _PLAYBACK_STATE["flush"] = False
+                    while not queue.empty():
+                        try:
+                            queue.get_nowait()
+                            queue.task_done()
+                        except asyncio.QueueEmpty:
+                            break
+                    queue.task_done()
+                    continue
+                if _PLAYBACK_STATE["suppress"]:
+                    # Пользователь сказал «стоп» — хвост прерванного ответа не играем.
+                    queue.task_done()
+                    continue
                 upsampled_data = b''.join([data[i:i+2] * 2 for i in range(0, len(data), 2)])
+                # Отмечаем, до какого момента из колонок звучит голос (для ECHO_GUARD).
+                chunk_seconds = len(data) / 2 / MODEL_AUDIO_RATE
+                now = time.monotonic()
+                _PLAYBACK_STATE["speaking_until"] = (
+                    max(_PLAYBACK_STATE["speaking_until"], now) + chunk_seconds
+                )
                 await asyncio.to_thread(output_stream.write, upsampled_data)
                 queue.task_done()
             except asyncio.TimeoutError: continue
@@ -1795,6 +1914,8 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
         stop_event.set()
         return
     
+    # Новая сессия (в т.ч. после reconnect) — сбрасываем состояние воспроизведения.
+    _PLAYBACK_STATE.update(speaking_until=0.0, suppress=False, generating=False, flush=False)
     playback_task = asyncio.create_task(audio_playback_worker(audio_queue, output_stream, stop_event))
     
     try:
@@ -1820,7 +1941,30 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         stop_event.set()
                         break
 
+                    # Сервер прервал текущий ответ (пользователь заговорил) —
+                    # выбрасываем недоигранный звук, иначе старая фраза продолжит
+                    # звучать поверх новой.
+                    if response.server_content and getattr(response.server_content, "interrupted", False):
+                        dropped = 0
+                        while not audio_queue.empty():
+                            try:
+                                audio_queue.get_nowait()
+                                audio_queue.task_done()
+                                dropped += 1
+                            except asyncio.QueueEmpty:
+                                break
+                        _PLAYBACK_STATE["speaking_until"] = time.monotonic()
+                        _PLAYBACK_STATE["suppress"] = False
+                        _PLAYBACK_STATE["generating"] = False
+                        logger.info("Ответ прерван сервером, сброшено %d аудио-чанков", dropped)
+
+                    if response.server_content and getattr(response.server_content, "turn_complete", False):
+                        # Ход модели закончен: хвост прерванного ответа больше не придёт.
+                        _PLAYBACK_STATE["generating"] = False
+                        _PLAYBACK_STATE["suppress"] = False
+
                     if response.server_content and response.server_content.model_turn:
+                        _PLAYBACK_STATE["generating"] = not getattr(response.server_content, "turn_complete", False)
                         for part in response.server_content.model_turn.parts:
                             if hasattr(part, 'text') and part.text:
                                 print(f"\n[Пикси]: {part.text}")
@@ -2182,10 +2326,16 @@ async def main():
     print("="*50)
 
     minimize_our_console()
-    client = genai.Client()
+    # Live-модели (gemini-3.1-flash-live-preview, gemini-3.8-live, gemini-4-live)
+    # доступны только через api_version="v1alpha": на v1beta (дефолт SDK)
+    # WebSocket Live API отвечает HTTP 404 для любой модели.
+    client = genai.Client(http_options=types.HttpOptions(api_version="v1alpha"))
     p_audio = pyaudio.PyAudio()
     AUDIO_INPUT_DEVICE, AUDIO_OUTPUT_DEVICE = _select_audio_devices(p_audio)
-    model_id = "gemini-3.1-flash-live-preview"
+    model_id = resolve_live_model(APP_CONFIG.get("live_model"))
+    if model_id != APP_CONFIG.get("live_model"):
+        print(f"[Система]: Неизвестная модель Live в config.json ({APP_CONFIG.get('live_model')!r}) — используем {model_id}.")
+    print(f"[Система]: Модель Gemini Live: {model_id}")
 
     gdd_text_content = ""
     gdd_candidates = [APP_CONFIG.get("gdd_path", "./gdd.pdf"), "Document (1).pdf", "gdd.pdf", "gdd.txt"]
@@ -2262,6 +2412,18 @@ async def main():
 
     try:
         while True:
+            # Модель могли сменить в настройках — перечитываем перед каждым подключением.
+            # session_resumption handle привязан к модели, поэтому при смене модели
+            # начинаем новую сессию без handle.
+            try:
+                _new_model = resolve_live_model(load_config().get("live_model"))
+            except Exception:
+                _new_model = model_id
+            if _new_model != model_id:
+                print(f"[Система]: Модель Gemini Live изменена: {model_id} → {_new_model}. Новая сессия.")
+                model_id = _new_model
+                resumption_handle = None
+
             live_config = types.LiveConnectConfig(
                 response_modalities=["AUDIO"],
                 system_instruction=types.Content(parts=[types.Part.from_text(text=dynamic_instruction)]),

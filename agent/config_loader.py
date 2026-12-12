@@ -42,6 +42,22 @@ def get_base_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
+# Модели Gemini Live, доступные для выбора в UI (онбординг / настройки).
+LIVE_MODELS: tuple[str, ...] = (
+    "gemini-3.1-flash-live-preview",
+    "gemini-3.8-live",
+    "gemini-4-live",
+)
+DEFAULT_LIVE_MODEL = "gemini-3.1-flash-live-preview"
+
+
+def resolve_live_model(value: Any) -> str:
+    """Возвращает модель из списка LIVE_MODELS; неизвестное значение → DEFAULT_LIVE_MODEL."""
+    if isinstance(value, str) and value.strip() in LIVE_MODELS:
+        return value.strip()
+    return DEFAULT_LIVE_MODEL
+
+
 BASE_DIR = get_base_dir()
 CONFIG_PATH = BASE_DIR / "config.json"
 
@@ -51,6 +67,7 @@ DEFAULTS: dict[str, Any] = {
     "language": "en",
     "assistant_name": "Pixie",
     "voice_name": "Aoede",
+    "live_model": DEFAULT_LIVE_MODEL,
     "personality": "witty_gamer",
     "project_type": "ue_shooter",
     "ue_project_path": "",

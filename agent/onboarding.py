@@ -30,7 +30,7 @@ import customtkinter as ctk
 
 import licensing
 import ui_theme as theme
-from config_loader import BASE_DIR, load_config, save_config
+from config_loader import BASE_DIR, LIVE_MODELS, load_config, resolve_live_model, save_config
 from presets import (
     AI_PROVIDERS,
     DEFAULT_PERSONALITY,
@@ -175,7 +175,14 @@ class ApiKeyStep(_StepFrame):
             "Pick an AI provider and paste your API key. Pixie currently runs on "
             "Google Gemini Live — support for more providers is coming soon.",
         )
-        ctk.CTkLabel(self.body, text="AI provider", font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT).pack(
+        provider_row = ctk.CTkFrame(self.body, fg_color="transparent")
+        provider_row.pack(anchor="w", fill="x", pady=(0, 18))
+        provider_col = ctk.CTkFrame(provider_row, fg_color="transparent")
+        provider_col.pack(side="left", padx=(0, 24))
+        model_col = ctk.CTkFrame(provider_row, fg_color="transparent")
+        model_col.pack(side="left")
+
+        ctk.CTkLabel(provider_col, text="AI provider", font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT).pack(
             anchor="w"
         )
         provider_labels = [info["label"] for info in AI_PROVIDERS.values()]
@@ -183,8 +190,17 @@ class ApiKeyStep(_StepFrame):
         self.provider_var = ctk.StringVar(
             value=AI_PROVIDERS.get(data.get("ai_provider", DEFAULT_PROVIDER), AI_PROVIDERS[DEFAULT_PROVIDER])["label"]
         )
-        menu = ctk.CTkOptionMenu(self.body, values=provider_labels, variable=self.provider_var, width=320)
-        menu.pack(anchor="w", pady=(4, 18))
+        menu = ctk.CTkOptionMenu(provider_col, values=provider_labels, variable=self.provider_var, width=260)
+        menu.pack(anchor="w", pady=(4, 0))
+
+        ctk.CTkLabel(
+            model_col, text=_loc("live_model_label", data.get("language", DEFAULT_UI_LANGUAGE)),
+            font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
+        ).pack(anchor="w")
+        self.live_model_var = ctk.StringVar(value=resolve_live_model(data.get("live_model")))
+        ctk.CTkOptionMenu(
+            model_col, values=list(LIVE_MODELS), variable=self.live_model_var, width=260,
+        ).pack(anchor="w", pady=(4, 0))
 
         ctk.CTkLabel(self.body, text="API key", font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT).pack(anchor="w")
         # show="•" по умолчанию, но вставка (Ctrl+V/ПКМ) работает всегда — см. ui_theme.enable_paste.
@@ -228,6 +244,7 @@ class ApiKeyStep(_StepFrame):
     def save(self, data: dict) -> None:
         label_to_key = {info["label"]: key for key, info in AI_PROVIDERS.items()}
         data["ai_provider"] = label_to_key.get(self.provider_var.get(), DEFAULT_PROVIDER)
+        data["live_model"] = resolve_live_model(self.live_model_var.get())
         data["gemini_api_key"] = self.key_entry.get().strip()
 
 
@@ -669,6 +686,10 @@ class QuickSettingsWindow(ctk.CTk):
         )
         ctk.CTkOptionMenu(master, values=provider_labels, variable=self.provider_var, width=320).pack(anchor="w")
 
+        self._section_label(master, _loc("live_model_label", self.data.get("language", DEFAULT_UI_LANGUAGE)))
+        self.live_model_var = ctk.StringVar(value=resolve_live_model(self.data.get("live_model")))
+        ctk.CTkOptionMenu(master, values=list(LIVE_MODELS), variable=self.live_model_var, width=320).pack(anchor="w")
+
         self._section_label(master, "API key")
         key_row = ctk.CTkFrame(master, fg_color="transparent")
         key_row.pack(anchor="w", fill="x")
@@ -956,6 +977,7 @@ class QuickSettingsWindow(ctk.CTk):
         self.data["language"] = self._lang_label_to_key.get(self.lang_var.get(), DEFAULT_UI_LANGUAGE)
         self.data["theme"] = self.theme_var.get()
         self.data["ai_provider"] = self._provider_label_to_key.get(self.provider_var.get(), DEFAULT_PROVIDER)
+        self.data["live_model"] = resolve_live_model(self.live_model_var.get())
         self.data["gemini_api_key"] = self.key_entry.get().strip()
         self.data["assistant_name"] = self.name_entry.get().strip() or "Pixie"
         self.data["voice_name"] = self.voice_var.get()
