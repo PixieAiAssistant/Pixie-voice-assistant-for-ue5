@@ -340,13 +340,22 @@ def root():
     return {"service": "Pixie License Server", "status": "ok"}
 
 
+@app.get("/health")
+def health():
+    """Health-check для systemd/nginx/мониторинга."""
+    return {"status": "ok", "service": "pixie-license", "version": app.version}
+
+
 @app.post("/webhook/lava")
 async def webhook_lava(request: Request, x_lava_signature: str = Header(default="")):
     raw_body = await request.body()
     if not _verify_lava_signature(raw_body, x_lava_signature):
         raise HTTPException(status_code=403, detail="Неверная подпись вебхука")
 
-    data = json.loads(raw_body.decode("utf-8"))
+    try:
+        data = json.loads(raw_body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
     log_webhook_event("lava", data)
 
     # Точные имена полей нужно свериться с документацией Lava.top при интеграции.
@@ -374,7 +383,10 @@ async def webhook_nowpayments(request: Request, x_nowpayments_sig: str = Header(
     if not _verify_nowpayments_signature(raw_body, x_nowpayments_sig):
         raise HTTPException(status_code=403, detail="Неверная подпись вебхука")
 
-    data = json.loads(raw_body.decode("utf-8"))
+    try:
+        data = json.loads(raw_body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
     log_webhook_event("nowpayments", data)
 
     email = data.get("order_description", "").split("email:")[-1].strip() if "email:" in data.get("order_description", "") else data.get("email")
@@ -422,13 +434,8 @@ def license_revoke(key: str = Query(...), token: Optional[str] = Query(None)):
     return {"revoked": True}
 
 
-@app.get("/license/validate")
-def license_validate(key: str = Query(...)):
-    """Доп. онлайн-проверка (клиент по умолчанию проверяет офлайн через RSA).
-
-    Используется опционально — например, страницей на сайте для проверки
-    статуса ключа без запуска приложения.
-    """
+def _validate_key(key: str) -> dict:
+    """Общая логика проверки ключа для GET и POST /license/validate."""
     with db_conn() as conn:
         row = conn.execute("SELECT * FROM licenses WHERE license_key = ?", (key,)).fetchone()
     if not row:
@@ -439,6 +446,35 @@ def license_validate(key: str = Query(...)):
     if expiry_dt < datetime.now(timezone.utc):
         return {"valid": False, "reason": "Срок действия истёк", "expiry": row["expiry"]}
     return {"valid": True, "email": row["email"], "plan": row["plan"], "expiry": row["expiry"]}
+
+
+@app.get("/license/validate")
+def license_validate(key: str = Query(...)):
+    """Доп. онлайн-проверка через query-параметр (для ручных проверок с сайта).
+
+    Клиент Pixie (agent/licensing.py) использует POST-вариант ниже и передаёт
+    ключ в JSON-теле, чтобы ключ не попадал в логи прокси/CDN.
+    """
+    return _validate_key(key)
+
+
+@app.post("/license/validate")
+async def license_validate_post(request: Request):
+    """Проверка отзыва ключа: клиент присылает {"key": "..."} в JSON-теле.
+
+    Возвращает {"valid": bool, "reason": str} — формат ожидается в
+    agent/licensing.py::_check_revoked_online. При любой ошибке парсинга
+    отвечаем valid=True (fail-open), чтобы сбой сервера не блокировал
+    офлайн-лицензию.
+    """
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    key = str((payload or {}).get("key", "")).strip()
+    if not key:
+        return {"valid": True, "reason": "empty key (fail-open)"}
+    return _validate_key(key)
 
 
 @app.get("/license/by-order")

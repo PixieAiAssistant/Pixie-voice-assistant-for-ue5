@@ -15,10 +15,12 @@ except ImportError:
     print("Установите зависимость: pip install paramiko")
     sys.exit(1)
 
-SSH_HOST = "194.87.248.151"
+SSH_HOST = "157.228.135.120"
 SSH_PORT = 22
 SSH_USER = "root"
-SSH_PASSWORD = "Pm2KydrqT5"  # noqa
+# Пароль НЕ храним в коде: этот файл коммитится в git. Передавайте через env:
+#   $env:PIXIE_SSH_PASSWORD="..."   (PowerShell)
+SSH_PASSWORD = os.environ.get("PIXIE_SSH_PASSWORD", "")
 
 REMOTE_SITE_DIR = "/opt/pixie/site"
 LOCAL_SITE_DIR = os.path.join(os.path.dirname(__file__), "..", "site")

@@ -28,6 +28,8 @@ server/__pycache__/
 # только *.example версии без секретов.
 deploy/deploy.py
 deploy/deploy_site.py
+deploy/deploy_full.py
+deploy/update_code.py
 
 
 # Артефакты сборки Nuitka / Inno Setup — генерируются CI или локально,
