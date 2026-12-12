@@ -12,11 +12,12 @@ webhook-события от платёжных провайдеров и email/p
 
 Эндпоинты:
     POST /webhook/lava          — вебхук об оплате от Lava.top
-    POST /webhook/nowpayments   — вебхук об оплате от NowPayments (крипта)
     GET  /license/by-order      — публичный: получить ключ по order_id
                                     (для страницы "Спасибо за покупку" на сайте)
     GET  /license/generate      — вручную выдать ключ (защищено ADMIN_TOKEN)
     GET  /license/validate      — валидация ключа (опционально, для доп. проверки)
+    POST /license/activate      — привязка ключа к устройству (первая активация в клиенте)
+    POST /license/reset-machine — снять привязку для переноса на другой ПК (X-Admin-Token)
     GET  /license/revoke        — отозвать ключ (защищено ADMIN_TOKEN)
     POST /license/lost          — "забыл ключ": повторно высылает на email
                                     существующий актуальный ключ (по email)
@@ -40,6 +41,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import smtplib
 import sqlite3
 import ssl
@@ -68,7 +70,6 @@ DB_PATH = Path(os.environ.get("PIXIE_LICENSE_DB", str(BASE_DIR / "licenses.db"))
 
 ADMIN_TOKEN = os.environ.get("PIXIE_ADMIN_TOKEN", "")  # обязателен для /license/generate и /license/revoke
 LAVA_WEBHOOK_SECRET = os.environ.get("LAVA_WEBHOOK_SECRET", "")
-NOWPAYMENTS_IPN_SECRET = os.environ.get("NOWPAYMENTS_IPN_SECRET", "")
 
 # --- SMTP Яндекс (дублирующая отправка ключа на email) ---
 SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.yandex.ru")
@@ -88,7 +89,17 @@ UE_RECIPES = 1 << 3
 PRO_ALL = UE_ACTORS | UE_BLUEPRINT | UE_CAMERA | UE_RECIPES
 
 
-app = FastAPI(title="Pixie License Server", version="1.0")
+# Swagger/ReDoc/OpenAPI отключены на проде: публичный интерактивный UI
+# позволял любому слать запросы к вебхукам и админ-эндпоинтам «с кнопки».
+# Для локальной разработки включается через PIXIE_ENABLE_DOCS=1.
+_DOCS_ENABLED = os.environ.get("PIXIE_ENABLE_DOCS", "") == "1"
+app = FastAPI(
+    title="Pixie License Server",
+    version="1.0",
+    docs_url="/docs" if _DOCS_ENABLED else None,
+    redoc_url="/redoc" if _DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if _DOCS_ENABLED else None,
+)
 
 # CORS: разрешаем сайту на GitHub Pages (и localhost при разработке) дёргать
 # /license/lost и /license/validate напрямую из браузера через fetch().
@@ -144,6 +155,23 @@ def init_db() -> None:
                 provider TEXT NOT NULL,
                 payload TEXT NOT NULL,
                 received_at REAL NOT NULL
+            )
+            """
+        )
+        # Привязка к машине (v1.3): при первой активации клиент получает
+        # «привязанный» ключ (тот же payload + machine_id), он хранится в bound_key.
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(licenses)").fetchall()}
+        if "bound_key" not in cols:
+            conn.execute("ALTER TABLE licenses ADD COLUMN bound_key TEXT")
+        if "activated_at" not in cols:
+            conn.execute("ALTER TABLE licenses ADD COLUMN activated_at TEXT")
+        # Привязанные ключи, отозванные при переносе лицензии на другой ПК
+        # (через /license/reset-machine): клиент узнаёт об этом при онлайн-проверке.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS revoked_keys (
+                license_key TEXT PRIMARY KEY,
+                revoked_at REAL NOT NULL
             )
             """
         )
@@ -228,6 +256,22 @@ def find_latest_license_by_email(email: str) -> Optional[sqlite3.Row]:
         return row
 
 
+def find_license_by_any_key(key: str) -> Optional[sqlite3.Row]:
+    """Ищет лицензию по исходному ключу (из письма/success.html) или по привязанному."""
+    with db_conn() as conn:
+        return conn.execute(
+            "SELECT * FROM licenses WHERE license_key = ? OR bound_key = ? LIMIT 1",
+            (key, key),
+        ).fetchone()
+
+
+def is_key_in_revoked_list(key: str) -> bool:
+    with db_conn() as conn:
+        return conn.execute(
+            "SELECT 1 FROM revoked_keys WHERE license_key = ?", (key,)
+        ).fetchone() is not None
+
+
 def find_license_by_order_id(order_id: str) -> Optional[sqlite3.Row]:
     """Ищет лицензию по payment_txn_id (order_id платёжного провайдера).
 
@@ -248,7 +292,8 @@ def find_license_by_order_id(order_id: str) -> Optional[sqlite3.Row]:
 def revoke_license_by_key(license_key: str) -> bool:
     with db_conn() as conn:
         cur = conn.execute(
-            "UPDATE licenses SET revoked = 1 WHERE license_key = ?", (license_key,)
+            "UPDATE licenses SET revoked = 1 WHERE license_key = ? OR bound_key = ?",
+            (license_key, license_key),
         )
         return cur.rowcount > 0
 
@@ -321,16 +366,6 @@ def _verify_lava_signature(raw_body: bytes, signature_header: str) -> bool:
     return hmac.compare_digest(expected, signature_header or "")
 
 
-def _verify_nowpayments_signature(raw_body: bytes, signature_header: str) -> bool:
-    """NowPayments IPN подписывает тело запроса HMAC-SHA512 секретом IPN."""
-    if not NOWPAYMENTS_IPN_SECRET:
-        return True
-    # NowPayments требует сортировки ключей JSON перед подписью — здесь
-    # заложена упрощённая проверка, уточнить по документации при интеграции.
-    expected = hmac.new(NOWPAYMENTS_IPN_SECRET.encode("utf-8"), raw_body, hashlib.sha512).hexdigest()
-    return hmac.compare_digest(expected, signature_header or "")
-
-
 # ---------------------------------------------------------------------------
 # Эндпоинты
 # ---------------------------------------------------------------------------
@@ -377,35 +412,6 @@ async def webhook_lava(request: Request, x_lava_signature: str = Header(default=
     return JSONResponse({"ok": True})
 
 
-@app.post("/webhook/nowpayments")
-async def webhook_nowpayments(request: Request, x_nowpayments_sig: str = Header(default="")):
-    raw_body = await request.body()
-    if not _verify_nowpayments_signature(raw_body, x_nowpayments_sig):
-        raise HTTPException(status_code=403, detail="Неверная подпись вебхука")
-
-    try:
-        data = json.loads(raw_body.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        raise HTTPException(status_code=400, detail="Invalid JSON body")
-    log_webhook_event("nowpayments", data)
-
-    email = data.get("order_description", "").split("email:")[-1].strip() if "email:" in data.get("order_description", "") else data.get("email")
-    payment_status = (data.get("payment_status") or "").lower()
-    txn_id = data.get("payment_id") or data.get("order_id") or ""
-    price_amount = data.get("price_amount")
-
-    if not email:
-        raise HTTPException(status_code=400, detail="email не найден в вебхуке NowPayments")
-    if payment_status not in ("finished", "confirmed"):
-        return JSONResponse({"ok": True, "skipped": f"status={payment_status}"})
-
-    plan = "yearly" if price_amount and float(price_amount) >= 100 else "monthly"
-
-    result = generate_license(email=email, plan=plan, payment_provider="nowpayments", payment_txn_id=str(txn_id))
-    send_license_email(email, result["license_key"], plan, result["payload"]["expiry"])
-    return JSONResponse({"ok": True})
-
-
 def _require_admin(token: Optional[str]) -> None:
     if not ADMIN_TOKEN or token != ADMIN_TOKEN:
         raise HTTPException(status_code=401, detail="Неверный или отсутствующий admin token")
@@ -436,8 +442,9 @@ def license_revoke(key: str = Query(...), token: Optional[str] = Query(None)):
 
 def _validate_key(key: str) -> dict:
     """Общая логика проверки ключа для GET и POST /license/validate."""
-    with db_conn() as conn:
-        row = conn.execute("SELECT * FROM licenses WHERE license_key = ?", (key,)).fetchone()
+    if is_key_in_revoked_list(key):
+        return {"valid": False, "reason": "Лицензия перенесена на другое устройство"}
+    row = find_license_by_any_key(key)
     if not row:
         return {"valid": False, "reason": "Ключ не найден в базе"}
     if row["revoked"]:
@@ -463,7 +470,7 @@ async def license_validate_post(request: Request):
     """Проверка отзыва ключа: клиент присылает {"key": "..."} в JSON-теле.
 
     Возвращает {"valid": bool, "reason": str} — формат ожидается в
-    agent/licensing.py::_check_revoked_online. При любой ошибке парсинга
+    agent/licensing.py::_check_revocation_detail. При любой ошибке парсинга
     отвечаем valid=True (fail-open), чтобы сбой сервера не блокировал
     офлайн-лицензию.
     """
@@ -477,12 +484,108 @@ async def license_validate_post(request: Request):
     return _validate_key(key)
 
 
+_MACHINE_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+@app.post("/license/activate")
+async def license_activate(request: Request):
+    """Привязка ключа к устройству при первой активации в клиенте.
+
+    Тело: {"key": "<ключ из письма или уже привязанный>", "machine_id": "<sha256 hex>"}.
+    Ответ 200: {"license_key": "<привязанный ключ>", ...} — клиент сохраняет его
+    вместо исходного и дальше проверяет офлайн (RSA + совпадение machine_id).
+
+    Повторная активация на том же устройстве (переустановка) идемпотентна и
+    возвращает тот же привязанный ключ. Другое устройство получает 409 —
+    перенос делается через поддержку (/license/reset-machine).
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    key = str(body.get("key", "")).strip()
+    machine_id = str(body.get("machine_id", "")).strip().lower()
+    if not key or not _MACHINE_ID_RE.match(machine_id):
+        raise HTTPException(status_code=400, detail="Нужны key и machine_id")
+
+    if is_key_in_revoked_list(key):
+        raise HTTPException(status_code=403, detail="Лицензия перенесена на другое устройство")
+    row = find_license_by_any_key(key)
+    if not row:
+        raise HTTPException(status_code=404, detail="Ключ не найден")
+    if row["revoked"]:
+        raise HTTPException(status_code=403, detail="Лицензия отозвана")
+    expiry_dt = datetime.strptime(row["expiry"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    if expiry_dt < datetime.now(timezone.utc):
+        raise HTTPException(status_code=403, detail="Срок действия лицензии истёк")
+
+    bound_machine = row["machine_id"]
+    if bound_machine and bound_machine != machine_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Лицензия уже активирована на другом устройстве. Для переноса напишите в поддержку.",
+        )
+
+    if bound_machine == machine_id:
+        # Уже привязан к этому ПК: отдаём существующий привязанный ключ.
+        # (Ключ, выданный вручную сразу с machine_id, сам по себе привязан.)
+        bound_key = row["bound_key"] or row["license_key"]
+    else:
+        # Первая активация: тот же payload, что в исходном ключе, + machine_id.
+        payload_part = row["license_key"].split(".", 1)[0]
+        payload = json.loads(base64.urlsafe_b64decode(payload_part + "=" * (-len(payload_part) % 4)))
+        payload["machine_id"] = machine_id
+        bound_key = sign_license_payload(payload)
+        with db_conn() as conn:
+            cur = conn.execute(
+                "UPDATE licenses SET machine_id = ?, bound_key = ?, activated_at = ? "
+                "WHERE id = ? AND machine_id IS NULL",
+                (machine_id, bound_key, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), row["id"]),
+            )
+            if cur.rowcount == 0:
+                # Параллельная активация с другого ПК успела раньше.
+                raise HTTPException(status_code=409, detail="Лицензия уже активирована на другом устройстве.")
+
+    return {
+        "license_key": bound_key,
+        "plan": row["plan"],
+        "expiry": row["expiry"],
+    }
+
+
+@app.post("/license/reset-machine")
+def license_reset_machine(email: str = Query(...), x_admin_token: str = Header(default="")):
+    """Перенос лицензии на другой ПК (ручная поддержка). Защищено X-Admin-Token.
+
+    Снимает привязку у актуальной лицензии этого email; старый привязанный
+    ключ попадает в revoked_keys и перестаёт работать на старом ПК при его
+    ближайшей онлайн-проверке. Пользователь активирует исходный ключ заново.
+    """
+    _require_admin(x_admin_token)
+    row = find_latest_license_by_email(email)
+    if not row:
+        raise HTTPException(status_code=404, detail="Лицензия не найдена")
+    with db_conn() as conn:
+        if row["bound_key"]:
+            conn.execute(
+                "INSERT OR IGNORE INTO revoked_keys (license_key, revoked_at) VALUES (?, ?)",
+                (row["bound_key"], time.time()),
+            )
+        conn.execute(
+            "UPDATE licenses SET machine_id = NULL, bound_key = NULL, activated_at = NULL WHERE id = ?",
+            (row["id"],),
+        )
+    return {"reset": True, "email": email}
+
+
 @app.get("/license/by-order")
 def license_by_order(order_id: str = Query(...)):
     """Публичный эндпоинт: получить ключ по order_id платёжного провайдера.
 
     ЭТО ОСНОВНОЙ канал доставки ключа. Флоу:
-      1. Пользователь оплачивает на Lava.top/NowPayments с order_id в metadata.
+      1. Пользователь оплачивает на Lava.top с order_id в metadata.
       2. Провайдер шлёт вебхук на сервер -> generate_license(payment_txn_id=order_id).
       3. Провайдер редиректит браузер пользователя на
          https://pixie-ai.pro/success.html?order_id=...

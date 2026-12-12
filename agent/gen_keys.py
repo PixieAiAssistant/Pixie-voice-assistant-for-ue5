@@ -6,11 +6,11 @@ gen_keys.py — одноразовая генерация пары RSA-ключ�
 
 Результат:
     private_key.pem  — ХРАНИТЬ ТОЛЬКО НА VPS / в менеджере паролей. НЕ коммитить в git!
-    public_key.pem   — можно класть рядом с exe или вставлять в licensing.py (PUBLIC_KEY_PEM).
+    public_key.pem   — вставить в licensing.py (PUBLIC_KEY_PEM); собранный exe читает только встроенный ключ.
 
 После генерации:
 1. Скопируйте содержимое public_key.pem в licensing.py (переменная PUBLIC_KEY_PEM)
-   ИЛИ просто держите файл public_key.pem рядом с exe (licensing.py подхватит его автоматически).
+   (файл public_key.pem рядом с licensing.py учитывается только при запуске из исходников).
 2. Загрузите private_key.pem на VPS в папку server/ (для license_server.py), либо
    используйте локально только для тестовой генерации ключей через issue_license.py.
 3. Добавьте private_key.pem и *.pem с приватным ключом в .gitignore.
@@ -65,7 +65,7 @@ def main() -> None:
     print("  - Перенесите private_key.pem на VPS (для server/license_server.py) и удалите локальную копию")
     print("    (или храните в менеджере паролей).")
     print("  - Содержимое public_key.pem вставьте в licensing.py -> PUBLIC_KEY_PEM,")
-    print("    либо просто оставьте файл public_key.pem рядом с main.py/exe.")
+    print("    (файл рядом с licensing.py работает только при запуске из исходников, не в exe).")
 
 
 if __name__ == "__main__":

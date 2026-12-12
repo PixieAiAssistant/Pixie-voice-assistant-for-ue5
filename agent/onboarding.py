@@ -830,8 +830,17 @@ class QuickSettingsWindow(ctk.CTk):
                 text="❌ Please enter a license key", text_color="#f87171"
             )
             return
+        self._license_status_label.configure(text="⏳ Activating…", text_color=theme.COLOR_TEXT_DIM)
+        self.update_idletasks()
         result = licensing.apply_license_key(key)
         if result.valid:
+            # apply_license_key сохранил в config.json уже привязанный к этому ПК
+            # ключ. Синхронизируем self.data и поле ввода — иначе кнопка Save
+            # перезапишет config.json старым значением и сотрёт активацию.
+            bound_key = licensing.current_license_key()
+            self.data["license_key"] = bound_key
+            self.license_entry.delete(0, "end")
+            self.license_entry.insert(0, bound_key)
             plan = result.plan or ""
             expiry = result.expiry or ""
             status = f"✅ Pixie Pro active ({plan})"
