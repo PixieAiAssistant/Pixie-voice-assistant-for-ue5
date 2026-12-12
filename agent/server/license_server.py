@@ -14,11 +14,11 @@ webhook-события от платёжных провайдеров и email/p
     POST /webhook/lava          — вебхук об оплате от Lava.top
     GET  /license/by-order      — публичный: получить ключ по order_id
                                     (для страницы "Спасибо за покупку" на сайте)
-    GET  /license/generate      — вручную выдать ключ (защищено ADMIN_TOKEN)
-    GET  /license/validate      — валидация ключа (опционально, для доп. проверки)
+    POST /license/generate      — вручную выдать ключ (X-Admin-Token, JSON-тело)
+    POST /license/validate      — проверка отзыва ключа (ключ в JSON-теле)
     POST /license/activate      — привязка ключа к устройству (первая активация в клиенте)
     POST /license/reset-machine — снять привязку для переноса на другой ПК (X-Admin-Token)
-    GET  /license/revoke        — отозвать ключ (защищено ADMIN_TOKEN)
+    POST /license/revoke        — отозвать ключ (X-Admin-Token, JSON-тело)
     POST /license/lost          — "забыл ключ": повторно высылает на email
                                     существующий актуальный ключ (по email)
 
@@ -175,6 +175,10 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute("CREATE TABLE IF NOT EXISTS rate_events (bucket TEXT NOT NULL, ts REAL NOT NULL)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_rate_events ON rate_events (bucket, ts)")
+        # Старые ручные выдачи хранили пустой order_id как '' — приводим к NULL.
+        conn.execute("UPDATE licenses SET payment_txn_id = NULL WHERE payment_txn_id = ''")
 
 
 init_db()
@@ -240,7 +244,9 @@ def generate_license(email: str, plan: str, machine_id: Optional[str] = None,
             (
                 user_id, email, plan, license_key, machine_id,
                 payload["issued_at"], payload["expiry"], payment_provider,
-                payment_txn_id, time.time(),
+                # Пустой order_id храним как NULL: иначе /license/by-order?order_id=
+                # отдал бы первому встречному любой ключ, выданный без order_id.
+                (payment_txn_id or None), time.time(),
             ),
         )
 
@@ -280,12 +286,26 @@ def find_license_by_order_id(order_id: str) -> Optional[sqlite3.Row]:
     дёргает этот эндпоинт, чтобы показать ключ прямо в браузере — это
     ОСНОВНОЙ канал получения ключа, email лишь дублирует его.
     """
+    if not order_id:
+        return None
     with db_conn() as conn:
         row = conn.execute(
-            "SELECT * FROM licenses WHERE payment_txn_id = ? ORDER BY created_at DESC LIMIT 1",
+            "SELECT * FROM licenses WHERE payment_txn_id = ? AND payment_txn_id <> '' "
+            "ORDER BY created_at DESC LIMIT 1",
             (order_id,),
         ).fetchone()
         return row
+
+
+def find_license_by_provider_txn(provider: str, txn_id: str) -> Optional[sqlite3.Row]:
+    """Уже выданная лицензия по этому платежу (для идемпотентности вебхуков)."""
+    if not txn_id:
+        return None
+    with db_conn() as conn:
+        return conn.execute(
+            "SELECT * FROM licenses WHERE payment_provider = ? AND payment_txn_id = ? LIMIT 1",
+            (provider, txn_id),
+        ).fetchone()
 
 
 
@@ -304,6 +324,36 @@ def log_webhook_event(provider: str, payload: dict) -> None:
             "INSERT INTO webhook_events (provider, payload, received_at) VALUES (?, ?, ?)",
             (provider, json.dumps(payload, ensure_ascii=False), time.time()),
         )
+
+
+# ---------------------------------------------------------------------------
+# Rate limiting (SQLite, общий для всех воркеров uvicorn)
+# ---------------------------------------------------------------------------
+
+def client_ip(request: Request) -> str:
+    """IP клиента за nginx: X-Real-IP, иначе последний адрес из X-Forwarded-For
+    (его дописывает сам nginx), иначе адрес соединения."""
+    real = request.headers.get("x-real-ip", "").strip()
+    if real:
+        return real
+    xff = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+    if xff:
+        return xff[-1]
+    return request.client.host if request.client else "unknown"
+
+
+def rate_limit(bucket: str, limit: int, window_seconds: int) -> None:
+    """Не больше limit событий в bucket за window_seconds, иначе 429."""
+    now = time.time()
+    with db_conn() as conn:
+        conn.execute("DELETE FROM rate_events WHERE ts < ?", (now - 86400,))
+        count = conn.execute(
+            "SELECT COUNT(*) FROM rate_events WHERE bucket = ? AND ts >= ?",
+            (bucket, now - window_seconds),
+        ).fetchone()[0]
+        if count >= limit:
+            raise HTTPException(status_code=429, detail="Слишком много запросов. Попробуйте позже.")
+        conn.execute("INSERT INTO rate_events (bucket, ts) VALUES (?, ?)", (bucket, now))
 
 
 # ---------------------------------------------------------------------------
@@ -407,22 +457,45 @@ async def webhook_lava(request: Request, x_lava_signature: str = Header(default=
     # Простое сопоставление суммы -> план. Уточнить точные суммы под текущий прайс.
     plan = "yearly" if amount and float(amount) >= 100 else "monthly"
 
+    # Идемпотентность: провайдеры повторяют вебхук при таймауте/ошибке —
+    # повтор по тому же платежу не должен выдавать второй ключ и второе письмо.
+    if find_license_by_provider_txn("lava", str(txn_id)):
+        return JSONResponse({"ok": True, "duplicate": True})
+
     result = generate_license(email=email, plan=plan, payment_provider="lava", payment_txn_id=str(txn_id))
     send_license_email(email, result["license_key"], plan, result["payload"]["expiry"])
     return JSONResponse({"ok": True})
 
 
 def _require_admin(token: Optional[str]) -> None:
-    if not ADMIN_TOKEN or token != ADMIN_TOKEN:
+    if not ADMIN_TOKEN or not hmac.compare_digest((token or "").encode(), ADMIN_TOKEN.encode()):
         raise HTTPException(status_code=401, detail="Неверный или отсутствующий admin token")
 
 
-@app.get("/license/generate")
-def license_generate(email: str = Query(...), plan: str = Query("monthly"),
-                      machine_id: Optional[str] = Query(None),
-                      token: Optional[str] = Query(None)):
-    """Ручная выдача ключа (для тестов/ручной поддержки). Защищено ADMIN_TOKEN."""
-    _require_admin(token)
+async def _json_body(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    return body
+
+
+# Админ-эндпоинты: только POST, токен в заголовке X-Admin-Token, данные в
+# JSON-теле — чтобы токен, ключи и email не попадали в URL и логи nginx/journald.
+
+@app.post("/license/generate")
+async def license_generate(request: Request, x_admin_token: str = Header(default="")):
+    """Ручная выдача ключа (поддержка/тесты).
+    Тело: {"email": "...", "plan": "monthly|yearly|lifetime", "machine_id": null}"""
+    _require_admin(x_admin_token)
+    body = await _json_body(request)
+    email = str(body.get("email", "")).strip()
+    plan = str(body.get("plan", "monthly")).strip()
+    machine_id = body.get("machine_id") or None
+    if not email:
+        raise HTTPException(status_code=400, detail="Нужен email")
     try:
         result = generate_license(email=email, plan=plan, machine_id=machine_id, payment_provider="manual")
     except ValueError as exc:
@@ -431,9 +504,13 @@ def license_generate(email: str = Query(...), plan: str = Query("monthly"),
     return result
 
 
-@app.get("/license/revoke")
-def license_revoke(key: str = Query(...), token: Optional[str] = Query(None)):
-    _require_admin(token)
+@app.post("/license/revoke")
+async def license_revoke(request: Request, x_admin_token: str = Header(default="")):
+    """Отзыв ключа. Тело: {"key": "<исходный или привязанный ключ>"}"""
+    _require_admin(x_admin_token)
+    key = str((await _json_body(request)).get("key", "")).strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="Нужен key")
     ok = revoke_license_by_key(key)
     if not ok:
         raise HTTPException(status_code=404, detail="Ключ не найден")
@@ -455,15 +532,8 @@ def _validate_key(key: str) -> dict:
     return {"valid": True, "email": row["email"], "plan": row["plan"], "expiry": row["expiry"]}
 
 
-@app.get("/license/validate")
-def license_validate(key: str = Query(...)):
-    """Доп. онлайн-проверка через query-параметр (для ручных проверок с сайта).
-
-    Клиент Pixie (agent/licensing.py) использует POST-вариант ниже и передаёт
-    ключ в JSON-теле, чтобы ключ не попадал в логи прокси/CDN.
-    """
-    return _validate_key(key)
-
+# GET /license/validate?key=... удалён: ключ в URL попадал в логи nginx.
+# Все клиенты (включая выпущенный v1.2.8) используют POST с ключом в теле.
 
 @app.post("/license/validate")
 async def license_validate_post(request: Request):
@@ -474,11 +544,12 @@ async def license_validate_post(request: Request):
     отвечаем valid=True (fail-open), чтобы сбой сервера не блокировал
     офлайн-лицензию.
     """
+    rate_limit(f"validate:{client_ip(request)}", limit=60, window_seconds=60)
     try:
         payload = await request.json()
     except Exception:
         payload = {}
-    key = str((payload or {}).get("key", "")).strip()
+    key = str((payload if isinstance(payload, dict) else {}).get("key", "")).strip()
     if not key:
         return {"valid": True, "reason": "empty key (fail-open)"}
     return _validate_key(key)
@@ -499,12 +570,8 @@ async def license_activate(request: Request):
     возвращает тот же привязанный ключ. Другое устройство получает 409 —
     перенос делается через поддержку (/license/reset-machine).
     """
-    try:
-        body = await request.json()
-    except Exception:
-        body = None
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    rate_limit(f"activate:{client_ip(request)}", limit=20, window_seconds=3600)
+    body = await _json_body(request)
     key = str(body.get("key", "")).strip()
     machine_id = str(body.get("machine_id", "")).strip().lower()
     if not key or not _MACHINE_ID_RE.match(machine_id):
@@ -556,14 +623,18 @@ async def license_activate(request: Request):
 
 
 @app.post("/license/reset-machine")
-def license_reset_machine(email: str = Query(...), x_admin_token: str = Header(default="")):
+async def license_reset_machine(request: Request, x_admin_token: str = Header(default="")):
     """Перенос лицензии на другой ПК (ручная поддержка). Защищено X-Admin-Token.
+    Тело: {"email": "..."}
 
     Снимает привязку у актуальной лицензии этого email; старый привязанный
     ключ попадает в revoked_keys и перестаёт работать на старом ПК при его
     ближайшей онлайн-проверке. Пользователь активирует исходный ключ заново.
     """
     _require_admin(x_admin_token)
+    email = str((await _json_body(request)).get("email", "")).strip()
+    if not email:
+        raise HTTPException(status_code=400, detail="Нужен email")
     row = find_latest_license_by_email(email)
     if not row:
         raise HTTPException(status_code=404, detail="Лицензия не найдена")
@@ -581,7 +652,7 @@ def license_reset_machine(email: str = Query(...), x_admin_token: str = Header(d
 
 
 @app.get("/license/by-order")
-def license_by_order(order_id: str = Query(...)):
+def license_by_order(request: Request, order_id: str = Query(...)):
     """Публичный эндпоинт: получить ключ по order_id платёжного провайдера.
 
     ЭТО ОСНОВНОЙ канал доставки ключа. Флоу:
@@ -594,7 +665,14 @@ def license_by_order(order_id: str = Query(...)):
     Не считается секретом — order_id непредсказуем (генерируется платёжным
     провайдером/фронтендом при создании заказа) и известен только покупателю,
     только что совершившему оплату по этой ссылке.
+
+    Пустой/короткий order_id отклоняется; лимит по IP защищает от перебора
+    (success.html опрашивает раз в несколько секунд — в лимит укладывается).
     """
+    order_id = order_id.strip()
+    if len(order_id) < 6:
+        raise HTTPException(status_code=400, detail="Некорректный order_id")
+    rate_limit(f"by-order:{client_ip(request)}", limit=60, window_seconds=600)
     row = find_license_by_order_id(order_id)
     if not row:
         return JSONResponse(
@@ -612,19 +690,33 @@ def license_by_order(order_id: str = Query(...)):
 
 
 @app.post("/license/lost")
-def license_lost(email: str = Query(...)):
+async def license_lost(request: Request, email: Optional[str] = Query(None)):
     """'Забыл ключ?' — повторно отправляет актуальный ключ на email.
 
+    Тело: {"email": "..."} (query ?email= оставлен для закешированных версий сайта).
 
-    Снимает риск, описанный в плане: если письмо от SendGrid ушло в спам,
-    пользователь может запросить повторную отправку сам, без обращения
-    в поддержку.
+    Ответ всегда одинаковый ({"ok": true}) — есть лицензия или нет, — чтобы
+    по ответу нельзя было проверять, какие email покупали Pixie. Лимиты по IP
+    и по адресу не дают использовать эндпоинт для рассылки писем на чужой
+    ящик (иначе Яндекс может заблокировать ящик отправки за спам).
     """
+    if not email:
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        email = str((body or {}).get("email", "")) if isinstance(body, dict) else ""
+    email = email.strip()
+    if not email or "@" not in email or len(email) > 254:
+        raise HTTPException(status_code=400, detail="Укажите корректный email")
+
+    rate_limit(f"lost-ip:{client_ip(request)}", limit=5, window_seconds=3600)
+    rate_limit(f"lost-email:{email.lower()}", limit=3, window_seconds=86400)
+
     row = find_latest_license_by_email(email)
-    if not row:
-        raise HTTPException(status_code=404, detail="Лицензии для этого email не найдено")
-    sent = send_license_email(email, row["license_key"], row["plan"], row["expiry"])
-    return {"sent": sent, "email": email}
+    if row:
+        send_license_email(email, row["license_key"], row["plan"], row["expiry"])
+    return {"ok": True}
 
 
 if __name__ == "__main__":
