@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Free month of Pixie Pro — AI voice assistant for Unreal Engine 5</title>
+<meta name="description" content="Get a free month of Pixie Pro: a voice-controlled AI assistant for Unreal Engine 5 and Windows. Limited number of keys.">
+<meta property="og:title" content="Free month of Pixie Pro">
+<meta property="og:description" content="Voice-controlled AI assistant for Unreal Engine 5. Limited free keys for early testers.">
+<meta property="og:image" content="https://pixie-ai.pro/pixie-og.png">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="favicon.ico">
+<style>
+  :root {
+    --bg: #0d0f14; --card: #1b1f2a; --accent: #8b5cf6; --accent-2: #22d3ee;
+    --text: #e5e7eb; --text-dim: #9ca3af; --border: #2a2f3d;
+    --ok: #34d399; --warn: #fbbf24; --err: #f87171;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px;
+  }
+  a { color: var(--accent-2); }
+  .box { max-width: 560px; width: 100%; background: var(--card); border: 1px solid var(--border);
+         border-radius: 16px; padding: 40px; }
+  h1 { font-size: 1.6rem; margin-bottom: 8px; text-align: center; }
+  .lead { color: var(--text-dim); margin-bottom: 20px; text-align: center; line-height: 1.5; }
+  .counter { text-align: center; font-weight: 600; margin-bottom: 24px; min-height: 1.4em; color: var(--accent-2); }
+  label { display: block; font-size: 0.85rem; color: var(--text-dim); margin: 14px 0 6px; }
+  input[type=text], input[type=email] {
+    width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font-size: 1rem;
+  }
+  .consent { display: flex; gap: 10px; align-items: flex-start; margin: 16px 0 4px; font-size: 0.85rem; color: var(--text-dim); }
+  .consent input { margin-top: 3px; }
+  .btn { display: block; width: 100%; padding: 13px 22px; border-radius: 8px; font-weight: 600; border: none;
+         background: linear-gradient(90deg, var(--accent), var(--accent-2)); color: #0d0f14;
+         cursor: pointer; font-size: 1rem; margin-top: 18px; text-align: center; text-decoration: none; }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  .btn-secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+  #status { margin-top: 14px; font-size: 0.9rem; min-height: 1.2em; text-align: center; line-height: 1.5; }
+  .steps { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); color: var(--text-dim);
+           font-size: 0.88rem; line-height: 1.6; }
+  .steps ol { padding-left: 20px; }
+  .note { font-size: 0.8rem; color: var(--text-dim); margin-top: 18px; text-align: center; line-height: 1.5; }
+</style>
+</head>
+<body>
+
+<div class="box">
+  <h1>🎁 Free month of Pixie Pro</h1>
+  <p class="lead">Pixie is a voice-controlled AI assistant for Unreal Engine&nbsp;5 and Windows —
+    talk to the editor: spawn and tweak actors, build Blueprints, set up cameras, look things up.
+    We're giving away a limited number of one-month Pro subscriptions to early testers in exchange for honest feedback — once they're gone, the giveaway ends.</p>
+
+  <div class="counter" id="counter"></div>
+
+  <div id="formArea">
+    <label for="code">Promo code</label>
+    <input type="text" id="code" autocomplete="off" maxlength="32" placeholder="e.g. REDDIT">
+
+    <label for="email">Email — the key is sent here</label>
+    <input type="email" id="email" autocomplete="email" maxlength="254" placeholder="you@example.com">
+
+    <div class="consent">
+      <input type="checkbox" id="consent">
+      <label for="consent" style="margin:0;">I agree to the <a href="terms.html" target="_blank">Terms</a> and
+        <a href="privacy.html" target="_blank">Privacy Policy</a>. One gift subscription per person.</label>
+    </div>
+
+    <button class="btn" id="redeemBtn">Send me my gift subscription</button>
+  </div>
+
+  <div id="status"></div>
+
+  <div class="steps">
+    <strong>How it works</strong>
+    <ol>
+      <li>Get the key by email (check spam, usually within a minute).</li>
+      <li><a href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">Download Pixie for Windows</a> and install it.</li>
+      <li>Click the <code>pixie://</code> link in the email, or paste the key in Settings → Pixie Pro License.</li>
+      <li>You need your own free <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Google Gemini API key</a> — the onboarding walks you through it.</li>
+    </ol>
+  </div>
+
+  <p class="note">Windows 10/11, Unreal Engine 5 with Python Remote Execution enabled.
+    Questions or feedback: <a href="mailto:pixie.ai.delivery@ya.ru">pixie.ai.delivery@ya.ru</a> ·
+    <a href="index.html">pixie-ai.pro</a></p>
+</div>
+
+<script>
+  const LICENSE_API_BASE = "https://api.pixie-ai.pro";
+  const $ = (id) => document.getElementById(id);
+  const codeInput = $("code"), emailInput = $("email"), status = $("status"), counter = $("counter");
+
+  function setStatus(text, color) { status.textContent = text; status.style.color = color || ""; }
+
+  const params = new URLSearchParams(location.search);
+  codeInput.value = (params.get("code") || "").trim().toUpperCase();
+
+  // Заход на страницу засчитывается один раз за сессию браузера (для статистики
+  // по площадкам; сервер хранит только число заходов по коду за день).
+  function takeView(code) {
+    try {
+      const k = "pixie_promo_view_" + code;
+      if (sessionStorage.getItem(k)) return false;
+      sessionStorage.setItem(k, "1");
+    } catch (e) { /* sessionStorage недоступен — считаем как заход */ }
+    return true;
+  }
+
+  async function refreshCounter(countView) {
+    const code = codeInput.value.trim().toUpperCase();
+    if (code.length < 3) { counter.textContent = ""; return; }
+    const view = countView && takeView(code) ? "&view=1" : "";
+    try {
+      const resp = await fetch(`${LICENSE_API_BASE}/promo/status?code=${encodeURIComponent(code)}${view}`);
+      if (!resp.ok) return;
+      const d = await resp.json();
+      if (d.available) {
+        counter.textContent = `${d.remaining} of ${d.total} gift subscriptions left · ${d.days} days of Pro each`;
+        counter.style.color = "";
+      } else if (d.reason === "ended") {
+        counter.textContent = "The giveaway has ended — all gift subscriptions have been claimed. Thank you!";
+        counter.style.color = "var(--warn)";
+        $("formArea").style.display = "none";
+      } else {
+        counter.textContent = "Unknown promo code.";
+        counter.style.color = "var(--warn)";
+      }
+    } catch (e) { /* counter is optional */ }
+  }
+
+  let counterTimer;
+  codeInput.addEventListener("input", () => { clearTimeout(counterTimer); counterTimer = setTimeout(() => refreshCounter(false), 500); });
+  refreshCounter(true);
+
+  $("redeemBtn").addEventListener("click", async () => {
+    const code = codeInput.value.trim().toUpperCase();
+    const email = emailInput.value.trim();
+    if (code.length < 3) return setStatus("Please enter the promo code.", "var(--err)");
+    if (!email.includes("@")) return setStatus("Please enter a valid email.", "var(--err)");
+    if (!$("consent").checked) return setStatus("Please accept the Terms and Privacy Policy.", "var(--err)");
+
+    const btn = $("redeemBtn");
+    btn.disabled = true;
+    setStatus("Sending...", "");
+    try {
+      const resp = await fetch(`${LICENSE_API_BASE}/promo/redeem`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, email }),
+      });
+      let data = {};
+      try { data = await resp.json(); } catch (e) {}
+      if (resp.ok) {
+        $("formArea").style.display = "none";
+        setStatus(`✅ Done! Your key is on its way to ${email}. Check your inbox (and spam folder).`, "var(--ok)");
+        refreshCounter();
+        return;
+      }
+      if (resp.status === 429) setStatus("Too many attempts from your network. Please try again tomorrow.", "var(--warn)");
+      else {
+        const err = (data.detail && data.detail.error) || "";
+        const messages = {
+          invalid_code: "Unknown promo code.", invalid: "Unknown promo code.",
+          ended: "Sorry — the giveaway has ended, all gift subscriptions have been claimed.",
+          already_redeemed: "A gift subscription was already sent to this email. Lost it? Use “Lost your key?” on the homepage.",
+          invalid_email: "Please enter a valid email.", disposable_email: "Please use a real email address (temporary mailboxes are not accepted).",
+        };
+        setStatus(messages[err] || "Something went wrong. Please try again later.", "var(--err)");
+      }
+    } catch (e) {
+      setStatus("Network error — please try again later.", "var(--err)");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+</script>
+
+</body>
+</html>

@@ -22,6 +22,11 @@ webhook-события от платёжных провайдеров и email/p
     POST /license/revoke        — отозвать ключ (X-Admin-Token, JSON-тело)
     POST /license/lost          — "забыл ключ": повторно высылает на email
                                     существующий актуальный ключ (по email)
+    GET  /promo/status          — публичный: идёт ли акция, сколько подписок осталось
+    POST /promo/redeem          — промо-раздача: бесплатный ключ на email по промокоду
+    POST /admin/promo/pool      — создать/изменить акцию: общий пул подписок (X-Admin-Token)
+    POST /admin/promo/code      — код площадки, списывает из пула (X-Admin-Token)
+    POST /admin/promo/stats     — статистика раздачи (X-Admin-Token)
 
 Запуск (разработка):
     uvicorn license_server:app --reload --port 8000
@@ -268,6 +273,58 @@ def init_db() -> None:
             )
             """
         )
+        # Промо-раздача: общий пул подарочных подписок (лимит на всю акцию, без срока),
+        # коды площадок (REDDIT, UE, ...) только для учёта источника, все берут из пула.
+        # Одна подарочная подписка на email за всё время.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS promo_pools (
+                name TEXT PRIMARY KEY,
+                max_uses INTEGER NOT NULL,
+                days INTEGER NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                note TEXT,
+                created_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS promo_codes (
+                code TEXT PRIMARY KEY,
+                pool TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                note TEXT,
+                created_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS promo_redemptions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pool TEXT NOT NULL,
+                code TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                license_id INTEGER NOT NULL,
+                created_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_promo_redemptions_pool ON promo_redemptions (pool)")
+        # Дневные счётчики акции по кодам: заходы на страницу, выдачи, отказы по причинам.
+        # Только числа — без IP, email и прочих данных о посетителях.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS promo_daily (
+                day TEXT NOT NULL,
+                code TEXT NOT NULL,
+                metric TEXT NOT NULL,
+                n INTEGER NOT NULL,
+                PRIMARY KEY (day, code, metric)
+            )
+            """
+        )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_licenses_email ON licenses (email)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_key_aliases_license ON license_key_aliases (license_id)")
 
@@ -356,12 +413,14 @@ def decode_key_payload(key: str) -> dict:
 
 
 def _insert_license(conn: sqlite3.Connection, email: str, plan: str, machine_id: Optional[str],
-                    payment_provider: str, payment_txn_id: str) -> dict:
-    if plan not in PLAN_DAYS:
-        raise ValueError(f"Неизвестный план: {plan}")
+                    payment_provider: str, payment_txn_id: str, days: Optional[int] = None) -> dict:
+    if days is None:
+        if plan not in PLAN_DAYS:
+            raise ValueError(f"Неизвестный план: {plan}")
+        days = PLAN_DAYS[plan]
 
     now = datetime.now(timezone.utc)
-    expiry = now + timedelta(days=PLAN_DAYS[plan])
+    expiry = now + timedelta(days=days)
     user_id = str(uuid.uuid4())
 
     payload = {
@@ -573,6 +632,13 @@ def send_license_email(email: str, license_key: str, plan: str, expiry: str, kin
             f"Your Pixie Pro subscription ({plan}) has been renewed. Thank you!\n\n"
             f"Pixie picks up the renewed license automatically the next time it is online —\n"
             f"you don't need to do anything. If needed, here is the renewed key:\n"
+        )
+    elif kind == "promo":
+        subject = "Your free month of Pixie Pro"
+        intro = (
+            "Thanks for trying Pixie! Here is your free Pixie Pro key (one month).\n"
+            "We'd love your feedback — just reply to this email: what worked, what broke,\n"
+            "what you'd want next.\n\nYour license key:\n"
         )
     elif kind == "resend":
         subject = "Your Pixie Pro license key"
@@ -1035,6 +1101,16 @@ async def license_activate(request: Request):
         raise HTTPException(status_code=403, detail="Срок действия лицензии истёк")
 
     bound_machine = row["machine_id"]
+    if row["payment_provider"] == "promo" and not bound_machine:
+        # Одна промо-лицензия на устройство: вторая (с другого email) не активируется.
+        with db_conn() as conn:
+            other = conn.execute(
+                "SELECT 1 FROM licenses WHERE payment_provider = 'promo' AND machine_id = ? AND id <> ? LIMIT 1",
+                (machine_id, row["id"]),
+            ).fetchone()
+        if other:
+            raise HTTPException(status_code=409, detail="На этом устройстве уже активирована промо-лицензия Pixie Pro.")
+
     if bound_machine and bound_machine != machine_id:
         raise HTTPException(
             status_code=409,
@@ -1134,6 +1210,289 @@ def license_by_order(request: Request, order_id: str = Query(...)):
         "pixie_uri": f"pixie://license/{row['license_key']}",
         "plan": row["plan"],
         "expiry": row["expiry"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Промо-раздача (подарочные подписки Pro по промокоду)
+# ---------------------------------------------------------------------------
+#
+# Акция = пул (например, 100 подписок по 31 дню) без срока действия: она идёт,
+# пока пул не исчерпан (или пока его не выключат вручную). Коды площадок
+# (REDDIT, UE, HABR, ...) не имеют своих лимитов — все списывают из общего пула,
+# а нужны только для статистики «откуда пришли люди».
+#
+# Ключ НЕ показывается на странице — только уходит на email: так подтверждается
+# владение адресом, и боты, собирающие ключи со страницы, ничего не получают.
+# Ограничения: атомарный лимит пула, одна подарочная подписка на email за всё
+# время, лимит по IP, одноразовые почтовые домены отклоняются, одна промо-
+# лицензия на устройство (проверяется при активации).
+
+_PROMO_CODE_RE = re.compile(r"^[A-Z0-9][A-Z0-9-]{2,31}$")
+_EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
+_DISPOSABLE_DOMAINS = {
+    "mailinator.com", "guerrillamail.com", "guerrillamail.net", "sharklasers.com", "grr.la",
+    "10minutemail.com", "10minutemail.net", "temp-mail.org", "tempmail.com", "temp-mail.io",
+    "yopmail.com", "yopmail.net", "trashmail.com", "maildrop.cc", "getnada.com", "dispostable.com",
+    "throwawaymail.com", "mintemail.com", "mohmal.com", "emailondeck.com", "fakeinbox.com",
+    "tempmailo.com", "minuteinbox.com", "mailnesia.com", "spamgourmet.com", "burnermail.io",
+}
+
+
+def _pool_used(conn: sqlite3.Connection, pool: str) -> int:
+    return conn.execute("SELECT COUNT(*) FROM promo_redemptions WHERE pool = ?", (pool,)).fetchone()[0]
+
+
+def _promo_state(conn: sqlite3.Connection, code: str) -> tuple[Optional[sqlite3.Row], str, int]:
+    """(пул, причина недоступности или '', осталось в пуле).
+    Причины: invalid — кода нет/выключен; ended — акция завершена (пул исчерпан или выключен)."""
+    c = conn.execute("SELECT * FROM promo_codes WHERE code = ?", (code,)).fetchone()
+    if not c or not c["active"]:
+        return None, "invalid", 0
+    pool = conn.execute("SELECT * FROM promo_pools WHERE name = ?", (c["pool"],)).fetchone()
+    if not pool:
+        return None, "invalid", 0
+    remaining = max(0, pool["max_uses"] - _pool_used(conn, pool["name"]))
+    if not pool["active"] or remaining <= 0:
+        return pool, "ended", 0
+    return pool, "", remaining
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _promo_count(code: str, metric: str) -> None:
+    """+1 к дневному счётчику (код, метрика). Только для существующих кодов —
+    мусорные коды не раздувают таблицу. Никаких данных о человеке не хранится.
+    Метрики: view, redeemed, reject_<причина>."""
+    try:
+        with db_conn() as conn:
+            if not conn.execute("SELECT 1 FROM promo_codes WHERE code = ?", (code,)).fetchone():
+                return
+            conn.execute(
+                "INSERT INTO promo_daily (day, code, metric, n) VALUES (?, ?, ?, 1) "
+                "ON CONFLICT(day, code, metric) DO UPDATE SET n = n + 1",
+                (_today(), code, metric),
+            )
+    except sqlite3.Error as exc:  # статистика не должна ломать выдачу
+        log(f"promo_daily: {exc}")
+
+
+@app.get("/promo/status")
+def promo_status(request: Request, code: str = Query(...), view: int = Query(0)):
+    """Публичный: идёт ли акция по этому коду и сколько подписок осталось (общий счётчик).
+    view=1 — страница акции открыта (засчитывается заход; страница шлёт его раз за сессию)."""
+    rate_limit(f"promo-status:{client_ip(request)}", limit=60, window_seconds=600)
+    code = code.strip().upper()
+    if not _PROMO_CODE_RE.match(code):
+        return {"available": False, "reason": "invalid"}
+    if view == 1:
+        _promo_count(code, "view")
+    with db_conn() as conn:
+        pool, reason, remaining = _promo_state(conn, code)
+        if reason:
+            return {"available": False, "reason": reason}
+        return {"available": True, "remaining": remaining, "total": pool["max_uses"], "days": pool["days"]}
+
+
+_PROMO_MESSAGES = {
+    "invalid": "Промокод не найден",
+    "ended": "Акция завершена: все подарочные подписки уже разобраны",
+}
+
+
+@app.post("/promo/redeem")
+async def promo_redeem(request: Request, background: BackgroundTasks):
+    """Тело: {"code": "REDDIT", "email": "..."}. Ключ уходит только на email."""
+    body = await _json_body(request)
+    code = str(body.get("code", "")).strip().upper()
+    email = str(body.get("email", "")).strip()
+    if not _PROMO_CODE_RE.match(code):
+        raise HTTPException(status_code=400, detail={"error": "invalid_code", "message": "Неверный промокод"})
+    try:
+        result, pool, remaining = _promo_issue(request, code, email)
+    except HTTPException as exc:
+        # Отказ считаем отдельной транзакцией (основная откатилась).
+        err = exc.detail.get("error") if isinstance(exc.detail, dict) else ("ip_limit" if exc.status_code == 429 else "error")
+        _promo_count(code, f"reject_{err}")
+        raise
+    _promo_count(code, "redeemed")
+
+    log(f"Promo {pool['name']}/{code}: выдан license_id={result['license_id']} для {_mask_email(email)}, "
+        f"осталось {remaining} из {pool['max_uses']}")
+    if remaining == 0:
+        log(f"Promo {pool['name']}: пул исчерпан — акция завершена.")
+    background.add_task(send_license_email, email, result["license_key"], "promo",
+                        result["payload"]["expiry"], "promo")
+    return {"ok": True, "remaining": remaining}
+
+
+def _promo_issue(request: Request, code: str, email: str) -> tuple[dict, sqlite3.Row, int]:
+    if len(email) > 254 or not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail={"error": "invalid_email", "message": "Укажите корректный email"})
+    if email.rsplit("@", 1)[1].lower() in _DISPOSABLE_DOMAINS:
+        raise HTTPException(status_code=400, detail={"error": "disposable_email",
+                                                     "message": "Одноразовые почтовые ящики не принимаются"})
+
+    rate_limit(f"promo-ip:{client_ip(request)}", limit=3, window_seconds=86400)
+
+    with db_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")  # атомарно: последнюю подписку не получат двое
+        pool, reason, _ = _promo_state(conn, code)
+        if reason:
+            raise HTTPException(status_code=404 if reason == "invalid" else 410,
+                                detail={"error": reason, "message": _PROMO_MESSAGES[reason]})
+        if conn.execute("SELECT 1 FROM promo_redemptions WHERE email = ? COLLATE NOCASE", (email,)).fetchone():
+            raise HTTPException(status_code=409, detail={"error": "already_redeemed",
+                                                         "message": "На этот email подарочная подписка уже выдавалась"})
+        result = _insert_license(conn, email, "promo", None, "promo", "", days=pool["days"])
+        conn.execute(
+            "INSERT INTO promo_redemptions (pool, code, email, license_id, created_at) VALUES (?, ?, ?, ?, ?)",
+            (pool["name"], code, email.lower(), result["license_id"], time.time()),
+        )
+        remaining = max(0, pool["max_uses"] - _pool_used(conn, pool["name"]))
+    return result, pool, remaining
+
+
+@app.post("/admin/promo/pool")
+async def admin_promo_pool(request: Request, x_admin_token: str = Header(default="")):
+    """Создать/изменить акцию. Тело: {"name": "launch", "max_uses": 100, "days": 31,
+    "active": true, "note": "..."}. Срока нет: акция идёт, пока не исчерпан пул."""
+    _require_admin(x_admin_token)
+    body = await _json_body(request)
+    name = str(body.get("name", "")).strip().lower()
+    if not re.match(r"^[a-z0-9][a-z0-9-]{1,31}$", name):
+        raise HTTPException(status_code=400, detail="name: 2–32 символа a–z, 0–9, '-'")
+    try:
+        max_uses = int(body.get("max_uses", 0))
+        days = int(body.get("days", 31))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="max_uses и days — целые числа")
+    if not (1 <= max_uses <= 100000 and 1 <= days <= 366):
+        raise HTTPException(status_code=400, detail="max_uses 1..100000, days 1..366")
+    active = 1 if body.get("active", True) else 0
+    note = str(body.get("note") or "")[:200]
+    with db_conn() as conn:
+        conn.execute(
+            "INSERT INTO promo_pools (name, max_uses, days, active, note, created_at) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(name) DO UPDATE SET max_uses = excluded.max_uses, days = excluded.days, "
+            "active = excluded.active, note = excluded.note",
+            (name, max_uses, days, active, note, time.time()),
+        )
+    return {"ok": True, "name": name, "max_uses": max_uses, "days": days, "active": bool(active)}
+
+
+@app.post("/admin/promo/code")
+async def admin_promo_code(request: Request, x_admin_token: str = Header(default="")):
+    """Создать/изменить код площадки. Тело: {"code": "REDDIT", "pool": "launch",
+    "active": true, "note": "r/unrealengine"}. Своего лимита у кода нет — только пул."""
+    _require_admin(x_admin_token)
+    body = await _json_body(request)
+    code = str(body.get("code", "")).strip().upper()
+    pool = str(body.get("pool", "")).strip().lower()
+    if not _PROMO_CODE_RE.match(code):
+        raise HTTPException(status_code=400, detail="code: 3–32 символа A–Z, 0–9, '-'")
+    active = 1 if body.get("active", True) else 0
+    note = str(body.get("note") or "")[:200]
+    with db_conn() as conn:
+        if not conn.execute("SELECT 1 FROM promo_pools WHERE name = ?", (pool,)).fetchone():
+            raise HTTPException(status_code=400, detail="Пул не найден — сначала /admin/promo/pool")
+        conn.execute(
+            "INSERT INTO promo_codes (code, pool, active, note, created_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(code) DO UPDATE SET pool = excluded.pool, active = excluded.active, note = excluded.note",
+            (code, pool, active, note, time.time()),
+        )
+    return {"ok": True, "code": code, "pool": pool, "active": bool(active)}
+
+
+_PROMO_FUNNEL_SQL = """
+    SELECT COUNT(*) AS redeemed,
+           COALESCE(SUM(l.machine_id IS NOT NULL), 0) AS activated,
+           COALESCE(SUM(EXISTS (
+               SELECT 1 FROM licenses p
+               WHERE p.email = r.email COLLATE NOCASE AND p.payment_provider = 'lava'
+                 AND p.created_at >= r.created_at
+           )), 0) AS paid,
+           COALESCE(SUM(l.revoked = 0 AND l.expiry > :now), 0) AS active_now,
+           COALESCE(SUM(l.revoked = 0 AND l.expiry > :now AND l.expiry <= :soon), 0) AS expiring_7d,
+           COALESCE(SUM(l.expiry <= :now), 0) AS expired
+    FROM promo_redemptions r JOIN licenses l ON l.id = r.license_id
+    WHERE r.{col} = :val
+"""
+
+
+def _pct(part: int, whole: int) -> Optional[float]:
+    return round(100.0 * part / whole, 1) if whole else None
+
+
+def _promo_funnel(conn: sqlite3.Connection, col: str, value: str, codes: list[str]) -> dict:
+    now = datetime.now(timezone.utc)
+    f = dict(conn.execute(_PROMO_FUNNEL_SQL.format(col=col), {
+        "val": value, "now": now.strftime(_TS_FMT), "soon": (now + timedelta(days=7)).strftime(_TS_FMT),
+    }).fetchone())
+    marks = ",".join("?" * len(codes)) or "''"
+    views = conn.execute(f"SELECT COALESCE(SUM(n), 0) FROM promo_daily WHERE metric = 'view' AND code IN ({marks})",
+                         codes).fetchone()[0]
+    rejects = {
+        r["metric"][len("reject_"):]: r["n"]
+        for r in conn.execute(
+            f"SELECT metric, SUM(n) AS n FROM promo_daily WHERE metric LIKE 'reject\\_%' ESCAPE '\\' "
+            f"AND code IN ({marks}) GROUP BY metric ORDER BY n DESC", codes)
+    }
+    f.update(views=views, rejects=rejects,
+             view_to_redeem_pct=_pct(f["redeemed"], views),
+             redeem_to_activate_pct=_pct(f["activated"], f["redeemed"]),
+             redeem_to_paid_pct=_pct(f["paid"], f["redeemed"]))
+    return f
+
+
+@app.post("/admin/promo/stats")
+async def admin_promo_stats(request: Request, x_admin_token: str = Header(default="")):
+    """Статистика акции. Тело (необязательно): {"days": 14} — глубина разбивки по дням.
+
+    Воронка по акции и по каждому коду площадки:
+      views (заходы на страницу) -> redeemed (выдано) -> activated (активировано
+      в приложении) -> paid (тот же email потом купил подписку через Lava);
+    плюс отказы по причинам, активные/истекающие/истёкшие подарки и динамика по дням.
+    """
+    _require_admin(x_admin_token)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        days = max(1, min(90, int((body or {}).get("days", 14))))
+    except (TypeError, ValueError, AttributeError):
+        days = 14
+    since = (datetime.now(timezone.utc) - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+
+    pools, codes, daily = [], [], {}
+    with db_conn() as conn:
+        all_codes = conn.execute("SELECT * FROM promo_codes ORDER BY created_at").fetchall()
+        for p in conn.execute("SELECT * FROM promo_pools ORDER BY created_at").fetchall():
+            pool_codes = [c["code"] for c in all_codes if c["pool"] == p["name"]]
+            f = _promo_funnel(conn, "pool", p["name"], pool_codes)
+            pools.append({"name": p["name"], "active": bool(p["active"]), "days": p["days"],
+                          "max_uses": p["max_uses"], "remaining": max(0, p["max_uses"] - f["redeemed"]),
+                          "note": p["note"], **f})
+        for c in all_codes:
+            f = _promo_funnel(conn, "code", c["code"], [c["code"]])
+            codes.append({"code": c["code"], "pool": c["pool"], "active": bool(c["active"]), "note": c["note"], **f})
+
+        for r in conn.execute("SELECT day, code, n FROM promo_daily WHERE metric = 'view' AND day >= ?", (since,)):
+            daily.setdefault((r["day"], r["code"]), {"views": 0, "redeemed": 0})["views"] += r["n"]
+        for r in conn.execute(
+            "SELECT date(created_at, 'unixepoch') AS day, code, COUNT(*) AS n FROM promo_redemptions "
+            "WHERE date(created_at, 'unixepoch') >= ? GROUP BY day, code", (since,)
+        ):
+            daily.setdefault((r["day"], r["code"]), {"views": 0, "redeemed": 0})["redeemed"] += r["n"]
+
+    return {
+        "generated_at": datetime.now(timezone.utc).strftime(_TS_FMT),
+        "pools": pools,
+        "codes": codes,
+        "daily": [{"day": d, "code": c, **v} for (d, c), v in sorted(daily.items())],
     }
 
 
