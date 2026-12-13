@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
 #include "Runtime/Launch/Resources/Version.h"
@@ -19,6 +20,9 @@ class UClass;
 class UScriptStruct;
 class UEnum;
 class UFunction;
+class FScopedTransaction;
+class FTransaction;
+class ITransaction;
 
 using FPixieJson = TSharedPtr<FJsonObject>;
 
@@ -29,7 +33,7 @@ namespace Pixie
 
 	// ---------- JSON ----------
 	FPixieJson MakeOk();
-	FPixieJson MakeError(const FString& Message, const TArray<FString>& Hints = TArray<FString>());
+	FPixieJson ErrorJson(const FString& Message, const TArray<FString>& Hints = TArray<FString>());
 	bool IsError(const FPixieJson& Obj);
 	FString ToJsonString(const FPixieJson& Obj);
 	FPixieJson ParseJson(const FString& Text);
@@ -47,6 +51,9 @@ namespace Pixie
 	FString Normalize(const FString& In);
 	/** Closest candidates by normalized substring/prefix match, for "did you mean" hints. */
 	TArray<FString> Suggest(const FString& Query, const TArray<FString>& Candidates, int32 Max = 8);
+	/** Levenshtein distance; used to catch typos such as "PrintStrng" or "BeginPaly". */
+	int32 EditDistance(const FString& A, const FString& B);
+	bool IsTypo(const FString& NormalizedQuery, const FString& NormalizedCandidate);
 
 	// ---------- Assets / types ----------
 	UBlueprint* LoadBlueprint(const FString& Path, FString& OutError);
@@ -89,4 +96,51 @@ namespace Pixie
 
 	FPixieJson PinToJson(const UEdGraphPin* Pin);
 	FPixieJson NodeToJson(const UEdGraphNode* Node);
+
+	/**
+	 * All-or-nothing edit. Everything changed while it is alive is recorded; Rollback() restores the exact
+	 * previous state (the engine's own "revert then cancel" pattern: GUndo->Apply() + Cancel()).
+	 *  - normal editor: an FScopedTransaction, so a committed edit is one Ctrl+Z step for the user;
+	 *  - no editor undo buffer (commandlets) or an outer transaction already open: a private FTransaction,
+	 *    so rollback never depends on, or damages, the editor's undo history.
+	 */
+	class FAtomicEdit
+	{
+	public:
+		explicit FAtomicEdit(const FText& Title, bool bForcePrivate = false);
+		~FAtomicEdit();
+		void Commit();
+		/** Reverts every recorded change. False only when nothing could be recorded (OutProblem says why). */
+		bool Rollback(FString& OutProblem);
+		/** Rolls back and returns Error, noting that nothing was changed. */
+		FPixieJson Fail(const FPixieJson& Error);
+		bool IsUndoableByUser() const { return Scoped.IsValid(); }
+
+	private:
+		TUniquePtr<FScopedTransaction> Scoped;
+		TUniquePtr<FTransaction> Private;
+		ITransaction* PreviousUndo = nullptr;
+		bool bFinished = false;
+	};
+
+	/** Strict check of a scalar literal: the engine accepts "lots" for an int and silently stores 0. */
+	bool ValidateScalarText(const FEdGraphPinType& Type, const FString& Text, FString& OutError);
+
+	/**
+	 * Creates a node exactly like the editor's own node spawner (UBlueprintNodeSpawner::SpawnEdGraphNode):
+	 * Setup -> AllocateDefaultPins -> PostPlacedNewNode -> AddNode. FGraphNodeCreator calls PostPlacedNewNode
+	 * BEFORE the pins exist, which crashes nodes such as Spawn Actor From Class (they look up their pins there).
+	 */
+	template <typename T>
+	T* SpawnNode(UEdGraph* Graph, TFunctionRef<void(T*)> Setup)
+	{
+		Graph->Modify();
+		T* Node = NewObject<T>(Graph, NAME_None, RF_Transactional);
+		Node->CreateNewGuid();
+		Setup(Node);
+		Node->AllocateDefaultPins();
+		Node->PostPlacedNewNode();
+		Graph->AddNode(Node, /*bFromUI*/ true, /*bSelectNewNode*/ false);
+		return Node;
+	}
 }

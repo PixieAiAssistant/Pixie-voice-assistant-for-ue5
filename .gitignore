@@ -51,8 +51,9 @@ agent/ue_temp_scripts/
 deploy/_upload/
 agent/agent_ready.txt
 
-# PixieBridge (UE editor plugin): build output is produced per engine version by
-# ue_plugin/build_plugin.ps1 and bundled into the installer, not committed.
-ue_plugin/Packaged/
+# PixieBridge (UE editor plugin): build output goes to agent/ue_versions/<ver>/plugin via
+# ue_plugin/build_plugin.ps1 and is bundled into the installer, not committed.
+agent/ue_versions/*/plugin/
 ue_plugin/PixieBridge/Binaries/
 ue_plugin/PixieBridge/Intermediate/
+ue_plugin/Tests/.work/

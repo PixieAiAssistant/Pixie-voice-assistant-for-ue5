@@ -17,12 +17,13 @@ import webbrowser
 import customtkinter as ctk
 
 import licensing
+import ue_versions
 import ui_theme as theme
 from config_loader import BASE_DIR, load_config, update_config
 from localization import _ as _loc, personality_label, project_label
 
 PRICING_URL = licensing.PRO_PURCHASE_URL  # единый URL покупки: сайт, раздел тарифов
-WINDOW_SIZE = "560x620"
+WINDOW_SIZE = "560x760"
 
 # Маркер-аргумент: при запуске с этим флагом процесс является АГЕНТОМ
 # (запускается дашбордом как дочерний процесс и выполняет main()).
@@ -132,7 +133,7 @@ class Dashboard(ctk.CTk):
 
         self.title(_loc("window_title", self._lang, name=self.data.get("assistant_name", "Pixie")))
         self.geometry(WINDOW_SIZE)
-        self.minsize(480, 560)
+        self.minsize(480, 680)
         self.configure(fg_color=theme.COLOR_BG)
         self.protocol("WM_DELETE_WINDOW", self._on_exit)
 
@@ -190,6 +191,8 @@ class Dashboard(ctk.CTk):
             justify="left",
         ).pack(anchor="w", padx=18, pady=(0, 14))
 
+        self._build_ue_card(outer)
+
         # --- Основная кнопка Запуск/Остановка ---
         self.start_stop_btn = ctk.CTkButton(
             outer, text=_loc("start_btn", self._lang), height=52, font=theme.FONT_LABEL,
@@ -225,6 +228,117 @@ class Dashboard(ctk.CTk):
             corner_radius=theme.RADIUS, fg_color="transparent", text_color=theme.COLOR_TEXT_DIM,
             hover_color=theme.COLOR_ENTRY, command=self._on_exit,
         ).pack(fill="x", pady=(8, 0))
+
+    # ------------------------------------------------------------------
+    # Unreal Engine: версия + плагин PixieBridge (Blueprint-логика)
+    # ------------------------------------------------------------------
+    def _build_ue_card(self, outer):
+        """Карточка «Unreal Engine»: выбор версии и установка плагина одной кнопкой.
+
+        Версия определяет, какие справки/рецепты/плагин использует Pixie (ue_versions/<версия>).
+        Если версия ещё не выбрана — берём её из .uproject проекта, указанного в настройках.
+        """
+        if self.data.get("project_type") == "no_ue":
+            return  # пользователь работает без Unreal — карточка не нужна
+        card = ctk.CTkFrame(outer, fg_color=theme.COLOR_CARD, corner_radius=theme.RADIUS)
+        card.pack(fill="x", pady=(0, 24))
+
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=18, pady=(14, 4))
+        ctk.CTkLabel(row, text=_loc("ue_card_title", self._lang), font=theme.FONT_LABEL,
+                     text_color=theme.COLOR_TEXT).pack(side="left")
+
+        versions = ue_versions.available_versions()
+        uproject = ue_versions.find_uproject(self.data.get("ue_project_path"))
+        project_version = ue_versions.project_engine_version(uproject)
+        if not self.data.get("ue_version") and project_version in versions:
+            # Автовыбор по проекту, один раз: дальше пользователь меняет сам.
+            self.data = update_config(ue_version=project_version)
+        self.ue_version_var = ctk.StringVar(value=ue_versions.selected_version(self.data))
+        ctk.CTkOptionMenu(
+            row, values=[f"UE {v}" for v in versions], width=120, corner_radius=theme.RADIUS,
+            fg_color=theme.ACCENT, button_color=theme.ACCENT, button_hover_color=theme.ACCENT_HOVER,
+            variable=ctk.StringVar(value=f"UE {self.ue_version_var.get()}"),
+            command=self._on_ue_version_pick,
+        ).pack(side="right")
+        ctk.CTkLabel(row, text=_loc("ue_version_label", self._lang), font=theme.FONT_BODY,
+                     text_color=theme.COLOR_TEXT_DIM).pack(side="right", padx=(0, 8))
+
+        self.ue_status_label = ctk.CTkLabel(
+            card, text="", font=theme.FONT_BODY, text_color=theme.COLOR_TEXT_DIM,
+            justify="left", anchor="w", wraplength=460,
+        )
+        self.ue_status_label.pack(fill="x", padx=18, pady=(4, 4))
+        self.ue_install_btn = ctk.CTkButton(
+            card, text=_loc("ue_install_btn", self._lang), height=36, font=theme.FONT_BODY,
+            corner_radius=theme.RADIUS, fg_color="transparent", border_width=1,
+            border_color=theme.ACCENT, text_color=theme.ACCENT, hover_color=theme.COLOR_ENTRY,
+            command=self._on_install_plugin,
+        )
+        self._ue_bottom_pad = ctk.CTkFrame(card, fg_color="transparent", height=10)
+        self._refresh_ue_card()
+
+    def _on_ue_version_pick(self, label: str):
+        version = label.replace("UE", "").strip()
+        if version == self.ue_version_var.get():
+            return
+        self.ue_version_var.set(version)
+        self.data = update_config(ue_version=version)
+        note = _loc("ue_restart_hint", self._lang) if self._is_agent_running() else ""
+        self._refresh_ue_card(note)
+
+    def _refresh_ue_card(self, note: str = ""):
+        version = self.ue_version_var.get()
+        state = ue_versions.plugin_state(self.data.get("ue_project_path"), version)
+        lines: list[str] = []
+        color = theme.COLOR_TEXT_DIM
+        if state.code == "no_project":
+            lines.append(_loc("ue_plugin_no_project", self._lang))
+        else:
+            name = state.project.stem if state.project else ""
+            supported = ue_versions.available_versions()
+            if state.project_version and state.project_version not in supported:
+                lines.append(_loc("ue_version_unsupported", self._lang,
+                                  project=state.project_version, supported=", ".join(supported)))
+            elif state.project_version and state.project_version != version:
+                lines.append(_loc("ue_version_mismatch", self._lang,
+                                  project=state.project_version, selected=version))
+            if state.code == "installed":
+                lines.append(_loc("ue_plugin_installed", self._lang, project=name))
+                if not lines[0].startswith("⚠"):
+                    color = theme.COLOR_SUCCESS
+            elif state.code == "no_package":
+                lines.append(_loc("ue_plugin_no_package", self._lang, version=version))
+            elif state.code == "outdated":
+                lines.append(_loc("ue_plugin_outdated", self._lang, version=state.package_version))
+            elif state.code == "wrong_engine":
+                lines.append(_loc("ue_plugin_wrong_engine", self._lang))
+            else:
+                lines.append(_loc("ue_plugin_missing", self._lang, project=name))
+        if note:
+            lines.append(note)
+        self.ue_status_label.configure(text="\n".join(lines), text_color=color)
+
+        self.ue_install_btn.pack_forget()
+        self._ue_bottom_pad.pack_forget()
+        if state.can_install:
+            key = "ue_install_btn" if state.code == "not_installed" else "ue_update_btn"
+            self.ue_install_btn.configure(text=_loc(key, self._lang), state="normal")
+            self.ue_install_btn.pack(fill="x", padx=18, pady=(4, 14))
+        else:
+            self._ue_bottom_pad.pack(fill="x")
+
+    def _on_install_plugin(self):
+        self.ue_install_btn.configure(state="disabled")
+        self.update_idletasks()
+        ok, code, detail = ue_versions.install_plugin(self.data.get("ue_project_path"), self.ue_version_var.get())
+        if ok:
+            note = _loc("ue_install_done", self._lang)
+        elif code == "locked":
+            note = _loc("ue_install_locked", self._lang)
+        else:
+            note = _loc("ue_install_failed", self._lang, error=detail)
+        self._refresh_ue_card(note)
 
     def _on_theme_pick(self, new_theme: str):
         theme.apply_theme(new_theme)

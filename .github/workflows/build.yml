@@ -86,6 +86,7 @@ jobs:
             --hidden-import=licensing `
             --hidden-import=ue_tools `
             --hidden-import=ue_blueprint_tools `
+            --hidden-import=ue_versions `
             --hidden-import=ue_bridge `
             --hidden-import=ue58_core `
             --hidden-import=ue_script_library `
@@ -115,8 +116,8 @@ jobs:
       - name: Package portable build into .zip archive
         run: |
           Compress-Archive -Path "dist\Pixie\*" -DestinationPath "dist\Pixie-v${{ steps.ver.outputs.version }}-win64.zip" -Force
-          # Pro-рецепты кладём в архив рядом с Pixie.exe (как это делает установщик Inno).
-          Compress-Archive -Path "ue58_recipes" -DestinationPath "dist\Pixie-v${{ steps.ver.outputs.version }}-win64.zip" -Update
+          # Файлы версий UE (справка, рецепты, плагин) кладём в архив рядом с Pixie.exe (как это делает установщик Inno).
+          Compress-Archive -Path "ue_versions" -DestinationPath "dist\Pixie-v${{ steps.ver.outputs.version }}-win64.zip" -Update
 
       - name: Build Windows installer with Inno Setup
         shell: pwsh

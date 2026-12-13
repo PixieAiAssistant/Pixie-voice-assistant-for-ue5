@@ -1,16 +1,12 @@
 {
-  "engine_version": "5.8",
   "script_library_paths": [
     "E:\\UE_5.8\\Engine\\Plugins",
-    "E:\\MyProject",
-    "."
+    "E:\\MyProject"
   ],
   "script_scan_globs": [
     "**/Content/Python/**/*.py",
-    "**/Content/Python/**/examples/**/*.py",
-    "ue58_recipes/*.md"
+    "**/Content/Python/**/examples/**/*.py"
   ],
   "max_index_entries": 180,
-  "max_snippet_chars": 3500,
-  "local_recipes_dir": "ue58_recipes"
+  "max_snippet_chars": 3500
 }

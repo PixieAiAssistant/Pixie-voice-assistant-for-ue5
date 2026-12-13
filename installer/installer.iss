@@ -6,7 +6,7 @@
 ;     Nuitka/PyInstaller --onefile: единый самораспаковывающийся exe гораздо
 ;     чаще ложно детектится антивирусами/SmartScreen как троян, а обычная
 ;     папка с обычным exe — почти никогда)
-;   - копирует папку ue58_recipes (Pro-контент, доступ блокируется в коде
+;   - копирует папку ue_versions: справка, рецепты и плагин под каждую версию UE (Pro-контент, доступ блокируется в коде
 ;     через licensing.is_pro_active(), поэтому копировать безопасно всегда)
 ;   - регистрирует протокол pixie:// (для авто-применения лицензионного ключа
 ;     из письма, см. licensing.try_apply_from_argv + main.py)
@@ -88,14 +88,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; Именно поэтому Source указывает на "\Pixie\*", а не на один exe-файл.
 Source: "{#SourceDist}\Pixie\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; Папка с рецептами UE 5.8 (нужна только для Pro-функций, но копируется всегда —
-; guard на уровне licensing.is_pro_active() блокирует доступ без подписки).
-Source: "{#SourcePython}\ue58_recipes\*"; DestDir: "{app}\ue58_recipes"; Flags: ignoreversion recursesubdirs createallsubdirs
-
-; PixieBridge — editor-плагин UE для правки графов Blueprint. Собранные версии
-; (ue_plugin\Packaged\UE_<версия>\PixieBridge) кладутся в {app}\ue_plugin, откуда
-; инструмент ue_bp_manage action=install_plugin копирует их в проект пользователя.
-Source: "..\ue_plugin\Packaged\*"; DestDir: "{app}\ue_plugin"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+; Файлы под каждую версию Unreal Engine: ue_versions\<версия>\ — справка по API,
+; рецепты и собранный плагин PixieBridge (plugin\, создаётся ue_plugin\build_plugin.ps1).
+; Нужны только для Pro-функций, но копируются всегда — guard на уровне
+; licensing.is_pro_active() блокирует доступ без подписки.
+Source: "{#SourcePython}\ue_versions\*"; DestDir: "{app}\ue_versions"; Excludes: "README.md"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Публичный ключ RSA — обязателен, приватный НИКОГДА не должен сюда попадать.
 Source: "{#SourcePython}\public_key.pem"; DestDir: "{app}"; Flags: ignoreversion; Check: FileExists(ExpandConstant('{#SourcePython}\public_key.pem'))
@@ -142,7 +139,7 @@ Type: files; Name: "{app}\config.json"
 ;   - pixie_config.json (если был создан)
 ;   - папку _internal (PyInstaller --onedir распаковывает туда только DLL/data,
 ;     все файлы регенерируются при следующей установке)
-;   - папку ue58_recipes, если она осталась пустой после удаления файлов
+;   - папку ue_versions, если она осталась пустой после удаления файлов
 Type: files; Name: "{app}\pixie_agent.log"
 Type: files; Name: "{app}\pixie_agent.log.*"
 Type: files; Name: "{app}\pixie_debug.log"
@@ -152,5 +149,5 @@ Type: files; Name: "{app}\pixie_config.example.json"
 Type: files; Name: "{app}\*.log"
 Type: files; Name: "{app}\_internal\*"
 Type: dirifempty; Name: "{app}\_internal"
-Type: dirifempty; Name: "{app}\ue58_recipes"
+Type: dirifempty; Name: "{app}\ue_versions"
 Type: dirifempty; Name: "{app}"

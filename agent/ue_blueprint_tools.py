@@ -18,9 +18,6 @@
 from __future__ import annotations
 
 import json
-import re
-import shutil
-from pathlib import Path
 from typing import Any, Callable
 
 import licensing
@@ -32,8 +29,9 @@ PLUGIN_NAME = "PixieBridge"
 
 PLUGIN_MISSING = (
     "Плагин PixieBridge не установлен или не включён в этом проекте UE. Без него доступны только "
-    "создание Blueprint, компоненты и свойства. Для логики графов, переменных и функций установи плагин: "
-    "ue_bp_manage action=install_plugin, затем перезапусти редактор UE."
+    "создание Blueprint, компоненты и свойства. Для логики графов, переменных и функций нужен плагин: "
+    "кнопка «Установить плагин» на главном экране Pixie (или ue_bp_manage action=install_plugin), "
+    "затем перезапуск редактора UE."
 )
 
 # ---------------------------------------------------------------------------
@@ -680,23 +678,10 @@ def ue_bp_graph_edit(args: dict) -> str:
     return _plugin(req, save_after=True)
 
 
-def _plugin_package_dir(engine_version: str) -> Path | None:
-    """Ищет собранный плагин под версию движка: <app>/ue_plugin/UE_<major.minor>/PixieBridge."""
-    from config_loader import BASE_DIR
-
-    match = re.match(r"(\d+)\.(\d+)", engine_version or "")
-    if not match:
-        return None
-    major_minor = f"{match.group(1)}.{match.group(2)}"
-    base = Path(BASE_DIR)
-    for root in (base / "ue_plugin", base.parent / "ue_plugin" / "Packaged"):
-        candidate = root / f"UE_{major_minor}" / PLUGIN_NAME
-        if (candidate / f"{PLUGIN_NAME}.uplugin").exists():
-            return candidate
-    return None
-
-
 def _install_plugin() -> str:
+    """Голосовой вариант кнопки «Установить плагин»: проект и версию движка берём у запущенного UE."""
+    import ue_versions
+
     status_text = _run(PLUGIN_STATUS_SCRIPT)
     try:
         status = json.loads(status_text.split("\n", 1)[1])
@@ -704,27 +689,27 @@ def _install_plugin() -> str:
         return f"❌ Не удалось получить данные проекта из UE: {status_text}"
     if status.get("plugin_installed"):
         return f"✅ PixieBridge уже работает в этом проекте: {json.dumps(status.get('plugin'), ensure_ascii=False)}"
-    engine = str(status.get("engine_version", ""))
-    source = _plugin_package_dir(engine)
-    if source is None:
+    engine = ue_versions.major_minor(str(status.get("engine_version", "")))
+    project = status.get("project_file") or status.get("project_dir") or ""
+    ok, code, detail = ue_versions.install_plugin(project, engine)
+    if ok:
         return (
-            f"❌ Нет собранного PixieBridge для движка {engine}. Собранные версии лежат в папке Pixie\\ue_plugin\\UE_<версия>. "
-            "Для новой версии движка плагин нужно собрать (ue_plugin/build_plugin.ps1)."
+            f"✅ PixieBridge скопирован в {detail}. Перезапусти Unreal Editor (сохрани работу!) — после перезапуска "
+            "станут доступны логика графов, переменные, функции и диспетчеры."
         )
-    if not (source / "Binaries").exists():
-        return f"❌ В {source} нет папки Binaries — плагин не собран под {engine}."
-    project_dir = Path(str(status.get("project_dir", "")))
-    if not project_dir.is_dir():
-        return f"❌ Папка проекта не найдена: {project_dir}"
-    target = project_dir / "Plugins" / PLUGIN_NAME
-    try:
-        shutil.copytree(source, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns("Intermediate", "*.pdb"))
-    except OSError as exc:
-        return f"❌ Не удалось скопировать плагин в {target}: {exc}"
-    return (
-        f"✅ PixieBridge скопирован в {target}. Перезапусти Unreal Editor (сохрани работу!) — после перезапуска "
-        "станут доступны логика графов, переменные, функции и диспетчеры."
-    )
+    if code == "no_package":
+        return (
+            f"❌ В этой сборке Pixie нет PixieBridge для UE {engine}. Поддерживаемые версии: "
+            f"{', '.join(ue_versions.available_versions())}. Скажи пользователю, что для UE {engine} плагин ещё не выпущен."
+        )
+    if code == "locked":
+        return (
+            "❌ Файлы плагина заняты запущенным Unreal Editor. Попроси пользователя закрыть редактор и нажать "
+            "«Установить плагин» на главном экране Pixie."
+        )
+    if code == "no_project":
+        return f"❌ Не найден .uproject проекта ({project})."
+    return f"❌ Не удалось скопировать плагин: {detail}"
 
 
 @licensing.requires_pro("UE Blueprint tools")
@@ -894,7 +879,7 @@ def build_declarations(types: Any) -> list:
                 "blueprint_path": bp,
                 "graph": string("EventGraph (по умолчанию) или имя функции"),
                 "ops": string("JSON-массив операций, напр. " + _OPS_EXAMPLE),
-                "atomic": boolean("По умолчанию true"),
+                "atomic": boolean("По умолчанию true: при ошибке откатывается весь пакет. Не передавай false без просьбы пользователя"),
                 "compile": boolean("Компилировать после правки (по умолчанию true)"),
             }, required=["blueprint_path", "ops"]),
         ),
@@ -930,14 +915,16 @@ STRICT WORKFLOW — never skip a step, never act from memory:
    c. `ue_bp_graph_edit`: put ALL nodes and wires of one logical change into ONE call. Give new nodes a short `ref`
       and wire them as "ref.Pin". Exec flow: "then" → "execute"; Branch outputs: "then" (True) / "else" (False).
       Events that already exist are reused automatically (BeginPlay, Tick...).
-   d. The batch is atomic. If it fails, NOTHING was changed: read the error and the real alternatives it lists,
-      fix only that op and resend the whole batch — at most twice, then explain the problem to the user.
+   d. The batch is atomic. If it fails, NOTHING was changed (the error says "rolled back"): read the error and the
+      real alternatives it lists, fix only that op and resend the whole batch — at most twice, then explain the
+      problem to the user. If the error says "ROLLBACK FAILED", call ue_bp_graph_read before doing anything else.
    e. Check the `compile` block of the result. Compile errors = the task is NOT done: fix them or explain honestly.
 5. Report to the user in plain words what the Blueprint now does (event → condition → action), never ids or JSON.
 6. Before removing components, variables, functions or nodes the user did not name explicitly — ask first.
    Every edit is undoable in the editor with Ctrl+Z; mention it if the user is unhappy with a result.
 7. If a tool says the PixieBridge plugin is missing: tell the user once that graph logic, variables and functions need
-   the PixieBridge editor plugin, offer `ue_bp_manage` action=install_plugin (then the editor must be restarted),
+   the PixieBridge editor plugin, which installs with the "Install plugin" button on the Pixie home screen
+   (or offer `ue_bp_manage` action=install_plugin); either way the editor must be restarted afterwards,
    and meanwhile do only what works without it (create BP, components, properties). NEVER try to build nodes with
    `execute_unreal_python` — the stock Python API cannot create graph nodes.
 Example — "print Hello when the game starts" in BP_Door:

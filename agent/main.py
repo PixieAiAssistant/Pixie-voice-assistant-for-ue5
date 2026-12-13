@@ -943,14 +943,17 @@ from ue_tools import (
 )
 
 import ue_blueprint_tools
-from ue58_core import UE58_API_CHEATSHEET
+import ue_versions
 from ue_script_library import (
     build_index,
     search_library,
     load_snippet,
     get_recipes_manifest,
-    UE58_ERROR_CATALOG,
 )
+
+# Версия UE, выбранная на главном экране. От неё зависят справка по API, частые ошибки и
+# рецепты (ue_versions/<версия>/) — Pixie видит только API этой версии и не смешивает их.
+UE_VERSION = ue_versions.selected_version(APP_CONFIG)
 
 async def _ue(fn, *args, **kwargs):
     return await asyncio.to_thread(fn, *args, **kwargs)
@@ -1298,7 +1301,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_find_assets",
-            description="Глобальный поиск ассетов по всему /Game — когда не знаешь папку. Для UE5.8 class_filter по World может работать нестабильно; при поиске уровней лучше использовать ue_list_assets с folder_path='/Game'.",
+            description=f"Глобальный поиск ассетов по всему /Game — когда не знаешь папку. Для UE{UE_VERSION} class_filter по World может работать нестабильно; при поиске уровней лучше использовать ue_list_assets с folder_path='/Game'.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -1417,7 +1420,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_load_level",
-            description="Загрузить уровень/карту UE5.8 по пути /Game/....",
+            description=f"Загрузить уровень/карту UE{UE_VERSION} по пути /Game/....",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={"level_path": types.Schema(type="STRING")},
@@ -1519,7 +1522,7 @@ tools_list = [
         types.FunctionDeclaration(
             name="ue_library_search",
 
-            description="Поиск UE 5.8 Python примеров в локальной библиотеке (recipes + E:\\UE_5.8). Только заголовки — экономит лимиты API. Вызывай перед execute_unreal_python.",
+            description=f"Поиск UE {UE_VERSION} Python примеров в локальной библиотеке (recipes + примеры движка {UE_VERSION}). Только заголовки — экономит лимиты API. Вызывай перед execute_unreal_python.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -1541,7 +1544,7 @@ tools_list = [
                 required=["script_id"],
             ),
         ),
-        types.FunctionDeclaration(name="execute_unreal_python", description="Python в UE 5.8 — только после ue_* или ue_library_search. НЕ используй API 5.1-5.3!", parameters=types.Schema(type="OBJECT", properties={"script_code": types.Schema(type="STRING")}, required=["script_code"])),
+        types.FunctionDeclaration(name="execute_unreal_python", description=f"Python в UE {UE_VERSION} — только после ue_* или ue_library_search. НЕ используй API других версий UE!", parameters=types.Schema(type="OBJECT", properties={"script_code": types.Schema(type="STRING")}, required=["script_code"])),
         types.FunctionDeclaration(name="manage_file", description="Чтение, запись или список файлов на диске. action: write (создать/перезаписать файл с content), read (прочитать), list (список папки). Для записи кода/python-скриптов, текстовых файлов, конфигов.", parameters=types.Schema(type="OBJECT", properties={"action": types.Schema(type="STRING", description="write | read | list"), "path": types.Schema(type="STRING", description="Полный путь к файлу или папке"), "content": types.Schema(type="STRING", description="Только для write — содержимое файла")}, required=["action", "path"])),
         types.FunctionDeclaration(name="execute_terminal_command", description="Выполнить команду в системном терминале Windows (cmd). Быстрые CLI-команды (dir, echo, git status, python -c) возвращают вывод. Для GUI-приложений (notepad, проводник, браузер) и долгих CLI-задач — запускает и сразу возвращает PID, не блокируя агента (таймаут 3с).", parameters=types.Schema(type="OBJECT", properties={"command": types.Schema(type="STRING", description="Команда для выполнения в cmd.exe (shell). Укажи полный путь, если нужно.")}, required=["command"])),
         *ue_blueprint_tools.build_declarations(types),
@@ -1677,17 +1680,18 @@ def _build_system_instruction() -> str:
         "Asset paths always start with /Game/. Example: /Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter.\n"
         "Read the JSON responses from tools carefully — they contain exact names, paths and before/after values.\n"
         "`execute_unreal_python` — only after ue_* or ue_library_search/load_snippet.\n"
-        "NEVER use UE 5.1–5.3 API (EditorLevelLibrary, EditorActorSubsystem.get_editor_world).\n"
+        f"The user works in UE {UE_VERSION}. NEVER use API from other UE versions — trust only the UE {UE_VERSION} rules below,\n"
+        "the script library and ue_* tools, not your memory of older engines.\n"
         "\n"
         "SCRIPT LIBRARY (saving Gemini quota):\n"
-        "1. Don't know the 5.8 syntax → `ue_library_search` (query: camera, blueprint, asset...).\n"
+        f"1. Don't know the {UE_VERSION} syntax → `ue_library_search` (query: camera, blueprint, asset...).\n"
         "2. Found the right file → `ue_library_load_snippet` (only the fragment, not the whole engine!).\n"
-        "3. Ready-made tasks → use ue_* tools first, they're already 5.8-compatible.\n"
+        f"3. Ready-made tasks → use ue_* tools first, they're already {UE_VERSION}-compatible.\n"
         "4. When in doubt, always prefer the library and `ue_*` tools over your own memories of the UE API.\n"
         "5. If `ue_*` doesn't give an exact answer, keep searching and reading the real tool context instead of giving a 'pseudo-answer' from memory.\n"
         "\n"
-        f"{UE58_ERROR_CATALOG}\n"
-        f"{UE58_API_CHEATSHEET}"
+        f"{ue_versions.error_catalog(UE_VERSION)}\n\n"
+        f"{ue_versions.cheatsheet(UE_VERSION)}"
     )
 
 
@@ -2244,7 +2248,7 @@ async def main():
 
 
     print("="*50)
-    print(f"{ASSISTANT_NAME} – UE 5.8 Full Control [Blueprint + Camera + Content]")
+    print(f"{ASSISTANT_NAME} – UE {UE_VERSION} Full Control [Blueprint + Camera + Content]")
     print("="*50)
 
     minimize_our_console()
@@ -2293,19 +2297,21 @@ async def main():
             dynamic_instruction += f"\n\n--- КОНТЕКСТ UE ПРИ СТАРТЕ ---\n{ue_ctx}"
             print("[Система]: Контекст UE загружен.")
             # ---------- Version-guard ----------
-            # Pixie протестирована и поддерживается только на UE 5.8.x.
-            # Если у пользователя другая версия движка — часть UE-инструментов
-            # может работать некорректно (сигнатуры API меняются между версиями).
-            # Явно предупреждаем вместо тихой поломки сцены/Blueprint.
+            # Справка и рецепты в промпте — для версии, выбранной на главном экране.
+            # Если запущенный редактор другой версии, API может не совпасть:
+            # предупреждаем в консоли и подсказываем модели, вместо тихой поломки сцены/Blueprint.
             try:
                 import re as _re
                 m = _re.search(r'"engine_version"\s*:\s*"([^"]+)"', ue_ctx)
                 detected_version = m.group(1) if m else ""
-                if detected_version and not detected_version.startswith("5.8"):
+                if detected_version and ue_versions.major_minor(detected_version) != UE_VERSION:
                     print(
-                        f"[Система]: ⚠️ Обнаружен Unreal Engine {detected_version}. "
-                        "Pixie Pro протестирован только на UE 5.8 — часть UE-инструментов "
-                        "может работать некорректно на других версиях движка."
+                        f"[Система]: ⚠️ Запущен Unreal Engine {detected_version}, а в Pixie выбрана UE {UE_VERSION}. "
+                        "Выберите нужную версию на главном экране Pixie и перезапустите её."
+                    )
+                    dynamic_instruction += (
+                        f"\n\n⚠️ The running editor is UE {detected_version}, but Pixie is set to UE {UE_VERSION}. "
+                        "Tell the user once to pick the matching version on the Pixie home screen and restart Pixie."
                     )
             except Exception:
                 pass

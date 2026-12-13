@@ -3,7 +3,16 @@
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraphSchema_K2.h"
+#include "Editor.h"
+#include "Editor/Transactor.h"
 #include "Engine/Blueprint.h"
+#include "ScopedTransaction.h"
+#include "K2Node_CallFunction.h"
+#include "K2Node_ComponentBoundEvent.h"
+#include "K2Node_CustomEvent.h"
+#include "K2Node_Event.h"
+#include "K2Node_MacroInstance.h"
+#include "K2Node_Variable.h"
 #include "Misc/PackageName.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include "Serialization/JsonReader.h"
@@ -24,7 +33,7 @@ FPixieJson MakeOk()
 	return Obj;
 }
 
-FPixieJson MakeError(const FString& Message, const TArray<FString>& Hints)
+FPixieJson ErrorJson(const FString& Message, const TArray<FString>& Hints)
 {
 	FPixieJson Obj = MakeShared<FJsonObject>();
 	Obj->SetBoolField(TEXT("ok"), false);
@@ -193,18 +202,49 @@ FString Normalize(const FString& In)
 	return Out;
 }
 
+int32 EditDistance(const FString& A, const FString& B)
+{
+	TArray<int32> Prev, Cur;
+	Prev.SetNumUninitialized(B.Len() + 1);
+	Cur.SetNumUninitialized(B.Len() + 1);
+	for (int32 J = 0; J <= B.Len(); ++J) Prev[J] = J;
+	for (int32 I = 1; I <= A.Len(); ++I)
+	{
+		Cur[0] = I;
+		for (int32 J = 1; J <= B.Len(); ++J)
+		{
+			const int32 Cost = A[I - 1] == B[J - 1] ? 0 : 1;
+			Cur[J] = FMath::Min3(Prev[J] + 1, Cur[J - 1] + 1, Prev[J - 1] + Cost);
+		}
+		Swap(Prev, Cur);
+	}
+	return Prev[B.Len()];
+}
+
+bool IsTypo(const FString& NormalizedQuery, const FString& NormalizedCandidate)
+{
+	const int32 Allowed = FMath::Max(1, FMath::Min(3, NormalizedQuery.Len() / 4));
+	return NormalizedQuery.Len() >= 3 && FMath::Abs(NormalizedQuery.Len() - NormalizedCandidate.Len()) <= Allowed &&
+		EditDistance(NormalizedQuery, NormalizedCandidate) <= Allowed;
+}
+
 TArray<FString> Suggest(const FString& Query, const TArray<FString>& Candidates, int32 Max)
 {
 	const FString Q = Normalize(Query);
 	TArray<TPair<int32, FString>> Scored;
 	for (const FString& Candidate : Candidates)
 	{
-		const FString C = Normalize(Candidate);
+		// "Class.Function" candidates are compared by the part after the last dot.
+		FString Short = Candidate;
+		int32 Dot = INDEX_NONE;
+		if (Candidate.FindLastChar(TEXT('.'), Dot)) Short = Candidate.Mid(Dot + 1);
+		const FString C = Normalize(Short);
 		int32 Score = -1;
-		if (C == Q)                          Score = 0;
-		else if (!Q.IsEmpty() && C.StartsWith(Q)) Score = 1;
-		else if (!Q.IsEmpty() && C.Contains(Q))   Score = 2;
-		else if (!C.IsEmpty() && Q.Contains(C))   Score = 3;
+		if (C == Q)                                    Score = 0;
+		else if (!Q.IsEmpty() && C.StartsWith(Q))      Score = 1;
+		else if (!Q.IsEmpty() && C.Contains(Q))        Score = 2;
+		else if (!Q.IsEmpty() && IsTypo(Q, C))         Score = 3; // "PrintStrng" -> "PrintString"
+		else if (C.Len() >= 4 && Q.Contains(C))        Score = 4;
 		if (Score >= 0)
 		{
 			Scored.Add(TPair<int32, FString>(Score * 1000 + C.Len(), Candidate));
@@ -888,6 +928,35 @@ FPixieJson NodeToJson(const UEdGraphNode* Node)
 	Obj->SetStringField(TEXT("id"), NodeId(Node));
 	Obj->SetStringField(TEXT("title"), NodeTitle(Node));
 	Obj->SetStringField(TEXT("kind"), NodeKind(Node));
+	// Language-neutral identity: titles follow the editor language ("Событие BeginPlay"), these never do.
+	if (const UK2Node_CallFunction* Call = Cast<UK2Node_CallFunction>(Node))
+	{
+		if (const UFunction* Function = Call->GetTargetFunction())
+		{
+			Obj->SetStringField(TEXT("function"), FString::Printf(TEXT("%s.%s"), *Function->GetOwnerClass()->GetName(), *Function->GetName()));
+		}
+	}
+	else if (const UK2Node_ComponentBoundEvent* Bound = Cast<UK2Node_ComponentBoundEvent>(Node))
+	{
+		Obj->SetStringField(TEXT("component"), Bound->ComponentPropertyName.ToString());
+		Obj->SetStringField(TEXT("event"), Bound->DelegatePropertyName.ToString());
+	}
+	else if (const UK2Node_CustomEvent* Custom = Cast<UK2Node_CustomEvent>(Node))
+	{
+		Obj->SetStringField(TEXT("event"), Custom->CustomFunctionName.ToString());
+	}
+	else if (const UK2Node_Event* Event = Cast<UK2Node_Event>(Node))
+	{
+		Obj->SetStringField(TEXT("event"), Event->EventReference.GetMemberName().ToString());
+	}
+	else if (const UK2Node_Variable* Variable = Cast<UK2Node_Variable>(Node))
+	{
+		Obj->SetStringField(TEXT("variable"), Variable->GetVarNameString());
+	}
+	else if (const UK2Node_MacroInstance* Macro = Cast<UK2Node_MacroInstance>(Node))
+	{
+		if (const UEdGraph* MacroGraph = Macro->GetMacroGraph()) Obj->SetStringField(TEXT("macro"), MacroGraph->GetName());
+	}
 	TArray<TSharedPtr<FJsonValue>> Pos;
 	Pos.Add(MakeShared<FJsonValueNumber>(Node->NodePosX));
 	Pos.Add(MakeShared<FJsonValueNumber>(Node->NodePosY));
@@ -910,6 +979,146 @@ FPixieJson NodeToJson(const UEdGraphNode* Node)
 	}
 	Obj->SetArrayField(TEXT("pins"), Pins);
 	return Obj;
+}
+
+
+// =====================================================================================
+// Atomic edits
+// =====================================================================================
+
+FAtomicEdit::FAtomicEdit(const FText& Title, bool bForcePrivate)
+{
+	if (GIsTransacting)
+	{
+		return; // an undo/redo is being applied right now: never record on top of it
+	}
+	// Only the outermost transaction can be reverted safely: GUndo->Apply() reverts the WHOLE open transaction.
+	if (!bForcePrivate && GEditor && GEditor->CanTransact() && GUndo == nullptr)
+	{
+		Scoped = MakeUnique<FScopedTransaction>(Title);
+		if (!Scoped->IsOutstanding())
+		{
+			Scoped.Reset();
+		}
+	}
+	if (!Scoped)
+	{
+		Private = MakeUnique<FTransaction>(TEXT("PixieBridge"), Title, false);
+		PreviousUndo = GUndo;
+		GUndo = Private.Get();
+		Private->BeginOperation();
+	}
+}
+
+FAtomicEdit::~FAtomicEdit()
+{
+	if (!bFinished)
+	{
+		Commit();
+	}
+}
+
+void FAtomicEdit::Commit()
+{
+	if (bFinished) return;
+	bFinished = true;
+	if (Private)
+	{
+		Private->Finalize();
+		Private->EndOperation();
+		GUndo = PreviousUndo;
+	}
+	Scoped.Reset(); // ends the editor transaction: one undo step
+}
+
+bool FAtomicEdit::Rollback(FString& OutProblem)
+{
+	if (bFinished)
+	{
+		OutProblem = TEXT("edit already finished");
+		return false;
+	}
+	bFinished = true;
+	ITransaction* Recording = Scoped ? GUndo : static_cast<ITransaction*>(Private.Get());
+	if (!Recording)
+	{
+		OutProblem = TEXT("changes were not being recorded (the editor was applying an undo)");
+		Scoped.Reset();
+		return false;
+	}
+	const bool bWasTransacting = GIsTransacting;
+	GIsTransacting = true; // PostEditUndo handlers must not record new changes into the transaction we revert
+	Recording->Apply();
+	GIsTransacting = bWasTransacting;
+	if (Private)
+	{
+		Private->EndOperation();
+		GUndo = PreviousUndo;
+	}
+	if (Scoped)
+	{
+		Scoped->Cancel(); // nothing goes to the undo history
+		Scoped.Reset();
+	}
+	return true;
+}
+
+FPixieJson FAtomicEdit::Fail(const FPixieJson& Error)
+{
+	FString Problem;
+	const bool bReverted = Rollback(Problem);
+	if (Error.IsValid() && bReverted)
+	{
+		Error->SetStringField(TEXT("error"), Error->GetStringField(TEXT("error")) + TEXT(" (nothing was changed)"));
+	}
+	return Error;
+}
+
+bool ValidateScalarText(const FEdGraphPinType& Type, const FString& InText, FString& OutError)
+{
+	if (Type.IsContainer() || Type.PinSubCategoryObject.IsValid())
+	{
+		return true; // enums, structs, objects are validated elsewhere
+	}
+	const FString Text = InText.TrimStartAndEnd();
+	const FName Cat = Type.PinCategory;
+	auto IsInteger = [](const FString& S)
+	{
+		int32 Start = (S.StartsWith(TEXT("-")) || S.StartsWith(TEXT("+"))) ? 1 : 0;
+		if (S.Len() <= Start) return false;
+		for (int32 I = Start; I < S.Len(); ++I)
+		{
+			if (!FChar::IsDigit(S[I])) return false;
+		}
+		return true;
+	};
+	bool bOk = true;
+	const TCHAR* Expected = TEXT("");
+	if (Cat == UEdGraphSchema_K2::PC_Int || Cat == UEdGraphSchema_K2::PC_Int64 || Cat == UEdGraphSchema_K2::PC_Byte)
+	{
+		bOk = IsInteger(Text);
+		Expected = TEXT("a whole number, e.g. 3");
+	}
+#if PIXIE_UE_AT_LEAST(5, 0)
+	else if (Cat == UEdGraphSchema_K2::PC_Real || Cat == UEdGraphSchema_K2::PC_Float || Cat == UEdGraphSchema_K2::PC_Double)
+#else
+	else if (Cat == UEdGraphSchema_K2::PC_Float)
+#endif
+	{
+		bOk = Text.IsNumeric();
+		Expected = TEXT("a number, e.g. 2.5");
+	}
+	else if (Cat == UEdGraphSchema_K2::PC_Boolean)
+	{
+		const FString L = Text.ToLower();
+		bOk = L == TEXT("true") || L == TEXT("false") || L == TEXT("1") || L == TEXT("0");
+		Expected = TEXT("true or false");
+	}
+	if (!bOk)
+	{
+		OutError = FString::Printf(TEXT("'%s' is not valid for %s: expected %s"), *InText, *PinTypeToString(Type), Expected);
+	}
+	return bOk;
 }
 
 } // namespace Pixie

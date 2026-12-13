@@ -35,7 +35,7 @@ FString UPixieBlueprintLibrary::Execute(const FString& RequestJson)
 	const FPixieJson Req = Pixie::ParseJson(RequestJson);
 	if (!Req.IsValid())
 	{
-		return Pixie::ToJsonString(Pixie::MakeError(TEXT("request is not valid JSON")));
+		return Pixie::ToJsonString(Pixie::ErrorJson(TEXT("request is not valid JSON")));
 	}
 	const FString Cmd = Pixie::Normalize(Pixie::GetStr(Req, TEXT("cmd")));
 
@@ -53,7 +53,7 @@ FString UPixieBlueprintLibrary::Execute(const FString& RequestJson)
 	{
 		TArray<FString> Names;
 		for (const TCHAR* Name : Commands) Names.Add(Name);
-		Result = Pixie::MakeError(FString::Printf(TEXT("unknown cmd '%s'"), *Pixie::GetStr(Req, TEXT("cmd"))), Names);
+		Result = Pixie::ErrorJson(FString::Printf(TEXT("unknown cmd '%s'"), *Pixie::GetStr(Req, TEXT("cmd"))), Names);
 	}
 	return Pixie::ToJsonString(Result);
 }

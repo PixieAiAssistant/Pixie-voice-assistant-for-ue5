@@ -13,6 +13,7 @@ import time
 from fnmatch import fnmatch
 from pathlib import Path
 
+import ue_versions
 from config_loader import BASE_DIR as _BASE_DIR  # папка exe (frozen) или исходников (dev)
 
 _CONFIG_PATH = _BASE_DIR / "pixie_config.json"
@@ -28,52 +29,57 @@ _SKIP_PARTS = {
 def _load_config() -> dict:
     """Собирает эффективный конфиг библиотеки скриптов.
 
-    Приоритет путей движка/проекта:
-    1. Явные значения в pixie_config.json (advanced tuning, не трогаем ради совместимости).
-    2. Если их нет — авто-строим из config.json: ue_engine_path (Engine\\Plugins) +
-       ue_project_path (Content\\Python), чтобы пользователь мог указать СВОЮ
-       версию/копию движка без ручной правки pixie_config.json.
+    Версия движка — ТОЛЬКО та, что выбрана на главном экране (ue_versions.selected_version):
+    рецепты берутся из ue_versions/<версия>/recipes, примеры — из движка этой же версии.
+    Так библиотека никогда не смешивает API разных версий.
+
+    Пути к примерам движка/проекта:
+    1. Явные script_library_paths в pixie_config.json (advanced tuning).
+    2. Иначе: движок выбранной версии (Epic Launcher или ue_engine_path, если версия совпадает)
+       + папка проекта ue_project_path.
     """
-    defaults = {
-        "engine_version": "5.8",
-        "script_library_paths": ["E:\\UE_5.8\\Engine\\Plugins"],
-        "script_scan_globs": ["**/Content/Python/**/*.py"],
-        "max_index_entries": 180,
-        "max_snippet_chars": 3500,
-        "local_recipes_dir": "ue58_recipes",
-    }
-
-    has_explicit_pixie_config = _CONFIG_PATH.exists()
-    if has_explicit_pixie_config:
-        try:
-            with open(_CONFIG_PATH, encoding="utf-8") as f:
-                defaults.update(json.load(f))
-        except (OSError, json.JSONDecodeError):
-            pass
-
-    # Автостроение путей из основного config.json, если pixie_config.json
-    # не переопределяет script_library_paths явно.
+    app_cfg: dict = {}
     if _APP_CONFIG_PATH.exists():
         try:
             with open(_APP_CONFIG_PATH, encoding="utf-8") as f:
                 app_cfg = json.load(f)
         except (OSError, json.JSONDecodeError):
             app_cfg = {}
+    version = ue_versions.selected_version(app_cfg)
 
-        engine_path = (app_cfg.get("ue_engine_path") or "").strip()
+    defaults = {
+        "script_library_paths": [],
+        "script_scan_globs": ["**/Content/Python/**/*.py"],
+        "max_index_entries": 180,
+        "max_snippet_chars": 3500,
+    }
+    explicit: dict = {}
+    if _CONFIG_PATH.exists():
+        try:
+            with open(_CONFIG_PATH, encoding="utf-8") as f:
+                explicit = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            explicit = {}
+    # Старые pixie_config.json могли закреплять 5.8-рецепты — версия и рецепты теперь из выбора.
+    for key in ("engine_version", "local_recipes_dir"):
+        explicit.pop(key, None)
+    defaults.update(explicit)
+    defaults["engine_version"] = version
+    defaults["recipes_dir"] = str(ue_versions.recipes_dir(version))
+
+    if not explicit.get("script_library_paths"):
+        auto_paths = []
+        engine_path = ue_versions.installed_engines().get(version)
+        configured = (app_cfg.get("ue_engine_path") or "").strip()
+        if configured and ue_versions.major_minor(Path(configured).name) in ("", version):
+            engine_path = Path(configured)
+        if engine_path:
+            auto_paths.append(str(Path(engine_path) / "Engine" / "Plugins"))
+            defaults["engine_root"] = str(engine_path)
         project_path = (app_cfg.get("ue_project_path") or "").strip()
-
-        # Если пользователь ничего не переопределил вручную в pixie_config.json,
-        # собираем script_library_paths из config.json.
-        pixie_overrides_paths = has_explicit_pixie_config and "script_library_paths" in defaults and defaults["script_library_paths"] != ["E:\\UE_5.8\\Engine\\Plugins"]
-        if not pixie_overrides_paths and (engine_path or project_path):
-            auto_paths = []
-            if engine_path:
-                auto_paths.append(str(Path(engine_path) / "Engine" / "Plugins"))
-            if project_path:
-                auto_paths.append(project_path)
-            if auto_paths:
-                defaults["script_library_paths"] = auto_paths
+        if project_path:
+            auto_paths.append(project_path)
+        defaults["script_library_paths"] = auto_paths
 
     return defaults
 
@@ -191,15 +197,21 @@ def build_index(force: bool = False) -> str:
     cfg = _load_config()
     if _INDEX_PATH.exists() and not force:
         age = time.time() - _INDEX_PATH.stat().st_mtime
-        if age < 7 * 86400:
+        try:
             with open(_INDEX_PATH, encoding="utf-8") as f:
                 data = json.load(f)
-            return f"✅ Индекс актуален ({data.get('count', 0)} записей)."
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        # Индекс другой версии UE (или старой раскладки рецептов) — строим заново.
+        same_version = (data.get("engine_version") == cfg["engine_version"]
+                        and data.get("recipes_dir") == cfg["recipes_dir"])
+        if age < 7 * 86400 and same_version:
+            return f"✅ Индекс UE {cfg['engine_version']} актуален ({data.get('count', 0)} записей)."
 
     entries: list[dict] = []
     seen: set[str] = set()
 
-    recipes_dir = _BASE_DIR / cfg.get("local_recipes_dir", "ue58_recipes")
+    recipes_dir = Path(cfg["recipes_dir"])
     if recipes_dir.exists():
         for p in sorted(recipes_dir.glob("*")):
             if p.suffix.lower() not in (".py", ".md"):
@@ -209,6 +221,7 @@ def build_index(force: bool = False) -> str:
                 seen.add(item["path"])
                 entries.append(item)
 
+    engine_root = cfg.get("engine_root", "")
     for root_str in cfg.get("script_library_paths", []):
         root = Path(root_str)
         if not root.exists():
@@ -217,7 +230,7 @@ def build_index(force: bool = False) -> str:
             for p in _scan_glob(root, pattern):
                 if str(p) in seen:
                     continue
-                item = _index_file(p, "engine" if "UE_5.8" in str(p) else "project")
+                item = _index_file(p, "engine" if engine_root and str(p).startswith(engine_root) else "project")
                 if item:
                     seen.add(item["path"])
                     entries.append(item)
@@ -228,14 +241,15 @@ def build_index(force: bool = False) -> str:
 
     payload = {
         "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "engine_version": cfg.get("engine_version", "5.8"),
+        "engine_version": cfg["engine_version"],
+        "recipes_dir": cfg["recipes_dir"],
         "count": len(entries),
         "entries": entries,
     }
     with open(_INDEX_PATH, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
-    return f"✅ Индекс построен: {len(entries)} скриптов/recipes."
+    return f"✅ Индекс UE {cfg['engine_version']} построен: {len(entries)} скриптов/recipes."
 
 
 def _load_index() -> dict:
@@ -306,10 +320,10 @@ def load_snippet(script_id: str, max_chars: int | None = None) -> str:
 def get_recipes_manifest() -> str:
     """Короткий список локальных recipes для system prompt (без токенов движка)."""
     cfg = _load_config()
-    recipes_dir = _BASE_DIR / cfg.get("local_recipes_dir", "ue58_recipes")
+    recipes_dir = Path(cfg["recipes_dir"])
     if not recipes_dir.exists():
         return ""
-    lines = ["ЛОКАЛЬНЫЕ UE 5.8 RECIPES (полный текст через ue_library_load_snippet):"]
+    lines = [f"ЛОКАЛЬНЫЕ UE {cfg['engine_version']} RECIPES (полный текст через ue_library_load_snippet):"]
     for p in sorted(recipes_dir.glob("*")):
         if p.suffix.lower() not in (".py", ".md"):
             continue
@@ -319,18 +333,7 @@ def get_recipes_manifest() -> str:
         except OSError:
             pass
         lines.append(f"- {p.name}: {summary or p.stem}")
-    lines.append("Примеры движка E:\\UE_5.8 — только через ue_library_search + ue_library_load_snippet.")
+    lines.append(f"Примеры движка UE {cfg['engine_version']} — только через ue_library_search + ue_library_load_snippet.")
     return "\n".join(lines)
 
-
-UE58_ERROR_CATALOG = """
-ЧАСТЫЕ ОШИБКИ UE 5.8 PYTHON (избегай):
-1. EditorActorSubsystem.get_editor_world() — УДАЛЕНО. Используй UnrealEditorSubsystem.get_editor_world().
-2. EditorLevelLibrary — устарел, не использовать.
-3. get_components_by_class на Blueprint-акторе — часто пусто. Используй SubobjectDataSubsystem (см. ue_list_actor_components).
-4. Путь без /Game/ — ассет не найдётся.
-5. value как строка вместо числа/Vector/JSON — type error. Vector: "[0,0,200]", Rotator: "[0,90,0]".
-6. Ассет открыт в редакторе — save/compile может fail. Закрой или сохрани вручную.
-7. Не угадывай имена — сначала ue_list_actors / ue_find_assets / ue_library_search.
-"""
 

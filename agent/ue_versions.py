@@ -1,0 +1,213 @@
+"""Версии Unreal Engine: выбор версии, файлы под неё и установка плагина PixieBridge в проект.
+
+Всё, что зависит от версии движка (справка по API, частые ошибки, рецепты, собранный плагин),
+лежит в ue_versions/<версия>/ — см. ue_versions/README.md. Модуль не зависит от UI и от
+подключения к Unreal: работает с файлами, поэтому им пользуются и главный экран
+(кнопка «Установить»), и агент (промпт, библиотека рецептов, голосовая установка).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+from config_loader import BASE_DIR, load_config
+
+VERSIONS_DIR = BASE_DIR / "ue_versions"
+DEFAULT_VERSION = "5.8"
+PLUGIN_NAME = "PixieBridge"
+_LAUNCHER_DAT = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Epic" / "UnrealEngineLauncher" / "LauncherInstalled.dat"
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in re.findall(r"\d+", version)) or (0,)
+
+
+def major_minor(version: str) -> str:
+    """'5.8.1' / 'UE_5.8' / '5.8.0-12345+++UE5' -> '5.8' ('' если версию не распознать)."""
+    match = re.search(r"(\d+)\.(\d+)", version or "")
+    return f"{match.group(1)}.{match.group(2)}" if match else ""
+
+
+# ---------------------------------------------------------------------------
+# Какие версии поддерживает эта сборка Pixie
+# ---------------------------------------------------------------------------
+
+def available_versions() -> list[str]:
+    """Версии, для которых есть файлы (папка с cheatsheet.md), от новой к старой."""
+    if not VERSIONS_DIR.is_dir():
+        return [DEFAULT_VERSION]
+    found = [p.name for p in VERSIONS_DIR.iterdir() if p.is_dir() and (p / "cheatsheet.md").exists()]
+    return sorted(found, key=_version_key, reverse=True) or [DEFAULT_VERSION]
+
+
+def selected_version(config: dict | None = None) -> str:
+    """Версия, выбранная на главном экране (или по умолчанию — самая новая доступная)."""
+    cfg = config if config is not None else load_config()
+    versions = available_versions()
+    chosen = major_minor(str(cfg.get("ue_version") or ""))
+    return chosen if chosen in versions else versions[0]
+
+
+def version_dir(version: str) -> Path:
+    return VERSIONS_DIR / major_minor(version)
+
+
+def recipes_dir(version: str) -> Path:
+    return version_dir(version) / "recipes"
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def cheatsheet(version: str) -> str:
+    return _read(version_dir(version) / "cheatsheet.md")
+
+
+def error_catalog(version: str) -> str:
+    return _read(version_dir(version) / "errors.md")
+
+
+def plugin_package(version: str) -> Path | None:
+    """Собранный PixieBridge для версии (с бинарниками) или None."""
+    path = version_dir(version) / "plugin" / PLUGIN_NAME
+    if (path / f"{PLUGIN_NAME}.uplugin").exists() and (path / "Binaries").is_dir():
+        return path
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Что установлено у пользователя
+# ---------------------------------------------------------------------------
+
+def installed_engines() -> dict[str, Path]:
+    """Версии UE, установленные через Epic Games Launcher: {'5.8': Path(...)}."""
+    result: dict[str, Path] = {}
+    try:
+        data = json.loads(_LAUNCHER_DAT.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return result
+    for item in data.get("InstallationList", []):
+        app = str(item.get("AppName", ""))
+        location = Path(str(item.get("InstallLocation", "")))
+        if app.startswith("UE_") and location.is_dir():
+            version = major_minor(app)
+            if version:
+                result[version] = location
+    return result
+
+
+def find_uproject(project_path: str | os.PathLike | None) -> Path | None:
+    """Папка проекта или сам .uproject -> путь к .uproject."""
+    if not project_path:
+        return None
+    path = Path(str(project_path).strip().strip('"'))
+    if path.suffix.lower() == ".uproject":
+        return path if path.is_file() else None
+    if path.is_dir():
+        projects = sorted(path.glob("*.uproject"))
+        return projects[0] if projects else None
+    return None
+
+
+def project_engine_version(uproject: Path | None) -> str:
+    """Версия движка проекта из .uproject (EngineAssociation). '' для сборок из исходников."""
+    if not uproject:
+        return ""
+    try:
+        data = json.loads(uproject.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    return major_minor(str(data.get("EngineAssociation", "")))
+
+
+def _read_uplugin(folder: Path) -> dict:
+    try:
+        return json.loads((folder / f"{PLUGIN_NAME}.uplugin").read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+# ---------------------------------------------------------------------------
+# Статус и установка плагина
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PluginState:
+    code: str            # no_project | no_package | not_installed | outdated | wrong_engine | installed
+    project: Path | None = None
+    project_version: str = ""
+    installed_version: str = ""
+    package_version: str = ""
+
+    @property
+    def can_install(self) -> bool:
+        return self.code in ("not_installed", "outdated", "wrong_engine")
+
+
+def plugin_state(project_path: str | os.PathLike | None, version: str) -> PluginState:
+    uproject = find_uproject(project_path)
+    if uproject is None:
+        return PluginState("no_project")
+    state = PluginState("not_installed", project=uproject, project_version=project_engine_version(uproject))
+    package = plugin_package(version)
+    if package is not None:
+        state.package_version = str(_read_uplugin(package).get("VersionName", ""))
+    installed = uproject.parent / "Plugins" / PLUGIN_NAME
+    if (installed / f"{PLUGIN_NAME}.uplugin").exists():
+        info = _read_uplugin(installed)
+        state.installed_version = str(info.get("VersionName", ""))
+        installed_engine = major_minor(str(info.get("EngineVersion", "")))
+        if installed_engine and installed_engine != major_minor(version):
+            state.code = "wrong_engine"
+        elif package is not None and _version_key(state.installed_version) < _version_key(state.package_version):
+            state.code = "outdated"
+        else:
+            state.code = "installed"
+    if package is None and state.code != "installed":
+        state.code = "no_package"
+    return state
+
+
+def install_plugin(project_path: str | os.PathLike | None, version: str) -> tuple[bool, str, str]:
+    """Копирует собранный плагин в <Проект>/Plugins/PixieBridge.
+
+    Возвращает (успех, код, детали). Коды: installed, no_project, no_package, locked, error.
+    """
+    uproject = find_uproject(project_path)
+    if uproject is None:
+        return False, "no_project", str(project_path or "")
+    package = plugin_package(version)
+    if package is None:
+        return False, "no_package", major_minor(version)
+    target = uproject.parent / "Plugins" / PLUGIN_NAME
+    staging = target.with_name(PLUGIN_NAME + ".pixie_new")
+    try:
+        if staging.exists():
+            shutil.rmtree(staging)
+        shutil.copytree(package, staging, ignore=shutil.ignore_patterns("Intermediate", "*.pdb"))
+        old = target.with_name(PLUGIN_NAME + ".pixie_old")
+        if old.exists():
+            shutil.rmtree(old, ignore_errors=True)
+        if target.exists():
+            # Сначала переименовываем, а не удаляем: если Unreal с этим проектом открыт,
+            # его DLL заблокирована и переименование сразу упадёт — старая версия
+            # останется целой, без наполовину удалённых файлов.
+            target.rename(old)
+        staging.rename(target)
+        shutil.rmtree(old, ignore_errors=True)
+    except PermissionError as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        return False, "locked", str(exc)
+    except OSError as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        return False, "error", str(exc)
+    return True, "installed", str(target)

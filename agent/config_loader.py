@@ -72,7 +72,8 @@ DEFAULTS: dict[str, Any] = {
     "project_type": "ue_shooter",
     "ue_project_path": "",
     "ue_engine_path": "",
-    "ue_recipes_path": "./ue58_recipes",
+    # Версия UE, выбранная на главном экране ("" = по .uproject или самая новая из ue_versions/).
+    "ue_version": "",
 
     "gdd_path": "./gdd.pdf",
     "license_key": "",

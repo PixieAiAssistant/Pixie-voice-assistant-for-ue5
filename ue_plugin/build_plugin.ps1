@@ -2,10 +2,10 @@
 #
 #   .\build_plugin.ps1 -EngineDir "C:\Program Files\Epic Games\UE_5.8"
 #
-# Output: ue_plugin\Packaged\UE_<major.minor>\PixieBridge  (binaries for Win64)
-# The installer bundles everything under ue_plugin\Packaged into {app}\ue_plugin, and
-# the voice command "install the plugin" (ue_bp_manage action=install_plugin) copies the
-# matching version into the user's project\Plugins folder.
+# Output: agent\ue_versions\<major.minor>\plugin\PixieBridge  (binaries for Win64)
+# The installer bundles agent\ue_versions into {app}\ue_versions. The "Install" button on the
+# Pixie home screen (or ue_bp_manage action=install_plugin) copies the build for the selected
+# engine version into the user's project\Plugins folder.
 #
 # Requirements: that engine version installed + Visual Studio with the C++ game workload.
 # Run it once per supported engine version (5.6, 5.7, 5.8, ...).
@@ -23,7 +23,10 @@ $uat = Join-Path $EngineDir "Engine\Build\BatchFiles\RunUAT.bat"
 if (-not (Test-Path $versionFile)) { throw "Not an Unreal Engine folder: $EngineDir" }
 $build = Get-Content $versionFile -Raw | ConvertFrom-Json
 $version = "$($build.MajorVersion).$($build.MinorVersion)"
-$out = Join-Path $root "Packaged\UE_$version\PixieBridge"
+$out = Join-Path $root "..\agent\ue_versions\$version\plugin\PixieBridge"
+if (-not (Test-Path (Join-Path $root "..\agent\ue_versions\$version\cheatsheet.md"))) {
+    Write-Warning "agent\ue_versions\$version\cheatsheet.md is missing: Pixie will not offer UE $version until it exists (see agent\ue_versions\README.md)."
+}
 
 Write-Host "Building PixieBridge for UE $version -> $out" -ForegroundColor Cyan
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }

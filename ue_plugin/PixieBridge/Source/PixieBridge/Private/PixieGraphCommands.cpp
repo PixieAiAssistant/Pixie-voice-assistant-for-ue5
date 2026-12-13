@@ -180,7 +180,7 @@ UFunction* ResolveFunction(UBlueprint* Blueprint, const FString& InSpec, FString
 			TArray<FString> Names;
 			for (TFieldIterator<UFunction> It(Class, EFieldIteratorFlags::IncludeSuper); It; ++It)
 			{
-				if (IsCallable(*It)) Names.Add(FunctionRef(*It));
+				if (IsCallable(*It)) Names.AddUnique(FunctionRef(*It));
 			}
 			OutError = Function
 				? FString::Printf(TEXT("%s is not callable from Blueprints"), *FunctionRef(Function))
@@ -196,6 +196,28 @@ UFunction* ResolveFunction(UBlueprint* Blueprint, const FString& InSpec, FString
 		if (IsCallable(Own))
 		{
 			return Own;
+		}
+	}
+	// A function or custom event added earlier in this same batch is not in the skeleton class yet:
+	// refresh the skeleton once and look again.
+	{
+		bool bDeclaredHere = FindGraph(Blueprint, FuncPart) != nullptr;
+		TArray<UK2Node_CustomEvent*> CustomEvents;
+		FBlueprintEditorUtils::GetAllNodesOfClass(Blueprint, CustomEvents);
+		for (const UK2Node_CustomEvent* Event : CustomEvents)
+		{
+			bDeclaredHere |= Event->CustomFunctionName.ToString().Equals(FuncPart, ESearchCase::IgnoreCase);
+		}
+		if (bDeclaredHere)
+		{
+			FKismetEditorUtilities::GenerateBlueprintSkeleton(Blueprint, true);
+			if (UFunction* Own = FindFunctionLoose(SelfClass(Blueprint), FuncPart))
+			{
+				if (IsCallable(Own))
+				{
+					return Own;
+				}
+			}
 		}
 	}
 
@@ -233,7 +255,31 @@ UFunction* ResolveFunction(UBlueprint* Blueprint, const FString& InSpec, FString
 		OutError = FString::Printf(TEXT("'%s' exists in several classes: pass 'Class.Function'"), *FuncPart);
 		return nullptr;
 	}
-	OutError = FString::Printf(TEXT("no Blueprint-callable function '%s' found: search with ue_bp_find_nodes"), *FuncPart);
+	// Typo? Offer the real functions whose names are within a couple of letters.
+	TArray<TPair<int32, FString>> Close;
+	for (TObjectIterator<UClass> ClassIt; ClassIt; ++ClassIt)
+	{
+		if (!IsUsableClass(*ClassIt)) continue;
+		if (ClassIt->HasAnyClassFlags(CLASS_CompiledFromBlueprint) && *ClassIt != SelfClass(Blueprint)) continue;
+		for (TFieldIterator<UFunction> It(*ClassIt, EFieldIteratorFlags::ExcludeSuper); It; ++It)
+		{
+			if (!IsCallable(*It)) continue;
+			const FString Candidate = Normalize(It->GetName());
+			if (IsTypo(N, Candidate))
+			{
+				const int32 Bonus = IsPreferredLibrary(ClassIt->GetName()) ? 0 : 10;
+				Close.Add(TPair<int32, FString>(EditDistance(N, Candidate) * 100 + Bonus, FunctionRef(*It)));
+			}
+		}
+	}
+	Close.Sort([](const TPair<int32, FString>& A, const TPair<int32, FString>& B) { return A.Key < B.Key; });
+	for (const TPair<int32, FString>& Item : Close)
+	{
+		OutHints.AddUnique(Item.Value);
+		if (OutHints.Num() >= 8) break;
+	}
+	OutError = FString::Printf(TEXT("no Blueprint-callable function '%s' found%s"), *FuncPart,
+		OutHints.Num() > 0 ? TEXT(" (did you mean one of the hints?)") : TEXT(": search with ue_bp_find_nodes"));
 	return nullptr;
 }
 
@@ -288,7 +334,14 @@ UFunction* ResolveEvent(UBlueprint* Blueprint, const FString& InName, TArray<FSt
 		}
 		All.Add(Function->GetName());
 	}
-	OutHints = Suggest(Name, All);
+	// "BeginPaly" -> ReceiveBeginPlay: compare typos without the engine's "Receive" prefix.
+	for (const FString& Candidate : All)
+	{
+		FString Short = Normalize(Candidate);
+		Short.RemoveFromStart(TEXT("receive"));
+		if (IsTypo(N, Short)) OutHints.AddUnique(Candidate);
+	}
+	for (const FString& Hint : Suggest(Name, All)) OutHints.AddUnique(Hint);
 	return nullptr;
 }
 
@@ -505,11 +558,7 @@ void PlaceNode(FEditContext& Ctx, UEdGraphNode* Node, const FPixieJson& Op)
 template <typename T>
 T* CreateNode(UEdGraph* Graph, TFunctionRef<void(T*)> Setup)
 {
-	FGraphNodeCreator<T> Creator(*Graph);
-	T* Node = Creator.CreateNode(false);
-	Setup(Node);
-	Creator.Finalize();
-	return Node;
+	return SpawnNode<T>(Graph, Setup);
 }
 
 UEdGraphNode* ResolveNodeRef(FEditContext& Ctx, const FString& Ref, FString& OutError)
@@ -1081,17 +1130,17 @@ FPixieJson PixieCmd::ReadGraph(const FPixieJson& Req)
 {
 	FString Error;
 	UBlueprint* Blueprint = LoadBlueprint(GetStr(Req, TEXT("blueprint")), Error);
-	if (!Blueprint) return MakeError(Error);
+	if (!Blueprint) return ErrorJson(Error);
 
 	UEdGraph* Graph = FindGraph(Blueprint, GetStr(Req, TEXT("graph")));
-	if (!Graph) return MakeError(FString::Printf(TEXT("graph '%s' not found"), *GetStr(Req, TEXT("graph"))), GraphNames(Blueprint));
+	if (!Graph) return ErrorJson(FString::Printf(TEXT("graph '%s' not found"), *GetStr(Req, TEXT("graph"))), GraphNames(Blueprint));
 
 	TArray<UEdGraphNode*> Nodes;
 	const FString Focus = GetStr(Req, TEXT("node"));
 	if (!Focus.IsEmpty())
 	{
 		UEdGraphNode* Center = FindNodeById(Graph, Focus, Error);
-		if (!Center) return MakeError(Error);
+		if (!Center) return ErrorJson(Error);
 		Nodes.Add(Center);
 		for (UEdGraphPin* Pin : Center->Pins)
 		{
@@ -1137,7 +1186,7 @@ FPixieJson PixieCmd::ReadGraph(const FPixieJson& Req)
 FPixieJson PixieCmd::FindNodes(const FPixieJson& Req)
 {
 	const FString Query = GetStr(Req, TEXT("query"));
-	if (Query.IsEmpty()) return MakeError(TEXT("'query' is required, e.g. 'print string', 'set timer', 'line trace'"));
+	if (Query.IsEmpty()) return ErrorJson(TEXT("'query' is required, e.g. 'print string', 'set timer', 'line trace'"));
 	TArray<FString> Tokens;
 	Query.ParseIntoArrayWS(Tokens);
 	const int32 Limit = FMath::Clamp(GetInt(Req, TEXT("limit"), 15), 1, 50);
@@ -1149,7 +1198,7 @@ FPixieJson PixieCmd::FindNodes(const FPixieJson& Req)
 	{
 		FString Error;
 		Blueprint = LoadBlueprint(GetStr(Req, TEXT("blueprint")), Error);
-		if (!Blueprint) return MakeError(Error);
+		if (!Blueprint) return ErrorJson(Error);
 	}
 	UClass* TargetFilter = GetStr(Req, TEXT("target_class")).IsEmpty() ? nullptr : ResolveClass(GetStr(Req, TEXT("target_class")));
 
@@ -1291,18 +1340,21 @@ FPixieJson PixieCmd::EditGraph(const FPixieJson& Req)
 {
 	FString Error;
 	UBlueprint* Blueprint = LoadBlueprint(GetStr(Req, TEXT("blueprint")), Error);
-	if (!Blueprint) return MakeError(Error);
+	if (!Blueprint) return ErrorJson(Error);
 
 	UEdGraph* Graph = FindGraph(Blueprint, GetStr(Req, TEXT("graph")));
-	if (!Graph) return MakeError(FString::Printf(TEXT("graph '%s' not found"), *GetStr(Req, TEXT("graph"))), GraphNames(Blueprint));
+	if (!Graph) return ErrorJson(FString::Printf(TEXT("graph '%s' not found"), *GetStr(Req, TEXT("graph"))), GraphNames(Blueprint));
 
 	const TArray<TSharedPtr<FJsonValue>>* Ops = nullptr;
 	if (!Req->TryGetArrayField(TEXT("ops"), Ops) || Ops->Num() == 0)
 	{
-		return MakeError(TEXT("'ops' must be a non-empty array of operations"));
+		return ErrorJson(TEXT("'ops' must be a non-empty array of operations"));
 	}
 	const bool bAtomic = GetBool(Req, TEXT("atomic"), true);
 	const bool bCompile = GetBool(Req, TEXT("compile"), true);
+	// Test hook: exercise the private-transaction path even inside a full editor.
+	const bool bForcePrivate = GetBool(Req, TEXT("debug_private_undo"), false);
+	const FText Title = LOCTEXT("PixieEditGraph", "Pixie: edit Blueprint graph");
 
 	FEditContext Ctx;
 	Ctx.Blueprint = Blueprint;
@@ -1312,12 +1364,28 @@ FPixieJson PixieCmd::EditGraph(const FPixieJson& Req)
 	int32 FailedIndex = INDEX_NONE;
 	FString FailError;
 	TArray<FString> FailHints;
+	bool bRolledBack = false;
+	FString RollbackProblem;
+	bool bUndoable = false;
 	{
-		const FScopedTransaction Transaction(LOCTEXT("PixieEditGraph", "Pixie: edit Blueprint graph"));
-		Blueprint->Modify();
-		Graph->Modify();
+		// atomic (default): the whole batch is one edit. atomic=false: every op is its own edit,
+		// so earlier ops stay but the failing op itself is still reverted (never half a node).
+		TUniquePtr<FAtomicEdit> Batch = bAtomic ? MakeUnique<FAtomicEdit>(Title, bForcePrivate) : nullptr;
+		if (Batch)
+		{
+			Blueprint->Modify();
+			Graph->Modify();
+			bUndoable = Batch->IsUndoableByUser();
+		}
 		for (int32 Index = 0; Index < Ops->Num(); ++Index)
 		{
+			TUniquePtr<FAtomicEdit> Step = bAtomic ? nullptr : MakeUnique<FAtomicEdit>(Title, bForcePrivate);
+			if (Step)
+			{
+				Blueprint->Modify();
+				Graph->Modify();
+				bUndoable = Step->IsUndoableByUser();
+			}
 			const FPixieJson Op = (*Ops)[Index]->AsObject();
 			FString OpError;
 			TArray<FString> OpHints;
@@ -1328,31 +1396,55 @@ FPixieJson PixieCmd::EditGraph(const FPixieJson& Req)
 			else if (ApplyOp(Ctx, Op, OpError, OpHints))
 			{
 				++Ctx.Applied;
+				if (Step) Step->Commit();
 				continue;
 			}
 			FailedIndex = Index;
 			FailError = OpError;
 			FailHints = OpHints;
+			if (Step)
+			{
+				Step->Rollback(RollbackProblem);
+			}
 			break;
 		}
+		if (Batch)
+		{
+			if (FailedIndex != INDEX_NONE)
+			{
+				bRolledBack = Batch->Rollback(RollbackProblem);
+			}
+			else
+			{
+				Batch->Commit();
+			}
+		}
 	}
-
-	bool bRolledBack = false;
-	if (FailedIndex != INDEX_NONE && bAtomic && GEditor)
+	if (FailedIndex != INDEX_NONE)
 	{
-		// The whole batch is one transaction: undo it so a half-built graph is never left behind.
-		bRolledBack = GEditor->UndoTransaction(false);
+		// Nodes and members added during the reverted ops may still sit in the skeleton class.
+		FKismetEditorUtilities::GenerateBlueprintSkeleton(Blueprint, true);
 	}
 	if (!bRolledBack && Ctx.Applied > 0)
 	{
 		FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
 	}
 
-	FPixieJson Result = FailedIndex == INDEX_NONE ? MakeOk() : MakeError(
-		FString::Printf(TEXT("op #%d failed: %s%s"), FailedIndex, *FailError,
-			bRolledBack ? TEXT(" (whole batch rolled back, nothing changed)") : TEXT("")), FailHints);
+	FString Outcome;
+	if (FailedIndex != INDEX_NONE)
+	{
+		if (bRolledBack)        Outcome = TEXT(" (whole batch rolled back, nothing changed)");
+		else if (bAtomic)       Outcome = FString::Printf(TEXT(" (ROLLBACK FAILED: %s. Read the graph before retrying)"), *RollbackProblem);
+		else                    Outcome = FString::Printf(TEXT(" (atomic=false: the first %d ops stay applied, the failed op was reverted)"), Ctx.Applied);
+	}
+	FPixieJson Result = FailedIndex == INDEX_NONE ? MakeOk() : ErrorJson(
+		FString::Printf(TEXT("op #%d failed: %s%s"), FailedIndex, *FailError, *Outcome), FailHints);
 	Result->SetStringField(TEXT("graph"), Graph->GetName());
 	Result->SetNumberField(TEXT("applied"), bRolledBack ? 0 : Ctx.Applied);
+	if (Ctx.Applied > 0 && !bRolledBack)
+	{
+		Result->SetBoolField(TEXT("undoable"), bUndoable);
+	}
 	if (!bRolledBack)
 	{
 		Result->SetArrayField(TEXT("nodes"), Ctx.Created);

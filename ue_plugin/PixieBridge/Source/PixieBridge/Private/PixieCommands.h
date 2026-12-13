@@ -4,7 +4,7 @@
 
 class UBlueprint;
 
-/** Every command takes the parsed request and returns {"ok":true,...} or Pixie::MakeError(...). */
+/** Every command takes the parsed request and returns {"ok":true,...} or Pixie::ErrorJson(...). */
 namespace PixieCmd
 {
 	// PixieBlueprintCommands.cpp

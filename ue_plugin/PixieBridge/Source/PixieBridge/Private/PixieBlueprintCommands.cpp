@@ -76,12 +76,12 @@ UK2Node_FunctionResult* FindOrCreateResult(UEdGraph* Graph, UK2Node_FunctionEntr
 	{
 		return Existing;
 	}
-	FGraphNodeCreator<UK2Node_FunctionResult> Creator(*Graph);
-	UK2Node_FunctionResult* Result = Creator.CreateNode(false);
-	Result->FunctionReference = Entry->FunctionReference;
-	Result->NodePosX = Entry->NodePosX + 450;
-	Result->NodePosY = Entry->NodePosY;
-	Creator.Finalize();
+	UK2Node_FunctionResult* Result = SpawnNode<UK2Node_FunctionResult>(Graph, [Entry](UK2Node_FunctionResult* Node)
+	{
+		Node->FunctionReference = Entry->FunctionReference;
+		Node->NodePosX = Entry->NodePosX + 450;
+		Node->NodePosY = Entry->NodePosY;
+	});
 
 	UEdGraphPin* Then = Entry->FindPin(UEdGraphSchema_K2::PN_Then);
 	UEdGraphPin* Exec = Result->FindPin(UEdGraphSchema_K2::PN_Execute);
@@ -350,7 +350,7 @@ FPixieJson PixieCmd::Compile(const FPixieJson& Req)
 {
 	FString Error;
 	UBlueprint* Blueprint = LoadBlueprint(GetStr(Req, TEXT("blueprint")), Error);
-	if (!Blueprint) return MakeError(Error);
+	if (!Blueprint) return ErrorJson(Error);
 	FPixieJson Compiled = CompileAndCollect(Blueprint);
 	FPixieJson Result = MakeOk();
 	Result->SetStringField(TEXT("blueprint"), Blueprint->GetPathName());
@@ -362,7 +362,7 @@ FPixieJson PixieCmd::Describe(const FPixieJson& Req)
 {
 	FString Error;
 	UBlueprint* Blueprint = LoadBlueprint(GetStr(Req, TEXT("blueprint")), Error);
-	if (!Blueprint) return MakeError(Error);
+	if (!Blueprint) return ErrorJson(Error);
 
 	FPixieJson Result = MakeOk();
 	Result->SetStringField(TEXT("blueprint"), Blueprint->GetPathName());
@@ -488,7 +488,7 @@ FPixieJson PixieCmd::Variables(const FPixieJson& Req)
 {
 	FString Error;
 	UBlueprint* Blueprint = LoadBlueprint(GetStr(Req, TEXT("blueprint")), Error);
-	if (!Blueprint) return MakeError(Error);
+	if (!Blueprint) return ErrorJson(Error);
 
 	const FString Action = Normalize(GetStr(Req, TEXT("action"), TEXT("list")));
 	if (Action == TEXT("list"))
@@ -507,64 +507,85 @@ FPixieJson PixieCmd::Variables(const FPixieJson& Req)
 	}
 
 	const FString Name = GetStr(Req, TEXT("name"));
-	if (Name.IsEmpty()) return MakeError(TEXT("'name' is required"));
+	if (Name.IsEmpty()) return ErrorJson(TEXT("'name' is required"));
 	const FName VarName(*Name);
 	const int32 Index = FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, VarName);
 	const bool bHasDefault = Req->HasField(TEXT("default"));
 	FName FinalName = VarName;
 
+	// ---- validate everything first: a refused request must not touch the Blueprint ----
+	const bool bAdd = Action == TEXT("add");
+	const bool bRemove = Action == TEXT("remove") || Action == TEXT("delete");
+	const bool bRename = Action == TEXT("rename");
+	const bool bSetType = Action == TEXT("settype");
+	const bool bUpdate = Action == TEXT("update") || Action == TEXT("setflags") || Action == TEXT("setdefault");
+	if (!bAdd && !bRemove && !bRename && !bSetType && !bUpdate)
 	{
-		const FScopedTransaction Transaction(LOCTEXT("PixieVariables", "Pixie: edit Blueprint variable"));
-		Blueprint->Modify();
-
-		if (Action == TEXT("add"))
+		return ErrorJson(FString::Printf(TEXT("unknown action '%s'"), *GetStr(Req, TEXT("action"))),
+			{ TEXT("list"), TEXT("add"), TEXT("remove"), TEXT("rename"), TEXT("set_type"), TEXT("update"), TEXT("set_default") });
+	}
+	FEdGraphPinType Type;
+	if (bAdd)
+	{
+		if (Index != INDEX_NONE) return ErrorJson(FString::Printf(TEXT("variable '%s' already exists"), *Name));
+		if (!IsNameFree(Blueprint, Name)) return ErrorJson(FString::Printf(TEXT("name '%s' is already used by another member (function, component or inherited variable)"), *Name));
+		if (!ParsePinType(GetStr(Req, TEXT("type")), Type, Error)) return ErrorJson(Error);
+	}
+	else
+	{
+		if (Index == INDEX_NONE)
 		{
-			if (Index != INDEX_NONE) return MakeError(FString::Printf(TEXT("variable '%s' already exists"), *Name));
-			if (!IsNameFree(Blueprint, Name)) return MakeError(FString::Printf(TEXT("name '%s' is already used by another member (function, component or inherited variable)"), *Name));
-			FEdGraphPinType Type;
-			if (!ParsePinType(GetStr(Req, TEXT("type")), Type, Error)) return MakeError(Error);
+			TArray<FString> Hints = Suggest(Name, VariableNames(Blueprint));
+			return ErrorJson(FString::Printf(TEXT("variable '%s' not found (only variables declared in this Blueprint can be edited)"), *Name),
+				Hints.Num() > 0 ? Hints : VariableNames(Blueprint));
+		}
+		Type = Blueprint->NewVariables[Index].VarType;
+		if (bSetType && !ParsePinType(GetStr(Req, TEXT("type")), Type, Error)) return ErrorJson(Error);
+	}
+	FString NewName;
+	if (bRename)
+	{
+		NewName = GetStr(Req, TEXT("new_name"));
+		if (NewName.IsEmpty() || !IsNameFree(Blueprint, NewName)) return ErrorJson(FString::Printf(TEXT("new_name '%s' is empty or already used"), *NewName));
+	}
+	if (bHasDefault && !bRemove && !ValidateScalarText(Type, JsonToPropertyText(Req->TryGetField(TEXT("default")), Type), Error))
+	{
+		return ErrorJson(FString::Printf(TEXT("default value failed: %s. %s"), *Error,
+			bAdd ? TEXT("The variable was NOT added; retry with a valid value") : TEXT("Nothing was changed")));
+	}
+
+	// ---- apply ----
+	{
+		FAtomicEdit Edit(LOCTEXT("PixieVariables", "Pixie: edit Blueprint variable"));
+		Blueprint->Modify();
+		if (bAdd)
+		{
 			if (!FBlueprintEditorUtils::AddMemberVariable(Blueprint, VarName, Type))
 			{
-				return MakeError(FString::Printf(TEXT("could not add variable '%s'"), *Name));
+				return Edit.Fail(ErrorJson(FString::Printf(TEXT("could not add variable '%s'"), *Name)));
 			}
+			ApplyVariableFlags(Blueprint, VarName, Req);
+		}
+		else if (bRemove)
+		{
+			FBlueprintEditorUtils::RemoveMemberVariable(Blueprint, VarName);
+		}
+		else if (bRename)
+		{
+			FBlueprintEditorUtils::RenameMemberVariable(Blueprint, VarName, FName(*NewName));
+			FinalName = FName(*NewName);
+		}
+		else if (bSetType)
+		{
+			FBlueprintEditorUtils::ChangeMemberVariableType(Blueprint, VarName, Type);
 			ApplyVariableFlags(Blueprint, VarName, Req);
 		}
 		else
 		{
-			if (Index == INDEX_NONE)
-			{
-				TArray<FString> Hints = Suggest(Name, VariableNames(Blueprint));
-				return MakeError(FString::Printf(TEXT("variable '%s' not found (only variables declared in this Blueprint can be edited)"), *Name),
-					Hints.Num() > 0 ? Hints : VariableNames(Blueprint));
-			}
-			if (Action == TEXT("remove") || Action == TEXT("delete"))
-			{
-				FBlueprintEditorUtils::RemoveMemberVariable(Blueprint, VarName);
-			}
-			else if (Action == TEXT("rename"))
-			{
-				const FString NewName = GetStr(Req, TEXT("new_name"));
-				if (NewName.IsEmpty() || !IsNameFree(Blueprint, NewName)) return MakeError(FString::Printf(TEXT("new_name '%s' is empty or already used"), *NewName));
-				FBlueprintEditorUtils::RenameMemberVariable(Blueprint, VarName, FName(*NewName));
-				FinalName = FName(*NewName);
-			}
-			else if (Action == TEXT("settype"))
-			{
-				FEdGraphPinType Type;
-				if (!ParsePinType(GetStr(Req, TEXT("type")), Type, Error)) return MakeError(Error);
-				FBlueprintEditorUtils::ChangeMemberVariableType(Blueprint, VarName, Type);
-			}
-			else if (Action == TEXT("update") || Action == TEXT("setflags") || Action == TEXT("setdefault"))
-			{
-				ApplyVariableFlags(Blueprint, VarName, Req);
-			}
-			else
-			{
-				return MakeError(FString::Printf(TEXT("unknown action '%s'"), *GetStr(Req, TEXT("action"))),
-					{ TEXT("list"), TEXT("add"), TEXT("remove"), TEXT("rename"), TEXT("set_type"), TEXT("update"), TEXT("set_default") });
-			}
+			ApplyVariableFlags(Blueprint, VarName, Req);
 		}
 		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+		Edit.Commit();
 	}
 
 	FPixieJson Result = MakeOk();
@@ -572,7 +593,14 @@ FPixieJson PixieCmd::Variables(const FPixieJson& Req)
 	{
 		if (!SetCdoDefault(Blueprint, FinalName, Req->TryGetField(TEXT("default")), Error))
 		{
-			Result = MakeError(FString::Printf(TEXT("variable saved, but default value failed: %s"), *Error));
+			if (Action == TEXT("add"))
+			{
+				// Never leave a half-made variable behind: the model retries with a fixed value.
+				FBlueprintEditorUtils::RemoveMemberVariable(Blueprint, FinalName);
+				FKismetEditorUtilities::CompileBlueprint(Blueprint);
+				return ErrorJson(FString::Printf(TEXT("default value failed: %s. The variable was NOT added; retry with a valid value"), *Error));
+			}
+			Result = ErrorJson(FString::Printf(TEXT("default value failed: %s. Other changes were applied, the old default is kept"), *Error));
 		}
 	}
 	const int32 FinalIndex = FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, FinalName);
@@ -587,7 +615,7 @@ FPixieJson PixieCmd::Functions(const FPixieJson& Req)
 {
 	FString Error;
 	UBlueprint* Blueprint = LoadBlueprint(GetStr(Req, TEXT("blueprint")), Error);
-	if (!Blueprint) return MakeError(Error);
+	if (!Blueprint) return ErrorJson(Error);
 
 	const FString Action = Normalize(GetStr(Req, TEXT("action"), TEXT("list")));
 	if (Action == TEXT("list"))
@@ -603,16 +631,16 @@ FPixieJson PixieCmd::Functions(const FPixieJson& Req)
 	}
 
 	const FString Name = GetStr(Req, TEXT("name"));
-	if (Name.IsEmpty()) return MakeError(TEXT("'name' is required"));
+	if (Name.IsEmpty()) return ErrorJson(TEXT("'name' is required"));
 	TArray<TPair<FName, FEdGraphPinType>> Inputs, Outputs;
 	if (!ParseParamList(Req, TEXT("inputs"), Inputs, Error) || !ParseParamList(Req, TEXT("outputs"), Outputs, Error) ||
 		!ParseParamList(Req, TEXT("params"), Inputs, Error))
 	{
-		return MakeError(Error);
+		return ErrorJson(Error);
 	}
 
 	FPixieJson Result = MakeOk();
-	const FScopedTransaction Transaction(LOCTEXT("PixieFunctions", "Pixie: edit Blueprint function"));
+	FAtomicEdit Edit(LOCTEXT("PixieFunctions", "Pixie: edit Blueprint function"));
 	Blueprint->Modify();
 
 	UEdGraph* Graph = nullptr;
@@ -627,12 +655,12 @@ FPixieJson PixieCmd::Functions(const FPixieJson& Req)
 			}
 			else
 			{
-				return MakeError(FString::Printf(TEXT("a graph named '%s' already exists"), *Name));
+				return Edit.Fail(ErrorJson(FString::Printf(TEXT("a graph named '%s' already exists"), *Name)));
 			}
 		}
 		else if (Action == TEXT("add"))
 		{
-			if (!IsNameFree(Blueprint, Name)) return MakeError(FString::Printf(TEXT("name '%s' is already used by another member"), *Name));
+			if (!IsNameFree(Blueprint, Name)) return Edit.Fail(ErrorJson(FString::Printf(TEXT("name '%s' is already used by another member"), *Name)));
 			Graph = FBlueprintEditorUtils::CreateNewGraph(Blueprint, FName(*Name), UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
 			FBlueprintEditorUtils::AddFunctionGraph<UClass>(Blueprint, Graph, true, nullptr);
 		}
@@ -640,19 +668,19 @@ FPixieJson PixieCmd::Functions(const FPixieJson& Req)
 		{
 			TArray<FString> Hints;
 			UFunction* Function = FindOverridable(Blueprint, Name, Hints);
-			if (!Function) return MakeError(FString::Printf(TEXT("'%s' is not an overridable function of the parent class or interfaces"), *Name), Hints);
+			if (!Function) return Edit.Fail(ErrorJson(FString::Printf(TEXT("'%s' is not an overridable function of the parent class or interfaces"), *Name), Hints));
 			Graph = FBlueprintEditorUtils::CreateNewGraph(Blueprint, Function->GetFName(), UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
 			FBlueprintEditorUtils::AddFunctionGraph<UClass>(Blueprint, Graph, false, Function->GetOwnerClass());
 		}
 	}
 	else if (Action == TEXT("adddispatcher"))
 	{
-		if (!IsNameFree(Blueprint, Name)) return MakeError(FString::Printf(TEXT("name '%s' is already used"), *Name));
+		if (!IsNameFree(Blueprint, Name)) return Edit.Fail(ErrorJson(FString::Printf(TEXT("name '%s' is already used"), *Name)));
 		FEdGraphPinType DelegateType;
 		DelegateType.PinCategory = UEdGraphSchema_K2::PC_MCDelegate;
 		if (!FBlueprintEditorUtils::AddMemberVariable(Blueprint, FName(*Name), DelegateType))
 		{
-			return MakeError(FString::Printf(TEXT("could not add dispatcher '%s'"), *Name));
+			return Edit.Fail(ErrorJson(FString::Printf(TEXT("could not add dispatcher '%s'"), *Name)));
 		}
 		Graph = FBlueprintEditorUtils::CreateNewGraph(Blueprint, FName(*Name), UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
 		Graph->bEditable = false;
@@ -672,14 +700,14 @@ FPixieJson PixieCmd::Functions(const FPixieJson& Req)
 	}
 	else if (Action == TEXT("addeventgraph"))
 	{
-		if (FindGraph(Blueprint, Name)) return MakeError(FString::Printf(TEXT("a graph named '%s' already exists"), *Name));
+		if (FindGraph(Blueprint, Name)) return Edit.Fail(ErrorJson(FString::Printf(TEXT("a graph named '%s' already exists"), *Name)));
 		Graph = FBlueprintEditorUtils::CreateNewGraph(Blueprint, FName(*Name), UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
 		FBlueprintEditorUtils::AddUbergraphPage(Blueprint, Graph);
 	}
 	else
 	{
 		Graph = FindGraph(Blueprint, Name);
-		if (!Graph) return MakeError(FString::Printf(TEXT("function/graph '%s' not found"), *Name), GraphNames(Blueprint));
+		if (!Graph) return Edit.Fail(ErrorJson(FString::Printf(TEXT("function/graph '%s' not found"), *Name), GraphNames(Blueprint)));
 		const bool bDispatcher = Blueprint->DelegateSignatureGraphs.Contains(Graph);
 
 		if (Action == TEXT("remove") || Action == TEXT("delete") || Action == TEXT("removedispatcher"))
@@ -696,7 +724,7 @@ FPixieJson PixieCmd::Functions(const FPixieJson& Req)
 		if (Action == TEXT("rename"))
 		{
 			const FString NewName = GetStr(Req, TEXT("new_name"));
-			if (NewName.IsEmpty() || !IsNameFree(Blueprint, NewName)) return MakeError(FString::Printf(TEXT("new_name '%s' is empty or already used"), *NewName));
+			if (NewName.IsEmpty() || !IsNameFree(Blueprint, NewName)) return Edit.Fail(ErrorJson(FString::Printf(TEXT("new_name '%s' is empty or already used"), *NewName)));
 			FBlueprintEditorUtils::RenameGraph(Graph, NewName);
 		}
 		else if (Action == TEXT("removeparam"))
@@ -709,9 +737,9 @@ FPixieJson PixieCmd::Functions(const FPixieJson& Req)
 		}
 		else if (Action != TEXT("addparam") && Action != TEXT("update") && Action != TEXT("setflags"))
 		{
-			return MakeError(FString::Printf(TEXT("unknown action '%s'"), *GetStr(Req, TEXT("action"))),
+			return Edit.Fail(ErrorJson(FString::Printf(TEXT("unknown action '%s'"), *GetStr(Req, TEXT("action"))),
 				{ TEXT("list"), TEXT("add"), TEXT("override"), TEXT("remove"), TEXT("rename"), TEXT("add_param"), TEXT("remove_param"),
-				  TEXT("update"), TEXT("add_dispatcher"), TEXT("remove_dispatcher"), TEXT("add_event_graph") });
+				  TEXT("update"), TEXT("add_dispatcher"), TEXT("remove_dispatcher"), TEXT("add_event_graph") }));
 		}
 	}
 
@@ -724,7 +752,7 @@ FPixieJson PixieCmd::Functions(const FPixieJson& Req)
 			const FString ParamName = GetStr(Req, TEXT("param"));
 			if (ParamName.IsEmpty() || !ParsePinType(GetStr(Req, TEXT("type")), Type, Error))
 			{
-				return MakeError(ParamName.IsEmpty() ? FString(TEXT("'param' (name) is required")) : Error);
+				return Edit.Fail(ErrorJson(ParamName.IsEmpty() ? FString(TEXT("'param' (name) is required")) : Error));
 			}
 			const bool bOutput = Normalize(GetStr(Req, TEXT("direction"), TEXT("input"))) == TEXT("output");
 			(bOutput ? Outputs : Inputs).Add(TPair<FName, FEdGraphPinType>(FName(*ParamName), Type));
@@ -778,7 +806,7 @@ FPixieJson PixieCmd::Interfaces(const FPixieJson& Req)
 {
 	FString Error;
 	UBlueprint* Blueprint = LoadBlueprint(GetStr(Req, TEXT("blueprint")), Error);
-	if (!Blueprint) return MakeError(Error);
+	if (!Blueprint) return ErrorJson(Error);
 
 	const FString Action = Normalize(GetStr(Req, TEXT("action"), TEXT("list")));
 	if (Action != TEXT("list"))
@@ -786,9 +814,9 @@ FPixieJson PixieCmd::Interfaces(const FPixieJson& Req)
 		UClass* Interface = ResolveClass(GetStr(Req, TEXT("interface")));
 		if (!Interface || !Interface->HasAnyClassFlags(CLASS_Interface))
 		{
-			return MakeError(FString::Printf(TEXT("interface '%s' not found (Blueprint interfaces: pass the /Game/... path)"), *GetStr(Req, TEXT("interface"))));
+			return ErrorJson(FString::Printf(TEXT("interface '%s' not found (Blueprint interfaces: pass the /Game/... path)"), *GetStr(Req, TEXT("interface"))));
 		}
-		const FScopedTransaction Transaction(LOCTEXT("PixieInterfaces", "Pixie: edit Blueprint interfaces"));
+		FAtomicEdit Edit(LOCTEXT("PixieInterfaces", "Pixie: edit Blueprint interfaces"));
 		Blueprint->Modify();
 #if PIXIE_UE_AT_LEAST(5, 1)
 		const auto InterfaceId = Interface->GetClassPathName();
@@ -799,7 +827,7 @@ FPixieJson PixieCmd::Interfaces(const FPixieJson& Req)
 		{
 			if (!FBlueprintEditorUtils::ImplementNewInterface(Blueprint, InterfaceId))
 			{
-				return MakeError(FString::Printf(TEXT("could not implement %s (already implemented?)"), *Interface->GetName()));
+				return Edit.Fail(ErrorJson(FString::Printf(TEXT("could not implement %s (already implemented?)"), *Interface->GetName())));
 			}
 		}
 		else if (Action == TEXT("remove"))
@@ -808,7 +836,7 @@ FPixieJson PixieCmd::Interfaces(const FPixieJson& Req)
 		}
 		else
 		{
-			return MakeError(TEXT("action must be list, add or remove"));
+			return Edit.Fail(ErrorJson(TEXT("action must be list, add or remove")));
 		}
 		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
 	}
