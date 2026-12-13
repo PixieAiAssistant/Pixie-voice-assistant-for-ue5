@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import shutil
+import threading
 import webbrowser
 from pathlib import Path
 from tkinter import filedialog
@@ -715,11 +716,13 @@ class QuickSettingsWindow(ctk.CTk):
         if self.data.get("license_key"):
             self.license_entry.insert(0, self.data["license_key"])
 
-        ctk.CTkButton(
+        self._activate_btn = ctk.CTkButton(
             lic_row, text=L("activate_btn"), width=110, corner_radius=theme.RADIUS,
             fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
             command=self._on_activate_license,
-        ).pack(side="left", padx=(8, 0))
+        )
+        self._activate_btn.pack(side="left", padx=(8, 0))
+        self._activating = False
 
         ctk.CTkButton(
             inner, text=L("get_license_link"), fg_color="transparent",
@@ -730,13 +733,53 @@ class QuickSettingsWindow(ctk.CTk):
     def _on_activate_license(self):
         """Проверяет введённый лицензионный ключ и обновляет статус."""
         L = self._t
+        if self._activating:
+            return
         key = self.license_entry.get().strip()
         if not key:
             self._license_status_label.configure(text=L("license_enter_key"), text_color="#f87171")
             return
-        self._license_status_label.configure(text=L("license_activating"), text_color=theme.COLOR_TEXT_DIM)
-        self.update_idletasks()
-        result = licensing.apply_license_key(key)
+
+        # Сетевой запрос (до ~20 с при плохом DNS) идёт в фоновом потоке, чтобы
+        # окно не зависало («Не отвечает») и не рисовало обрывки старого текста.
+        self._activating = True
+        self._activate_btn.configure(state="disabled")
+        base = L("license_activating").rstrip("…. ")
+        box: dict = {}
+
+        def worker():
+            try:
+                box["result"] = licensing.apply_license_key(key)
+            except Exception as exc:  # не даём потоку умереть молча
+                box["error"] = exc
+
+        threading.Thread(target=worker, daemon=True).start()
+
+        def poll(tick=0):
+            try:
+                if not self.winfo_exists():
+                    return
+            except Exception:  # окно уже закрыто
+                return
+            if "result" not in box and "error" not in box:
+                self._license_status_label.configure(
+                    text=base + "." * (tick % 3 + 1), text_color=theme.COLOR_TEXT_DIM
+                )
+                self.after(350, poll, tick + 1)
+                return
+            self._activating = False
+            self._activate_btn.configure(state="normal")
+            if "error" in box:
+                self._license_status_label.configure(
+                    text=f"❌ {box['error']}", text_color="#f87171"
+                )
+                return
+            self._finish_activation(box["result"])
+
+        poll()
+
+    def _finish_activation(self, result):
+        L = self._t
         if result.valid:
             # apply_license_key сохранил в config.json уже привязанный к этому ПК
             # ключ. Синхронизируем self.data и поле ввода — иначе кнопка Save

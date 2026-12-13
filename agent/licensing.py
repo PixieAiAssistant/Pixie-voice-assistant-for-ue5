@@ -39,6 +39,7 @@ import os
 import platform
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -123,6 +124,100 @@ CACHE_TTL_SECONDS = 24 * 60 * 60  # 24 часа
 LICENSE_API_BASE = "https://api.pixie-ai.pro"
 ONLINE_CHECK_TIMEOUT = 4  # секунд
 ACTIVATION_TIMEOUT = 10   # секунд — первая активация (разовая, пользователь ждёт ответа)
+
+# Запасное определение адреса сервера лицензий. У части пользователей DNS
+# роутера/провайдера не отвечает на зону pixie-ai.pro — тогда спрашиваем адрес
+# через DNS-over-HTTPS (Cloudflare, Google), а в крайнем случае берём известный
+# IP. Безопасность не страдает: TLS-сертификат всё равно проверяется по имени
+# хоста (SNI), подменить сервер через этот путь нельзя.
+_LICENSE_HOST = "api.pixie-ai.pro"
+_DOH_URLS = (
+    "https://1.1.1.1/dns-query?name={host}&type=A",
+    "https://8.8.8.8/resolve?name={host}&type=A",
+)
+_FALLBACK_IPS = ("157.228.135.120",)
+_DOH_TIMEOUT = 4
+_resolved_ips: list[str] = []
+_dns_patch_lock = threading.Lock()
+
+
+def _doh_resolve(host: str) -> list[str]:
+    """IPv4-адреса хоста через DNS-over-HTTPS; [] если не вышло."""
+    import urllib.request
+    for url in _DOH_URLS:
+        try:
+            req = urllib.request.Request(
+                url.format(host=host), headers={"Accept": "application/dns-json"}
+            )
+            with urllib.request.urlopen(req, timeout=_DOH_TIMEOUT) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            ips = [
+                str(a.get("data"))
+                for a in data.get("Answer") or []
+                if a.get("type") == 1 and a.get("data")
+            ]
+            if ips:
+                return ips
+        except Exception:
+            continue
+    return []
+
+
+def _is_dns_failure(exc: BaseException) -> bool:
+    import socket
+    import urllib.error
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    return isinstance(reason, (socket.gaierror, socket.timeout, TimeoutError))
+
+
+def _license_urlopen(req, timeout: float):
+    """urllib.request.urlopen для сервера лицензий с обходом сломанного DNS.
+
+    Сначала обычный запрос. Если имя хоста не определилось (или DNS завис по
+    таймауту), повторяем запрос, подставив адрес из DoH/запасного списка.
+    """
+    import socket
+    import urllib.error
+    import urllib.request
+
+    if not _resolved_ips:
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except Exception as exc:
+            if not _is_dns_failure(exc):
+                raise
+            first_exc = exc
+    else:
+        first_exc = None
+
+    ips = _resolved_ips or _doh_resolve(_LICENSE_HOST) or list(_FALLBACK_IPS)
+    orig_getaddrinfo = socket.getaddrinfo
+
+    last_exc: Optional[BaseException] = first_exc
+    for ip in ips:
+        def patched(host, *args, _ip=ip, **kwargs):
+            if isinstance(host, str) and host.lower() == _LICENSE_HOST:
+                host = _ip
+            return orig_getaddrinfo(host, *args, **kwargs)
+
+        with _dns_patch_lock:
+            socket.getaddrinfo = patched
+            try:
+                resp = urllib.request.urlopen(req, timeout=timeout)
+            except urllib.error.HTTPError:
+                # Сервер ответил — адрес верный, ошибку отдаём как есть.
+                _resolved_ips[:] = [ip]
+                raise
+            except Exception as exc:
+                last_exc = exc
+                continue
+            finally:
+                socket.getaddrinfo = orig_getaddrinfo
+        _resolved_ips[:] = [ip]
+        return resp
+    if last_exc is not None:
+        raise last_exc
+    raise OSError("license server unreachable")
 
 
 
@@ -459,7 +554,7 @@ def _online_validate(key: str) -> Optional[dict]:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=ONLINE_CHECK_TIMEOUT) as resp:
+        with _license_urlopen(req, timeout=ONLINE_CHECK_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return data if isinstance(data, dict) else None
     except Exception:
@@ -522,7 +617,7 @@ def _activate_online(key: str, machine_id: str) -> tuple[Optional[str], str]:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=ACTIVATION_TIMEOUT) as resp:
+        with _license_urlopen(req, timeout=ACTIVATION_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         bound = str(data.get("license_key") or "").strip()
         if not bound:
