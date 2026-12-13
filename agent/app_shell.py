@@ -21,7 +21,7 @@ from config_loader import load_config, update_config
 from presets import PERSONALITY_PRESETS, PROJECT_TYPES
 from localization import _ as _loc
 
-PRICING_URL = "https://pixieaiassistant.github.io/voice-assistant-for-ue5/#pricing"
+PRICING_URL = licensing.PRO_PURCHASE_URL  # единый URL покупки: сайт, раздел тарифов
 WINDOW_SIZE = "560x620"
 
 # Маркер-аргумент: при запуске с этим флагом процесс является АГЕНТОМ

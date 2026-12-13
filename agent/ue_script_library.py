@@ -13,7 +13,8 @@ import time
 from fnmatch import fnmatch
 from pathlib import Path
 
-_BASE_DIR = Path(__file__).resolve().parent
+from config_loader import BASE_DIR as _BASE_DIR  # папка exe (frozen) или исходников (dev)
+
 _CONFIG_PATH = _BASE_DIR / "pixie_config.json"
 _APP_CONFIG_PATH = _BASE_DIR / "config.json"
 _INDEX_PATH = _BASE_DIR / "script_library_index.json"

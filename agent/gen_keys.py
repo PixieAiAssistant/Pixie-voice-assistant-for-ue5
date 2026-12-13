@@ -62,7 +62,7 @@ def main() -> None:
     print(f"✅ Публичный ключ сохранён: {PUBLIC_PATH}")
     print("\n⚠️  ВАЖНО:")
     print("  - private_key.pem НЕЛЬЗЯ коммитить в git и НЕЛЬЗЯ класть в .exe.")
-    print("  - Перенесите private_key.pem на VPS (для server/license_server.py) и удалите локальную копию")
+    print("  - Перенесите private_key.pem на VPS (для agent/server/license_server.py) и удалите локальную копию")
     print("    (или храните в менеджере паролей).")
     print("  - Содержимое public_key.pem вставьте в licensing.py -> PUBLIC_KEY_PEM,")
     print("    (файл рядом с licensing.py работает только при запуске из исходников, не в exe).")

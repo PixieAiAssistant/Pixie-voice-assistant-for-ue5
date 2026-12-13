@@ -295,17 +295,17 @@ p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; m
     <div class="glass-box">
       <h2 style="margin-bottom:8px;">Download Pixie</h2>
       <p style="color:var(--text-dim); margin-bottom:24px;">Free tier included. Activate Pro anytime with your license key.</p>
-      <a class="btn btn-primary" href="https://github.com/PixieAiAssistant/voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">
+      <a class="btn btn-primary" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">
         ⬇ Download for Windows
       </a>
       <p style="margin-top:16px; font-size:0.85rem; color:var(--text-dim);">Windows 10/11 · ~60 MB installer</p>
       <p style="margin-top:8px; font-size:0.8rem; color:var(--text-dim);">
-        Не запускается / SmartScreen "Unknown publisher"? Это ожидаемо (пока нет платного сертификата подписи кода) — нажмите "Подробнее" → "Выполнить в любом случае", или смотрите <a href="https://github.com/PixieAiAssistant/voice-assistant-for-ue5/releases/latest" target="_blank" rel="noopener">все релизы на GitHub</a>.
+        Не запускается / SmartScreen "Unknown publisher"? Это ожидаемо (пока нет платного сертификата подписи кода) — нажмите "Подробнее" → "Выполнить в любом случае", или смотрите <a href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest" target="_blank" rel="noopener">все релизы на GitHub</a>.
       </p>
       <div class="download-footer">
         <p>© 2026 Pixie Assistant. All rights reserved.</p>
         <p style="margin-top:8px;">
-          <a href="mailto:support@example.com">Contact</a>
+          <a href="mailto:pixie.ai.delivery@ya.ru">Contact</a>
           <a href="privacy.html">Privacy Policy</a>
           <a href="terms.html">Terms of Service</a>
         </p>
@@ -437,6 +437,20 @@ document.addEventListener("DOMContentLoaded", () => {
       goTo(idx);
     });
   });
+
+  // Deep links: #pricing, #lost-key, #download, #faq, #features (and #slide-<name>).
+  // Links from the app, emails, README and success.html point here.
+  function slideIndexFromHash() {
+    const name = decodeURIComponent((location.hash || "").replace(/^#/, "")).replace(/^slide-/, "").toLowerCase();
+    if (!name) return -1;
+    return slides.findIndex(s => s.id === "slide-" + name);
+  }
+  function applyHash() {
+    const idx = slideIndexFromHash();
+    if (idx >= 0) { locked = false; goTo(idx); }
+  }
+  window.addEventListener("hashchange", applyHash);
+  applyHash();
 });
 </script>
 </body>

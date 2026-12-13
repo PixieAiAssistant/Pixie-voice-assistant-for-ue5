@@ -15,7 +15,8 @@ webhook-события от платёжных провайдеров и email/p
     GET  /license/by-order      — публичный: получить ключ по order_id
                                     (для страницы "Спасибо за покупку" на сайте)
     POST /license/generate      — вручную выдать ключ (X-Admin-Token, JSON-тело)
-    POST /license/validate      — проверка отзыва ключа (ключ в JSON-теле)
+    POST /license/validate      — проверка отзыва ключа (ключ в JSON-теле); после продления
+                                    подписки отдаёт свежий перевыпущенный ключ
     POST /license/activate      — привязка ключа к устройству (первая активация в клиенте)
     POST /license/reset-machine — снять привязку для переноса на другой ПК (X-Admin-Token)
     POST /license/revoke        — отозвать ключ (X-Admin-Token, JSON-тело)
@@ -53,7 +54,7 @@ from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -69,8 +70,17 @@ PRIVATE_KEY_PATH = Path(os.environ.get("PIXIE_PRIVATE_KEY_PATH", str(BASE_DIR / 
 DB_PATH = Path(os.environ.get("PIXIE_LICENSE_DB", str(BASE_DIR / "licenses.db")))
 
 ADMIN_TOKEN = os.environ.get("PIXIE_ADMIN_TOKEN", "")  # обязателен для /license/generate и /license/revoke
-# Ключ, заданный в кабинете Lava для вебхука (приходит в заголовке X-Api-Key).
+# Аутентификация вебхука Lava (fail-closed: без настроенного способа вебхук отклоняется).
+# 1) Ключ, заданный в кабинете Lava для вебхука (приходит в заголовке X-Api-Key).
 LAVA_WEBHOOK_SECRET = os.environ.get("LAVA_WEBHOOK_SECRET", "")
+# 2) Basic auth (если в кабинете Lava выбран этот тип): оба значения обязательны.
+LAVA_WEBHOOK_BASIC_USER = os.environ.get("LAVA_WEBHOOK_BASIC_USER", "")
+LAVA_WEBHOOK_BASIC_PASSWORD = os.environ.get("LAVA_WEBHOOK_BASIC_PASSWORD", "")
+# Только для локальной разработки: принимать вебхуки без аутентификации.
+# Работает лишь при явном PIXIE_DEV_INSECURE_WEBHOOKS=1 и громко пишет об этом в лог.
+DEV_INSECURE_WEBHOOKS = os.environ.get("PIXIE_DEV_INSECURE_WEBHOOKS", "") == "1"
+# Сколько дней хранить сырые тела вебхуков (webhook_events).
+WEBHOOK_RETENTION_DAYS = int(os.environ.get("PIXIE_WEBHOOK_RETENTION_DAYS", "365"))
 
 # ID продуктов Lava -> план. Формат env: "uuid:monthly,uuid:yearly".
 # По умолчанию — продукты со страницы цен сайта (site/js/payment_config.js).
@@ -110,7 +120,7 @@ PRO_ALL = UE_ACTORS | UE_BLUEPRINT | UE_CAMERA | UE_RECIPES
 _DOCS_ENABLED = os.environ.get("PIXIE_ENABLE_DOCS", "") == "1"
 app = FastAPI(
     title="Pixie License Server",
-    version="1.0",
+    version="1.1",
     docs_url="/docs" if _DOCS_ENABLED else None,
     redoc_url="/redoc" if _DOCS_ENABLED else None,
     openapi_url="/openapi.json" if _DOCS_ENABLED else None,
@@ -134,13 +144,30 @@ app.add_middleware(
 
 @contextmanager
 def db_conn():
-    conn = sqlite3.connect(DB_PATH)
+    # timeout/busy_timeout: несколько воркеров uvicorn не ловят "database is locked".
+    conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 15000")
     try:
         yield conn
         conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
     finally:
         conn.close()
+
+
+def _mask_email(email: str) -> str:
+    """Email для логов: 'ab***@example.com' (полный адрес в журнал не пишем)."""
+    local, _, domain = (email or "").partition("@")
+    if not domain:
+        return "<no-email>"
+    return f"{local[:2]}***@{domain}"
+
+
+def log(msg: str) -> None:
+    print(f"[license_server] {msg}", flush=True)
 
 
 def init_db() -> None:
@@ -195,8 +222,91 @@ def init_db() -> None:
         # Старые ручные выдачи хранили пустой order_id как '' — приводим к NULL.
         conn.execute("UPDATE licenses SET payment_txn_id = NULL WHERE payment_txn_id = ''")
 
+        wcols = {r["name"] for r in conn.execute("PRAGMA table_info(webhook_events)").fetchall()}
+        if "event_type" not in wcols:
+            conn.execute("ALTER TABLE webhook_events ADD COLUMN event_type TEXT")
+
+        # Платежи/возвраты: UNIQUE(provider, txn_id, kind) — повторная доставка
+        # вебхука (Lava ретраит до ~20 раз) не может выдать второй ключ или
+        # продлить подписку дважды.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS payments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                provider TEXT NOT NULL,
+                txn_id TEXT NOT NULL,
+                kind TEXT NOT NULL,            -- purchase | renewal | refund | chargeback
+                license_id INTEGER,
+                parent_txn_id TEXT,
+                event TEXT,
+                created_at REAL NOT NULL,
+                UNIQUE (provider, txn_id, kind)
+            )
+            """
+        )
+        # Все идентификаторы платежа из вебхука (contractId, invoiceId, ...) -> лицензия.
+        # По ним работают /license/by-order (какой бы ID ни пришёл в редиректе)
+        # и отзыв при возврате/чарджбэке (по contractId/parentContractId, а не по email).
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS payment_refs (
+                provider TEXT NOT NULL,
+                ref TEXT NOT NULL,
+                license_id INTEGER NOT NULL,
+                PRIMARY KEY (provider, ref)
+            )
+            """
+        )
+        # Прежние ключи лицензии после продления (перевыпуска с новым expiry):
+        # клиент со старым ключом находит лицензию и получает свежий ключ.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS license_key_aliases (
+                license_key TEXT PRIMARY KEY,
+                license_id INTEGER NOT NULL,
+                created_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_licenses_email ON licenses (email)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_key_aliases_license ON license_key_aliases (license_id)")
+
+        # Перенос существующих платных лицензий в payments/payment_refs (идемпотентно).
+        for row in conn.execute(
+            "SELECT id, payment_provider, payment_txn_id, created_at FROM licenses "
+            "WHERE payment_txn_id IS NOT NULL AND payment_provider IS NOT NULL AND payment_provider <> ''"
+        ).fetchall():
+            conn.execute(
+                "INSERT OR IGNORE INTO payments (provider, txn_id, kind, license_id, event, created_at) "
+                "VALUES (?, ?, 'purchase', ?, 'migrated', ?)",
+                (row["payment_provider"], row["payment_txn_id"], row["id"], row["created_at"]),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO payment_refs (provider, ref, license_id) VALUES (?, ?, ?)",
+                (row["payment_provider"], row["payment_txn_id"], row["id"]),
+            )
+        try:
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_licenses_payment "
+                "ON licenses (payment_provider, payment_txn_id) WHERE payment_txn_id IS NOT NULL"
+            )
+        except sqlite3.IntegrityError:
+            log("ВНИМАНИЕ: в licenses есть дубли payment_txn_id — уникальный индекс не создан "
+                "(защиту от дублей обеспечивает таблица payments).")
+
+    # WAL: читатели не блокируют писателя (несколько воркеров uvicorn).
+    with db_conn() as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+
 
 init_db()
+
+if not (LAVA_WEBHOOK_SECRET or (LAVA_WEBHOOK_BASIC_USER and LAVA_WEBHOOK_BASIC_PASSWORD)):
+    if DEV_INSECURE_WEBHOOKS:
+        log("!!! PIXIE_DEV_INSECURE_WEBHOOKS=1: вебхуки Lava принимаются БЕЗ аутентификации. "
+            "Только для локальной разработки, никогда на проде!")
+    else:
+        log("ВНИМАНИЕ: аутентификация вебхука Lava не настроена — /webhook/lava отвечает 503.")
 
 
 # ---------------------------------------------------------------------------
@@ -228,8 +338,25 @@ def sign_license_payload(payload: dict) -> str:
     return f"{_b64url_encode(payload_bytes)}.{_b64url_encode(signature)}"
 
 
-def generate_license(email: str, plan: str, machine_id: Optional[str] = None,
-                      payment_provider: str = "", payment_txn_id: str = "") -> dict:
+_TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def _parse_ts(value: str) -> datetime:
+    return datetime.strptime(value, _TS_FMT).replace(tzinfo=timezone.utc)
+
+
+def decode_key_payload(key: str) -> dict:
+    """Payload ключа без проверки подписи (ключи из нашей же БД/присланные клиентом)."""
+    try:
+        part = key.split(".", 1)[0]
+        data = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _insert_license(conn: sqlite3.Connection, email: str, plan: str, machine_id: Optional[str],
+                    payment_provider: str, payment_txn_id: str) -> dict:
     if plan not in PLAN_DAYS:
         raise ValueError(f"Неизвестный план: {plan}")
 
@@ -241,48 +368,104 @@ def generate_license(email: str, plan: str, machine_id: Optional[str] = None,
         "user_id": user_id,
         "email": email,
         "plan": plan,
-        "issued_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "expiry": expiry.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "issued_at": now.strftime(_TS_FMT),
+        "expiry": expiry.strftime(_TS_FMT),
         "features": PRO_ALL,
         "machine_id": machine_id,
     }
     license_key = sign_license_payload(payload)
+    cur = conn.execute(
+        """
+        INSERT INTO licenses (user_id, email, plan, license_key, machine_id,
+                               issued_at, expiry, revoked, payment_provider,
+                               payment_txn_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+        """,
+        (
+            user_id, email, plan, license_key, machine_id,
+            payload["issued_at"], payload["expiry"], payment_provider,
+            # Пустой order_id храним как NULL: иначе /license/by-order?order_id=
+            # отдал бы первому встречному любой ключ, выданный без order_id.
+            (payment_txn_id or None), time.time(),
+        ),
+    )
+    return {
+        "license_id": cur.lastrowid,
+        "license_key": license_key,
+        "pixie_uri": f"pixie://license/{license_key}",
+        "payload": payload,
+    }
 
+
+def generate_license(email: str, plan: str, machine_id: Optional[str] = None,
+                     payment_provider: str = "", payment_txn_id: str = "") -> dict:
     with db_conn() as conn:
-        conn.execute(
-            """
-            INSERT INTO licenses (user_id, email, plan, license_key, machine_id,
-                                   issued_at, expiry, revoked, payment_provider,
-                                   payment_txn_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
-            """,
-            (
-                user_id, email, plan, license_key, machine_id,
-                payload["issued_at"], payload["expiry"], payment_provider,
-                # Пустой order_id храним как NULL: иначе /license/by-order?order_id=
-                # отдал бы первому встречному любой ключ, выданный без order_id.
-                (payment_txn_id or None), time.time(),
-            ),
-        )
+        return _insert_license(conn, email, plan, machine_id, payment_provider, payment_txn_id)
 
-    return {"license_key": license_key, "pixie_uri": f"pixie://license/{license_key}", "payload": payload}
+
+def extend_license(conn: sqlite3.Connection, row: sqlite3.Row, plan: str) -> dict:
+    """Продление подписки: тот же лицензионный ID/user_id, новый expiry.
+
+    Новый срок отсчитывается от max(сейчас, текущий expiry) — оплаченный остаток
+    не теряется. Ключ подписан заново (expiry зашит в подпись), как исходный,
+    так и привязанный к ПК. Прежние ключи сохраняются в license_key_aliases:
+    клиент со старым ключом при онлайн-проверке (/license/validate) получает
+    свежий привязанный ключ и сохраняет его сам — переактивация не нужна.
+    """
+    if plan not in PLAN_DAYS:
+        plan = row["plan"] if row["plan"] in PLAN_DAYS else "monthly"
+    now = datetime.now(timezone.utc)
+    base = max(now, _parse_ts(row["expiry"]))
+    new_expiry = (base + timedelta(days=PLAN_DAYS[plan])).strftime(_TS_FMT)
+
+    payload = decode_key_payload(row["license_key"])
+    payload["plan"] = plan
+    payload["expiry"] = new_expiry
+    payload["machine_id"] = None
+    new_key = sign_license_payload(payload)
+
+    new_bound = None
+    if row["machine_id"]:
+        bound_payload = dict(payload, machine_id=row["machine_id"])
+        new_bound = sign_license_payload(bound_payload)
+
+    ts = time.time()
+    for old in (row["license_key"], row["bound_key"]):
+        if old:
+            conn.execute(
+                "INSERT OR IGNORE INTO license_key_aliases (license_key, license_id, created_at) VALUES (?, ?, ?)",
+                (old, row["id"], ts),
+            )
+    conn.execute(
+        "UPDATE licenses SET license_key = ?, bound_key = ?, expiry = ?, plan = ? WHERE id = ?",
+        (new_key, new_bound, new_expiry, plan, row["id"]),
+    )
+    return {"license_id": row["id"], "license_key": new_key, "payload": payload}
 
 
 def find_latest_license_by_email(email: str) -> Optional[sqlite3.Row]:
     with db_conn() as conn:
         row = conn.execute(
-            "SELECT * FROM licenses WHERE email = ? AND revoked = 0 ORDER BY created_at DESC LIMIT 1",
+            "SELECT * FROM licenses WHERE email = ? COLLATE NOCASE AND revoked = 0 ORDER BY created_at DESC LIMIT 1",
             (email,),
         ).fetchone()
         return row
 
 
 def find_license_by_any_key(key: str) -> Optional[sqlite3.Row]:
-    """Ищет лицензию по исходному ключу (из письма/success.html) или по привязанному."""
+    """Ищет лицензию по исходному ключу (из письма/success.html), по привязанному
+    или по прежнему ключу, выданному до продления подписки."""
     with db_conn() as conn:
-        return conn.execute(
+        row = conn.execute(
             "SELECT * FROM licenses WHERE license_key = ? OR bound_key = ? LIMIT 1",
             (key, key),
+        ).fetchone()
+        if row:
+            return row
+        return conn.execute(
+            "SELECT l.* FROM license_key_aliases a JOIN licenses l ON l.id = a.license_id "
+            "WHERE a.license_key = ? LIMIT 1",
+            (key,),
         ).fetchone()
 
 
@@ -294,51 +477,47 @@ def is_key_in_revoked_list(key: str) -> bool:
 
 
 def find_license_by_order_id(order_id: str) -> Optional[sqlite3.Row]:
-    """Ищет лицензию по payment_txn_id (order_id платёжного провайдера).
+    """Ищет лицензию по любому идентификатору платежа из вебхука
+    (contractId, invoiceId, ...), с фолбэком на licenses.payment_txn_id.
 
-    Используется страницей success.html на сайте: сразу после оплаты
-    провайдер редиректит пользователя на сайт с ?order_id=..., и сайт
-    дёргает этот эндпоинт, чтобы показать ключ прямо в браузере — это
-    ОСНОВНОЙ канал получения ключа, email лишь дублирует его.
+    Используется страницей success.html: какой бы параметр ни дописал
+    провайдер в редирект, он найдётся, если был в теле вебхука.
     """
     if not order_id:
         return None
     with db_conn() as conn:
         row = conn.execute(
-            "SELECT * FROM licenses WHERE payment_txn_id = ? AND payment_txn_id <> '' "
-            "ORDER BY created_at DESC LIMIT 1",
+            "SELECT l.* FROM payment_refs r JOIN licenses l ON l.id = r.license_id "
+            "WHERE r.ref = ? ORDER BY l.created_at DESC LIMIT 1",
             (order_id,),
         ).fetchone()
-        return row
-
-
-def find_license_by_provider_txn(provider: str, txn_id: str) -> Optional[sqlite3.Row]:
-    """Уже выданная лицензия по этому платежу (для идемпотентности вебхуков)."""
-    if not txn_id:
-        return None
-    with db_conn() as conn:
+        if row:
+            return row
         return conn.execute(
-            "SELECT * FROM licenses WHERE payment_provider = ? AND payment_txn_id = ? LIMIT 1",
-            (provider, txn_id),
+            "SELECT * FROM licenses WHERE payment_txn_id = ? ORDER BY created_at DESC LIMIT 1",
+            (order_id,),
         ).fetchone()
 
 
 
 def revoke_license_by_key(license_key: str) -> bool:
+    row = find_license_by_any_key(license_key)
+    if not row:
+        return False
     with db_conn() as conn:
-        cur = conn.execute(
-            "UPDATE licenses SET revoked = 1 WHERE license_key = ? OR bound_key = ?",
-            (license_key, license_key),
-        )
-        return cur.rowcount > 0
+        conn.execute("UPDATE licenses SET revoked = 1 WHERE id = ?", (row["id"],))
+    return True
 
 
-def log_webhook_event(provider: str, payload: dict) -> None:
+def log_webhook_event(provider: str, payload: dict, event_type: str = "") -> None:
+    now = time.time()
     with db_conn() as conn:
         conn.execute(
-            "INSERT INTO webhook_events (provider, payload, received_at) VALUES (?, ?, ?)",
-            (provider, json.dumps(payload, ensure_ascii=False), time.time()),
+            "INSERT INTO webhook_events (provider, payload, received_at, event_type) VALUES (?, ?, ?, ?)",
+            (provider, json.dumps(payload, ensure_ascii=False), now, event_type or None),
         )
+        # Ретеншн сырых тел (там email покупателей).
+        conn.execute("DELETE FROM webhook_events WHERE received_at < ?", (now - WEBHOOK_RETENTION_DAYS * 86400,))
 
 
 # ---------------------------------------------------------------------------
@@ -375,26 +554,40 @@ def rate_limit(bucket: str, limit: int, window_seconds: int) -> None:
 # Email (SMTP Яндекс, дублирующий канал — основной канал — сайт)
 # ---------------------------------------------------------------------------
 
-def send_license_email(email: str, license_key: str, plan: str, expiry: str) -> bool:
+def send_license_email(email: str, license_key: str, plan: str, expiry: str, kind: str = "purchase") -> bool:
     """Отправляет письмо с ключом через SMTP Яндекса (SSL, порт 465).
 
-    Это ДУБЛИРУЮЩИЙ канал: основной способ получить ключ — страница
-    success.html на сайте сразу после оплаты (GET /license/by-order).
-    Письмо нужно на случай, если пользователь закрыл вкладку браузера.
+    Вызывается в фоне (BackgroundTasks) — после того как ответ уже ушёл
+    платёжному провайдеру, поэтому медленный SMTP не вызывает ретраев вебхука.
+    Ключ НИКОГДА не пишется в лог — ни при отсутствии SMTP, ни при ошибке.
+    kind: purchase | renewal | resend.
     """
     if not SMTP_USER or not SMTP_PASSWORD:
-        print(f"[license_server] SMTP не настроен — ключ для {email}: {license_key}")
+        log(f"SMTP не настроен — письмо для {_mask_email(email)} не отправлено "
+            f"(ключ доступен на success.html / через поддержку).")
         return False
 
-    subject = "Your Pixie Pro license key"
+    if kind == "renewal":
+        subject = "Your Pixie Pro subscription has been renewed"
+        intro = (
+            f"Your Pixie Pro subscription ({plan}) has been renewed. Thank you!\n\n"
+            f"Pixie picks up the renewed license automatically the next time it is online —\n"
+            f"you don't need to do anything. If needed, here is the renewed key:\n"
+        )
+    elif kind == "resend":
+        subject = "Your Pixie Pro license key"
+        intro = "Here is your current Pixie Pro license key, as requested:\n"
+    else:
+        subject = "Your Pixie Pro license key"
+        intro = f"Thanks for purchasing Pixie Pro ({plan})!\n\nYour license key:\n"
     body = (
-        f"Thanks for purchasing Pixie Pro ({plan})!\n\n"
-        f"Your license key:\n{license_key}\n\n"
+        f"{intro}{license_key}\n\n"
         f"Click to auto-apply (Windows, after installing Pixie):\n"
         f"pixie://license/{license_key}\n\n"
         f"Or paste the key manually into the Pixie activation window.\n\n"
         f"Valid until: {expiry}\n\n"
-        f"Lost this email? Use the 'Lost key?' page on the website with this email address.\n"
+        f"Lost this email? Use the 'Lost your key?' section on https://pixie-ai.pro with this email address.\n"
+        f"Support: {SMTP_FROM_EMAIL}\n"
     )
 
     msg = MIMEText(body, "plain", "utf-8")
@@ -407,9 +600,10 @@ def send_license_email(email: str, license_key: str, plan: str, expiry: str) -> 
         with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=context, timeout=15) as server:
             server.login(SMTP_USER, SMTP_PASSWORD)
             server.sendmail(SMTP_FROM_EMAIL, [email], msg.as_string())
+        log(f"Письмо ({kind}) отправлено: {_mask_email(email)}")
         return True
     except Exception as exc:
-        print(f"[license_server] Ошибка отправки email через SMTP: {exc}")
+        log(f"Ошибка отправки email ({kind}) для {_mask_email(email)}: {type(exc).__name__}: {exc}")
         return False
 
 
@@ -418,19 +612,40 @@ def send_license_email(email: str, license_key: str, plan: str, expiry: str) -> 
 # Webhook signature verification
 # ---------------------------------------------------------------------------
 
-def _verify_lava_api_key(header_value: str) -> None:
-    """Lava.top аутентифицирует вебхук ключом, который продавец сам задал в
-    кабинете (Интеграции → API → вебхук → «API key вашего сервиса»): Lava
-    присылает его в заголовке X-Api-Key. HMAC-подписи у Lava нет
-    (https://developers.lava.top/ru).
+def _consteq(a: str, b: str) -> bool:
+    return hmac.compare_digest((a or "").encode("utf-8"), (b or "").encode("utf-8"))
 
-    Fail-closed: пока LAVA_WEBHOOK_SECRET не задан, вебхук не принимается
-    (503 — Lava повторит доставку позже), иначе любой мог бы получить ключ.
+
+def _verify_lava_auth(x_api_key: str, authorization: str) -> None:
+    """Аутентификация вебхука Lava.top. HMAC-подписи у Lava нет
+    (https://developers.lava.top/ru) — продавец задаёт в кабинете
+    (Интеграции → API → вебхук) либо «API key вашего сервиса» (заголовок
+    X-Api-Key), либо Basic-авторизацию. Принимается любой настроенный способ.
+
+    Fail-closed: если ни один способ не настроен — 503 (Lava повторит доставку
+    позже), а пустые секреты никогда не считаются совпадением. Исключение —
+    только явный PIXIE_DEV_INSECURE_WEBHOOKS=1 для локальной разработки.
     """
-    if not LAVA_WEBHOOK_SECRET:
+    api_key_on = bool(LAVA_WEBHOOK_SECRET)
+    basic_on = bool(LAVA_WEBHOOK_BASIC_USER and LAVA_WEBHOOK_BASIC_PASSWORD)
+    if not api_key_on and not basic_on:
+        if DEV_INSECURE_WEBHOOKS:
+            return
         raise HTTPException(status_code=503, detail="Webhook is not configured")
-    if not hmac.compare_digest((header_value or "").encode(), LAVA_WEBHOOK_SECRET.encode()):
-        raise HTTPException(status_code=401, detail="Invalid X-Api-Key")
+
+    if api_key_on and x_api_key and _consteq(x_api_key, LAVA_WEBHOOK_SECRET):
+        return
+    if basic_on and authorization[:6].lower() == "basic ":
+        try:
+            user, _, password = base64.b64decode(authorization[6:].strip()).decode("utf-8").partition(":")
+        except Exception:
+            user, password = "", ""
+        # Обе проверки выполняются всегда (без раннего выхода по логину).
+        ok_user = _consteq(user, LAVA_WEBHOOK_BASIC_USER)
+        ok_pass = _consteq(password, LAVA_WEBHOOK_BASIC_PASSWORD)
+        if ok_user and ok_pass:
+            return
+    raise HTTPException(status_code=401, detail="Invalid webhook credentials")
 
 
 def _lava_plan_for_product(product_id: str, title: str) -> Optional[str]:
@@ -461,11 +676,142 @@ def health():
 
 
 _LAVA_PAID_EVENTS = {"payment.success", "subscription.recurring.payment.success"}
-_LAVA_REVOKE_EVENTS = {"refund.success", "chargeback.initiated"}
+_LAVA_RENEWAL_EVENTS = {"subscription.recurring.payment.success"}
+_LAVA_REVOKE_EVENTS = {"refund.success": "refund", "chargeback.initiated": "chargeback"}
+
+# Поля тела вебхука, в которых Lava передаёт идентификаторы платежа (camelCase у
+# payment/subscription-событий, snake_case в конверте refund/chargeback).
+_LAVA_REF_FIELDS = ("contractId", "contract_id", "invoiceId", "invoice_id", "orderId", "order_id",
+                    "paymentId", "payment_id", "transactionId", "transaction_id")
+_LAVA_PARENT_FIELDS = ("parentContractId", "parent_contract_id")
+
+
+def _clean_ref(value) -> str:
+    v = str(value or "").strip()
+    return v if 6 <= len(v) <= 128 else ""
+
+
+def _lava_refs(body: dict) -> tuple[list[str], str]:
+    """(все ID этого платежа, ID исходной подписки) из тела вебхука."""
+    refs: list[str] = []
+    for f in _LAVA_REF_FIELDS:
+        v = _clean_ref(body.get(f))
+        if v and v not in refs:
+            refs.append(v)
+    parent = ""
+    for f in _LAVA_PARENT_FIELDS:
+        parent = parent or _clean_ref(body.get(f))
+    return refs, parent
+
+
+def _license_by_ref(conn: sqlite3.Connection, provider: str, refs: list[str]) -> Optional[sqlite3.Row]:
+    for ref in refs:
+        row = conn.execute(
+            "SELECT l.* FROM payment_refs r JOIN licenses l ON l.id = r.license_id "
+            "WHERE r.provider = ? AND r.ref = ?",
+            (provider, ref),
+        ).fetchone()
+        if row:
+            return row
+    return None
+
+
+def _single_active_lava_license(conn: sqlite3.Connection, email: str) -> Optional[sqlite3.Row]:
+    """Единственная активная Lava-лицензия покупателя или None (если их 0 или >1 —
+    угадывать нельзя: можно отозвать/продлить не ту)."""
+    if not email:
+        return None
+    rows = conn.execute(
+        "SELECT * FROM licenses WHERE email = ? COLLATE NOCASE AND payment_provider = 'lava' AND revoked = 0",
+        (email,),
+    ).fetchall()
+    return rows[0] if len(rows) == 1 else None
+
+
+def process_lava_payment(event: str, email: str, plan: str, txn_id: str,
+                         refs: list[str], parent: str) -> dict:
+    """Выдача или продление по оплате. Атомарно (BEGIN IMMEDIATE) и идемпотентно:
+    UNIQUE(provider, txn_id, kind) в payments + проверка до записи.
+
+    Возвращает {"status": "issued"|"renewed"|"duplicate", "license_key", "plan", "expiry"}.
+    """
+    is_renewal = event in _LAVA_RENEWAL_EVENTS
+    with db_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        dup = conn.execute(
+            "SELECT license_id FROM payments WHERE provider = 'lava' AND txn_id = ? "
+            "AND kind IN ('purchase', 'renewal')",
+            (txn_id,),
+        ).fetchone()
+        if dup:
+            return {"status": "duplicate", "license_id": dup["license_id"]}
+
+        target = None
+        if is_renewal:
+            if parent:
+                target = _license_by_ref(conn, "lava", [parent])
+            if target is None:
+                # parentContractId неизвестен (вебхук первой покупки потерян/старый формат):
+                # продлеваем, только если у покупателя ровно одна активная Lava-лицензия.
+                target = _single_active_lava_license(conn, email)
+            if target is not None and target["revoked"]:
+                target = None
+
+        if target is not None:
+            result = extend_license(conn, target, plan)
+            kind, status = "renewal", "renewed"
+        else:
+            result = _insert_license(conn, email, plan, None, "lava", txn_id)
+            kind, status = "purchase", "issued"
+
+        license_id = result["license_id"]
+        conn.execute(
+            "INSERT INTO payments (provider, txn_id, kind, license_id, parent_txn_id, event, created_at) "
+            "VALUES ('lava', ?, ?, ?, ?, ?, ?)",
+            (txn_id, kind, license_id, parent or None, event, time.time()),
+        )
+        for ref in [txn_id, *refs]:
+            conn.execute(
+                "INSERT OR IGNORE INTO payment_refs (provider, ref, license_id) VALUES ('lava', ?, ?)",
+                (ref, license_id),
+            )
+        return {
+            "status": status,
+            "license_id": license_id,
+            "license_key": result["license_key"],
+            "plan": result["payload"]["plan"],
+            "expiry": result["payload"]["expiry"],
+        }
+
+
+def process_lava_revocation(kind: str, email: str, refs: list[str], parent: str, event_id: str) -> dict:
+    """Возврат/чарджбэк: отзывает лицензию, к которой относится платёж
+    (по contractId/invoiceId/parentContractId). Фолбэк по email — только если
+    у покупателя ровно одна активная Lava-лицензия; иначе — ручной разбор
+    (сырое тело лежит в webhook_events)."""
+    with db_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = _license_by_ref(conn, "lava", refs + ([parent] if parent else []))
+        matched_by = "payment_id" if row else ""
+        if row is None:
+            row = _single_active_lava_license(conn, email)
+            matched_by = "email" if row else ""
+        if row is None:
+            return {"revoked": 0, "manual_review": True}
+
+        changed = conn.execute("UPDATE licenses SET revoked = 1 WHERE id = ? AND revoked = 0", (row["id"],)).rowcount
+        conn.execute(
+            "INSERT OR IGNORE INTO payments (provider, txn_id, kind, license_id, parent_txn_id, event, created_at) "
+            "VALUES ('lava', ?, ?, ?, ?, ?, ?)",
+            (event_id or (refs[0] if refs else f"lic-{row['id']}"), kind, row["id"], parent or None,
+             kind, time.time()),
+        )
+        return {"revoked": changed, "license_id": row["id"], "matched_by": matched_by}
 
 
 @app.post("/webhook/lava")
-async def webhook_lava(request: Request, x_api_key: str = Header(default="")):
+async def webhook_lava(request: Request, background: BackgroundTasks,
+                       x_api_key: str = Header(default=""), authorization: str = Header(default="")):
     """Вебхук Lava.top. Формат событий — https://developers.lava.top/ru:
 
     - payment.* / subscription.*: плоский camelCase — eventType, contractId,
@@ -474,11 +820,11 @@ async def webhook_lava(request: Request, x_api_key: str = Header(default="")):
       created_at, data{customer_email, product{product_id, ...}, ...}}.
 
     Lava считает доставку успешной только при 2xx за 10 с и иначе повторяет
-    до ~20 раз, поэтому на неизвестные/неинтересные события отвечаем 200.
-    Выдача идемпотентна по contractId (у повторов тот же contractId).
-    Сырое тело всегда пишется в webhook_events — по нему сверяется формат.
+    до ~20 раз: письмо уходит в фоне ПОСЛЕ ответа, на неизвестные события — 200.
+    Идемпотентность — по contractId (таблица payments). Сырое тело всегда
+    пишется в webhook_events — по нему сверяется формат и разбираются спорные случаи.
     """
-    _verify_lava_api_key(x_api_key)
+    _verify_lava_auth(x_api_key, authorization)
     raw_body = await request.body()
     try:
         data = json.loads(raw_body.decode("utf-8"))
@@ -486,60 +832,66 @@ async def webhook_lava(request: Request, x_api_key: str = Header(default="")):
         raise HTTPException(status_code=400, detail="Invalid JSON body")
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="Invalid JSON body")
-    log_webhook_event("lava", data)
 
     event = str(data.get("eventType") or data.get("event_type") or "").strip()
+    log_webhook_event("lava", data, event)
     body = data["data"] if isinstance(data.get("data"), dict) else data
     buyer = body.get("buyer") if isinstance(body.get("buyer"), dict) else {}
     product = body.get("product") if isinstance(body.get("product"), dict) else {}
     email = str(buyer.get("email") or body.get("customer_email") or body.get("email") or "").strip()
     product_id = str(product.get("id") or product.get("product_id") or body.get("productId") or "").strip()
     title = str(product.get("title") or product.get("name") or product.get("product_name") or "")
+    refs, parent = _lava_refs(body)
+    if body is not data:  # конверт: ID могут лежать и на верхнем уровне
+        top_refs, top_parent = _lava_refs(data)
+        refs += [r for r in top_refs if r not in refs]
+        parent = parent or top_parent
 
     if event in _LAVA_PAID_EVENTS:
         # Уникальный ID платежа: contractId (у продления — свой contractId,
         # parentContractId указывает на исходную подписку). Если его нет —
         # хэш тела: повторы доставки приходят с тем же телом.
-        txn_id = str(body.get("contractId") or body.get("invoiceId") or body.get("id") or "").strip()
+        txn_id = refs[0] if refs else _clean_ref(body.get("id"))
         if not txn_id:
             txn_id = "body-" + hashlib.sha256(raw_body).hexdigest()[:32]
-        if not email:
-            print(f"[license_server] Lava {event}: нет email в теле, ключ не выдан (txn={txn_id})")
+        if not email or "@" not in email:
+            log(f"Lava {event}: нет email в теле, ключ не выдан (txn={txn_id}) — нужен ручной разбор")
             return JSONResponse({"ok": True, "skipped": "no buyer email"})
-        if find_license_by_provider_txn("lava", txn_id):
-            return JSONResponse({"ok": True, "duplicate": True})
 
         plan = _lava_plan_for_product(product_id, title)
         if plan is None:
             # Деньги получены — ключ выдаём в любом случае, но громко логируем,
             # чтобы добавить продукт в LAVA_PRODUCT_PLANS.
             plan = "monthly"
-            print(f"[license_server] ВНИМАНИЕ: неизвестный продукт Lava id={product_id!r} "
-                  f"title={title!r} — выдан monthly. Добавьте его в LAVA_PRODUCT_PLANS.")
+            log(f"ВНИМАНИЕ: неизвестный продукт Lava id={product_id!r} title={title!r} — "
+                f"выдан monthly. Добавьте его в LAVA_PRODUCT_PLANS.")
 
-        result = generate_license(email=email, plan=plan, payment_provider="lava", payment_txn_id=txn_id)
-        send_license_email(email, result["license_key"], plan, result["payload"]["expiry"])
-        return JSONResponse({"ok": True, "plan": plan})
+        res = process_lava_payment(event, email, plan, txn_id, refs, parent)
+        if res["status"] == "duplicate":
+            return JSONResponse({"ok": True, "duplicate": True})
+        log(f"Lava {event}: {res['status']} license_id={res['license_id']} plan={res['plan']} "
+            f"expiry={res['expiry']} txn={txn_id} buyer={_mask_email(email)}")
+        background.add_task(
+            send_license_email, email, res["license_key"], res["plan"], res["expiry"],
+            "renewal" if res["status"] == "renewed" else "purchase",
+        )
+        return JSONResponse({"ok": True, "status": res["status"], "plan": res["plan"]})
 
     if event in _LAVA_REVOKE_EVENTS:
-        # Возврат/чарджбэк — отзываем актуальную Lava-лицензию этого покупателя.
-        revoked = 0
-        if email:
-            with db_conn() as conn:
-                row = conn.execute(
-                    "SELECT id FROM licenses WHERE email = ? AND payment_provider = 'lava' AND revoked = 0 "
-                    "ORDER BY created_at DESC LIMIT 1",
-                    (email,),
-                ).fetchone()
-                if row:
-                    conn.execute("UPDATE licenses SET revoked = 1 WHERE id = ?", (row["id"],))
-                    revoked = 1
-        print(f"[license_server] Lava {event}: email={email!r} отозвано лицензий: {revoked}")
-        return JSONResponse({"ok": True, "revoked": revoked})
+        kind = _LAVA_REVOKE_EVENTS[event]
+        event_id = _clean_ref(data.get("event_id") or data.get("eventId"))
+        res = process_lava_revocation(kind, email, refs, parent, event_id)
+        if res.get("manual_review"):
+            log(f"Lava {event}: НЕ удалось однозначно определить лицензию (refs={refs}, parent={parent!r}, "
+                f"buyer={_mask_email(email)}) — нужен ручной отзыв через /license/revoke")
+        else:
+            log(f"Lava {event}: license_id={res['license_id']} отозвана={res['revoked']} "
+                f"(по {res['matched_by']})")
+        return JSONResponse({"ok": True, "revoked": res.get("revoked", 0)})
 
     # payment.failed, subscription.recurring.payment.failed, subscription.cancelled
     # и любые новые типы: ничего не делаем (при отмене подписки лицензия просто
-    # доживает до своего expiry), но обязательно 200.
+    # доживает до оплаченного expiry — деньги за период уже получены), но обязательно 200.
     return JSONResponse({"ok": True, "ignored": event or "unknown"})
 
 
@@ -562,9 +914,9 @@ async def _json_body(request: Request) -> dict:
 # JSON-теле — чтобы токен, ключи и email не попадали в URL и логи nginx/journald.
 
 @app.post("/license/generate")
-async def license_generate(request: Request, x_admin_token: str = Header(default="")):
+async def license_generate(request: Request, background: BackgroundTasks, x_admin_token: str = Header(default="")):
     """Ручная выдача ключа (поддержка/тесты).
-    Тело: {"email": "...", "plan": "monthly|yearly|lifetime", "machine_id": null}"""
+    Тело: {"email": "...", "plan": "monthly|yearly|lifetime", "machine_id": null, "send_email": true}"""
     _require_admin(x_admin_token)
     body = await _json_body(request)
     email = str(body.get("email", "")).strip()
@@ -576,13 +928,14 @@ async def license_generate(request: Request, x_admin_token: str = Header(default
         result = generate_license(email=email, plan=plan, machine_id=machine_id, payment_provider="manual")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    send_license_email(email, result["license_key"], plan, result["payload"]["expiry"])
+    if body.get("send_email", True):
+        background.add_task(send_license_email, email, result["license_key"], plan, result["payload"]["expiry"])
     return result
 
 
 @app.post("/license/revoke")
 async def license_revoke(request: Request, x_admin_token: str = Header(default="")):
-    """Отзыв ключа. Тело: {"key": "<исходный или привязанный ключ>"}"""
+    """Отзыв ключа. Тело: {"key": "<исходный, привязанный или прежний ключ>"}"""
     _require_admin(x_admin_token)
     key = str((await _json_body(request)).get("key", "")).strip()
     if not key:
@@ -593,8 +946,22 @@ async def license_revoke(request: Request, x_admin_token: str = Header(default="
     return {"revoked": True}
 
 
+def _current_key_for(presented: str, row: sqlite3.Row) -> Optional[str]:
+    """Актуальный ключ того же вида, что предъявлен: привязанный к тому же ПК —
+    для привязанного, исходный — для исходного. Чужой привязанный не отдаём."""
+    machine = decode_key_payload(presented).get("machine_id")
+    if machine:
+        return row["bound_key"] if row["machine_id"] == machine else None
+    return row["license_key"]
+
+
 def _validate_key(key: str) -> dict:
-    """Общая логика проверки ключа для GET и POST /license/validate."""
+    """Проверка ключа для POST /license/validate.
+
+    Если подписка продлена (ключ перевыпущен с новым expiry), в ответе есть
+    "license_key" — свежий ключ того же вида; клиент проверяет его подпись
+    локально и сохраняет вместо старого. Email в ответ не включается.
+    """
     if is_key_in_revoked_list(key):
         return {"valid": False, "reason": "Лицензия перенесена на другое устройство"}
     row = find_license_by_any_key(key)
@@ -602,10 +969,13 @@ def _validate_key(key: str) -> dict:
         return {"valid": False, "reason": "Ключ не найден в базе"}
     if row["revoked"]:
         return {"valid": False, "reason": "Ключ отозван"}
-    expiry_dt = datetime.strptime(row["expiry"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    if expiry_dt < datetime.now(timezone.utc):
+    if _parse_ts(row["expiry"]) < datetime.now(timezone.utc):
         return {"valid": False, "reason": "Срок действия истёк", "expiry": row["expiry"]}
-    return {"valid": True, "email": row["email"], "plan": row["plan"], "expiry": row["expiry"]}
+    result = {"valid": True, "plan": row["plan"], "expiry": row["expiry"]}
+    current = _current_key_for(key, row)
+    if current and current != key:
+        result["license_key"] = current
+    return result
 
 
 # GET /license/validate?key=... удалён: ключ в URL попадал в логи nginx.
@@ -715,10 +1085,17 @@ async def license_reset_machine(request: Request, x_admin_token: str = Header(de
     if not row:
         raise HTTPException(status_code=404, detail="Лицензия не найдена")
     with db_conn() as conn:
-        if row["bound_key"]:
+        # Отзываем привязанный ключ и все прежние привязанные ключи (до продлений).
+        old_bound = [row["bound_key"]] if row["bound_key"] else []
+        for a in conn.execute(
+            "SELECT license_key FROM license_key_aliases WHERE license_id = ?", (row["id"],)
+        ).fetchall():
+            if decode_key_payload(a["license_key"]).get("machine_id"):
+                old_bound.append(a["license_key"])
+        for k in old_bound:
             conn.execute(
                 "INSERT OR IGNORE INTO revoked_keys (license_key, revoked_at) VALUES (?, ?)",
-                (row["bound_key"], time.time()),
+                (k, time.time()),
             )
         conn.execute(
             "UPDATE licenses SET machine_id = NULL, bound_key = NULL, activated_at = NULL WHERE id = ?",
@@ -729,28 +1106,24 @@ async def license_reset_machine(request: Request, x_admin_token: str = Header(de
 
 @app.get("/license/by-order")
 def license_by_order(request: Request, order_id: str = Query(...)):
-    """Публичный эндпоинт: получить ключ по order_id платёжного провайдера.
+    """Публичный эндпоинт: получить ключ по ID платежа (для success.html).
 
-    ЭТО ОСНОВНОЙ канал доставки ключа. Флоу:
-      1. Пользователь оплачивает на Lava.top с order_id в metadata.
-      2. Провайдер шлёт вебхук на сервер -> generate_license(payment_txn_id=order_id).
-      3. Провайдер редиректит браузер пользователя на
-         https://pixie-ai.pro/success.html?order_id=...
-      4. success.html дёргает этот эндпоинт и показывает ключ прямо на странице.
+    Флоу: покупатель платит на Lava.top -> Lava шлёт вебхук (сервер сохраняет
+    все ID платежа: contractId, invoiceId, ...) -> редиректит браузер на
+    https://pixie-ai.pro/success.html?<какой-то ID> -> страница опрашивает
+    этот эндпоинт. Если ID в редиректе нет или он не совпал, success.html
+    предлагает фолбэк: письмо с ключом через /license/lost.
 
-    Не считается секретом — order_id непредсказуем (генерируется платёжным
-    провайдером/фронтендом при создании заказа) и известен только покупателю,
-    только что совершившему оплату по этой ссылке.
-
-    Пустой/короткий order_id отклоняется; лимит по IP защищает от перебора
-    (success.html опрашивает раз в несколько секунд — в лимит укладывается).
+    ID платежа непредсказуем (UUID провайдера) и известен только покупателю.
+    Ответ содержит только ключ/план/срок — email покупателя не возвращается.
+    Лимит по IP защищает от перебора.
     """
     order_id = order_id.strip()
-    if len(order_id) < 6:
+    if not 6 <= len(order_id) <= 128:
         raise HTTPException(status_code=400, detail="Некорректный order_id")
-    rate_limit(f"by-order:{client_ip(request)}", limit=60, window_seconds=600)
+    rate_limit(f"by-order:{client_ip(request)}", limit=120, window_seconds=600)
     row = find_license_by_order_id(order_id)
-    if not row:
+    if not row or row["revoked"]:
         return JSONResponse(
             {"ready": False, "reason": "Платёж пока не обработан. Подождите несколько секунд и обновите страницу."},
             status_code=202,
@@ -759,14 +1132,13 @@ def license_by_order(request: Request, order_id: str = Query(...)):
         "ready": True,
         "license_key": row["license_key"],
         "pixie_uri": f"pixie://license/{row['license_key']}",
-        "email": row["email"],
         "plan": row["plan"],
         "expiry": row["expiry"],
     }
 
 
 @app.post("/license/lost")
-async def license_lost(request: Request, email: Optional[str] = Query(None)):
+async def license_lost(request: Request, background: BackgroundTasks, email: Optional[str] = Query(None)):
     """'Забыл ключ?' — повторно отправляет актуальный ключ на email.
 
     Тело: {"email": "..."} (query ?email= оставлен для закешированных версий сайта).
@@ -791,7 +1163,7 @@ async def license_lost(request: Request, email: Optional[str] = Query(None)):
 
     row = find_latest_license_by_email(email)
     if row:
-        send_license_email(email, row["license_key"], row["plan"], row["expiry"])
+        background.add_task(send_license_email, email, row["license_key"], row["plan"], row["expiry"], "resend")
     return {"ok": True}
 
 

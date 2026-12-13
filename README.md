@@ -101,8 +101,8 @@ It understands natural language, speaks back, and can **control Unreal Engine**,
 ### Installation
 
 ```bash
-git clone https://github.com/PixieAiAssistant/voice-assistant-for-ue5.git
-cd voice-assistant-for-ue5
+git clone https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5.git
+cd Pixie-voice-assistant-for-ue5
 pip install -r agent/requirements.txt
 ```
 

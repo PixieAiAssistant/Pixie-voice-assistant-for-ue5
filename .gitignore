@@ -46,3 +46,6 @@ agent/pixie_agent.log
 agent/script_library_index.json
 agent/ue_temp_scripts/
 *.log
+
+# Временная папка выкладки на VPS (deploy/remote_apply.sh).
+deploy/_upload/

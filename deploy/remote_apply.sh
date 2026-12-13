@@ -25,6 +25,14 @@ if [ -f "$UP/license_server.py" ]; then
   "$PY" -m py_compile "$UP/license_server.py"
 
   cp -p "$WD/license_server.py" "$BK/license_server.py"
+  # Консистентный бэкап БД лицензий (sqlite backup API — безопасно при работающем сервисе):
+  # новая версия сервера может мигрировать схему при старте.
+  DB=$(sed -n 's/^PIXIE_LICENSE_DB=//p' /opt/pixie/.env 2>/dev/null | tail -1); DB=${DB:-$WD/licenses.db}
+  if [ -f "$DB" ]; then
+    "$PY" -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()' "$DB" "$BK/licenses.db"
+    chmod 600 "$BK/licenses.db"
+    echo "== БД сохранена: $BK/licenses.db"
+  fi
   cp "$UP/license_server.py" "$WD/license_server.py"   # cp поверх сохраняет владельца/права
   systemctl restart "$UNIT"; sleep 3
   if ! systemctl is-active --quiet "$UNIT"; then

@@ -435,18 +435,21 @@ def _current_license_key() -> str:
     return ""
 
 
-def _check_revocation_detail(key: str) -> Optional[tuple[bool, str]]:
-    """Best-effort проверка отзыва ключа на сервере. Возвращает:
-        (True, reason) — сервер явно сказал, что ключ отозван/невалиден
-        (False, "")    — сервер подтвердил валидность
-        None           — сеть недоступна / ошибка (fail-open: остаётся
-                         локальная RSA-проверка и последний известный статус)
+# Свежие ключи, полученные от /license/validate после продления подписки:
+# {старый ключ: новый ключ}. Применяются в _evaluate (_apply_refreshed_key).
+_PENDING_REFRESH: dict[str, str] = {}
+# Когда в последний раз пытались обновить истёкший ключ (не чаще раза в 10 минут).
+_EXPIRED_REFRESH_TRIED: dict[str, float] = {}
+EXPIRED_REFRESH_INTERVAL = 10 * 60
+REASON_EXPIRED = "Срок действия лицензии истёк"
 
-    Вызывается не чаще раза в 24 часа (см. _revocation_reason), поэтому не
-    мешает офлайн-работе.
 
-    ВАЖНО: Ключ передаётся в JSON-теле POST-запроса, а не в URL,
-    чтобы не светить его в логах CDN/прокси/обращениях к серверу.
+def _online_validate(key: str) -> Optional[dict]:
+    """POST /license/validate. Ответ сервера (dict) или None при сбое сети.
+
+    Ключ передаётся в JSON-теле POST-запроса, а не в URL, чтобы не светить
+    его в логах CDN/прокси. Если подписка продлена, ответ содержит
+    "license_key" — перевыпущенный ключ с новым сроком.
     """
     try:
         import urllib.request
@@ -458,10 +461,50 @@ def _check_revocation_detail(key: str) -> Optional[tuple[bool, str]]:
         )
         with urllib.request.urlopen(req, timeout=ONLINE_CHECK_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        revoked = not bool(data.get("valid", True))
-        return revoked, (str(data.get("reason") or "") if revoked else "")
+        return data if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+def _check_revocation_detail(key: str) -> Optional[tuple[bool, str]]:
+    """Best-effort проверка отзыва ключа на сервере. Возвращает:
+        (True, reason) — сервер явно сказал, что ключ отозван/невалиден
+        (False, "")    — сервер подтвердил валидность
+        None           — сеть недоступна / ошибка (fail-open: остаётся
+                         локальная RSA-проверка и последний известный статус)
+
+    Вызывается не чаще раза в 24 часа (см. _revocation_reason), поэтому не
+    мешает офлайн-работе. Перевыпущенный ключ из ответа откладывается в
+    _PENDING_REFRESH и применяется в _evaluate.
+    """
+    data = _online_validate(key)
+    if data is None:
+        return None
+    fresh = str(data.get("license_key") or "").strip()
+    if fresh and fresh != key:
+        _PENDING_REFRESH[key] = fresh
+    revoked = not bool(data.get("valid", True))
+    return revoked, (str(data.get("reason") or "") if revoked else "")
+
+
+def _apply_refreshed_key(old_key: str, new_key: str, machine_id: str) -> Optional[LicenseCheckResult]:
+    """Принимает перевыпущенный сервером ключ, только если он проходит локальную
+    проверку (подпись нашим публичным ключом, привязка к этому ПК, не истёк) и
+    действует не меньше старого. Сохраняет его в config.json."""
+    new_result = verify_license(new_key, machine_id, require_binding=True)
+    if not new_result.valid:
+        return None
+    old_expiry = verify_license(old_key, machine_id).expiry
+    try:
+        if old_expiry and new_result.expiry and _parse_iso(new_result.expiry) < _parse_iso(old_expiry):
+            return None
+    except Exception:
+        return None
+    try:
+        _save_license_key(new_key)
+    except Exception:
+        return None
+    return new_result
 
 
 def _activate_online(key: str, machine_id: str) -> tuple[Optional[str], str]:
@@ -572,8 +615,28 @@ def _evaluate(allow_network: bool, force: bool = False, key: Optional[str] = Non
                 _save_license_key(bound)
                 key, result = bound, bound_result
 
+    if (not result.valid and result.reason == REASON_EXPIRED and allow_network
+            and time.time() - _EXPIRED_REFRESH_TRIED.get(key, 0.0) >= EXPIRED_REFRESH_INTERVAL):
+        # Срок старого ключа вышел — возможно, подписка уже продлена и сервер
+        # перевыпустил ключ. Спрашиваем сервер (не чаще раза в 10 минут).
+        _EXPIRED_REFRESH_TRIED[key] = time.time()
+        data = _online_validate(key)
+        fresh = str((data or {}).get("license_key") or "").strip()
+        if data and data.get("valid") and fresh and fresh != key:
+            refreshed = _apply_refreshed_key(key, fresh, machine_id)
+            if refreshed is not None:
+                key, result = fresh, refreshed
+
     if result.valid:
         reason = _revocation_reason(key, allow_network=allow_network, force=force)
+        fresh = _PENDING_REFRESH.pop(key, "")
+        if not reason and fresh:
+            refreshed = _apply_refreshed_key(key, fresh, machine_id)
+            if refreshed is not None:
+                # Новый ключ проверен локально; сервер только что подтвердил лицензию.
+                _write_state({"key_fp": _key_fingerprint(fresh), "revoked": False, "reason": "",
+                              "checked_at": time.time()})
+                key, result = fresh, refreshed
         if reason:
             result = LicenseCheckResult(
                 valid=False, expiry=result.expiry, features=result.features,

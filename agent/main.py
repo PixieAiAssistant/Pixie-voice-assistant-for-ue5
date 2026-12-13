@@ -4,7 +4,6 @@ import ctypes
 import traceback
 import threading
 import queue
-import shutil
 
 # Версия приложения
 APP_VERSION = "1.2.8"
@@ -1868,8 +1867,8 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
     
     ВАЖНО: p_audio.open() (создание выходного потока) обёрнут в try/except,
     так как в собранном .exe может отсутствовать звуковой выход или порт
-    аудио-драйвера. Если выходной поток не удалось открыть — функция
-    завершается без ошибки, и reconnect-цикл не запускается.
+    аудио-драйвера. Если выходной поток не удалось открыть — сессия
+    продолжается без воспроизведения звука (инструменты и текст работают).
 
     ИСПРАВЛЕНИЕ (SteelSeries Sonar): явно перебираем устройства вывода,
     начиная с выбранного индекса, затем default, затем все выходные устройства.
@@ -1908,15 +1907,17 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
         for _msg in _open_error_msgs:
             print(f"[Аудио]: Не удалось открыть выход: {_msg}")
         logger.warning("Не удалось открыть ни одно устройство вывода. Причины: %s", _open_error_msgs)
-        # Всё равно продолжаем: логика/текстовые ответы будут работать без звука
-        # В этом случае output_stream не создан, поэтому playback_task не запускаем
-        # и просто слушаем session.receive() без воспроизведения
-        stop_event.set()
-        return
-    
+        # Продолжаем без звука: инструменты, текстовые ответы и микрофон работают,
+        # просто аудио-ответы модели не воспроизводятся (playback_task не запускаем,
+        # аудио-чанки отбрасываем ниже, чтобы очередь не росла бесконечно).
+        print("[Аудио]: Устройство вывода не найдено — работаю без звука (текстовые ответы в логе).")
+
     # Новая сессия (в т.ч. после reconnect) — сбрасываем состояние воспроизведения.
     _PLAYBACK_STATE.update(speaking_until=0.0, suppress=False, generating=False, flush=False)
-    playback_task = asyncio.create_task(audio_playback_worker(audio_queue, output_stream, stop_event))
+    playback_task = (
+        asyncio.create_task(audio_playback_worker(audio_queue, output_stream, stop_event))
+        if output_stream is not None else None
+    )
     
     try:
         while not stop_event.is_set():
@@ -1968,7 +1969,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         for part in response.server_content.model_turn.parts:
                             if hasattr(part, 'text') and part.text:
                                 print(f"\n[Пикси]: {part.text}")
-                            if part.inline_data and part.inline_data.data:
+                            if part.inline_data and part.inline_data.data and playback_task is not None:
                                 audio_queue.put_nowait(part.inline_data.data)
                     
                     if response.tool_call:
@@ -2198,110 +2199,13 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
     except asyncio.CancelledError: pass
     finally:
         stop_event.set()
-        playback_task.cancel()
-        output_stream.close()
-
-
-# =========================================================================
-# ДЕИНСТАЛЛЯЦИЯ (--uninstall)
-# =========================================================================
-def _uninstall() -> None:
-    """Удаляет все пользовательские следы Pixie из системы.
-
-    v1.2.8: теперь также чистит pixie_agent.log, pixie_debug.log,
-    script_library_index.json и содержимое _internal (PyInstaller --onedir),
-    чтобы после удаления не оставалась "корневая папка Pixie с логами".
-    """
-    removed_any = False
-
-    # 0. Файлы/папки рядом с .exe (logs, index, PyInstaller --onedir)
-    _exe_dir = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
-    for _name in [
-        "pixie_agent.log", "pixie_agent.log.1", "pixie_agent.log.2",
-        "pixie_agent.log.3", "pixie_debug.log", "script_library_index.json",
-        "pixie_config.json", "pixie_config.example.json", "stop.signal",
-        "_internal", "pixie_license_state.json",
-    ]:
-        _p = os.path.join(_exe_dir, _name)
-        if os.path.isdir(_p):
+        if playback_task is not None:
+            playback_task.cancel()
+        if output_stream is not None:
             try:
-                shutil.rmtree(_p, ignore_errors=True)
-                print(f"[Удаление]: {_p}")
-                removed_any = True
+                output_stream.close()
             except Exception:
                 pass
-        elif os.path.isfile(_p):
-            try:
-                os.remove(_p)
-                print(f"[Удаление]: {_p}")
-                removed_any = True
-            except Exception:
-                pass
-
-    # 1. APPDATA папки
-    for _base in [os.environ.get("APPDATA", ""), os.environ.get("LOCALAPPDATA", "")]:
-        if not _base:
-            continue
-        _pixie_dir = os.path.join(_base, "Pixie")
-        if os.path.isdir(_pixie_dir):
-            try:
-                shutil.rmtree(_pixie_dir, ignore_errors=True)
-                print(f"[Удаление]: {_pixie_dir}")
-                removed_any = True
-            except Exception as exc:
-                print(f"[Ошибка]: Не удалось удалить {_pixie_dir}: {exc}")
-
-    # 2. Ярлыки из Startup (Автозагрузка)
-    _startup = os.path.join(os.environ.get("APPDATA", ""),
-                            "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
-    if os.path.isdir(_startup):
-        for _f in os.listdir(_startup):
-            if "pixie" in _f.lower():
-                try:
-                    os.remove(os.path.join(_startup, _f))
-                    print(f"[Удаление]: Ярлык автозагрузки {_f}")
-                    removed_any = True
-                except Exception:
-                    pass
-
-    # 3. Ярлыки с Рабочего стола
-    _desktop = os.path.join(os.environ["USERPROFILE"], "Desktop") if os.environ.get("USERPROFILE") else ""
-    if _desktop and os.path.isdir(_desktop):
-        for _f in os.listdir(_desktop):
-            if "pixie" in _f.lower() and _f.endswith(".lnk"):
-                try:
-                    os.remove(os.path.join(_desktop, _f))
-                    print(f"[Удаление]: Ярлык с рабочего стола {_f}")
-                    removed_any = True
-                except Exception:
-                    pass
-
-    # 4. Временные файлы Pixie
-    _tmp = os.environ.get("TEMP", "")
-    if _tmp:
-        _pixie_tmp = os.path.join(_tmp, "Pixie")
-        if os.path.isdir(_pixie_tmp):
-            try:
-                shutil.rmtree(_pixie_tmp, ignore_errors=True)
-                print(f"[Удаление]: Временные файлы {_pixie_tmp}")
-                removed_any = True
-            except Exception:
-                pass
-
-    if removed_any:
-        _show_error_messagebox(
-            "Pixie — деинсталляция",
-            "Все пользовательские файлы Pixie удалены.\n"
-            "Приложение можно удалить через Панель управления или Inno Setup.",
-        )
-    else:
-        _show_error_messagebox(
-            "Pixie — деинсталляция",
-            "Пользовательские файлы Pixie не найдены.\n"
-            "Возможно, они уже были удалены.",
-        )
-    print("[Система]: Деинсталляция завершена.")
-    sys.exit(0)
 
 
 async def main():
@@ -2566,10 +2470,6 @@ def _graceful_exit(p_audio=None, loop=None) -> None:
 
 
 if __name__ == "__main__":
-    # ---------- Обработка флага --uninstall ----------
-    if "--uninstall" in sys.argv:
-        _uninstall()
-
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

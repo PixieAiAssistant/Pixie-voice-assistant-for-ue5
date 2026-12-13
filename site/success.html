@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Your Pixie Pro key — Payment successful</title>
 <meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
 <style>
   :root {
     --bg: #0d0f14;
@@ -82,6 +83,13 @@
   }
   @keyframes spin { to { transform: rotate(360deg); } }
   .hint { font-size: 0.85rem; color: var(--text-dim); margin-top: 24px; }
+  .fallback { margin-top: 24px; text-align: left; border-top: 1px solid var(--border); padding-top: 20px; }
+  .fallback h2 { font-size: 1.05rem; margin-bottom: 8px; }
+  .fallback p { color: var(--text-dim); font-size: 0.9rem; margin: 10px 0 8px; }
+  .fallback .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .fallback input { flex: 1; min-width: 200px; padding: 11px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.95rem; }
+  .fallback .btn { margin: 0; }
+  .fb-status { font-size: 0.85rem; min-height: 1.2em; margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -99,88 +107,140 @@
 
   <div id="status"></div>
 
+  <!-- Fallback: works even if the payment page did not pass an order ID in the URL. -->
+  <div id="fallback" class="fallback" style="display:none;">
+    <h2>Get your key another way</h2>
+    <p>Enter the email you used at checkout — we'll send the key there (usually within a minute).</p>
+    <div class="row">
+      <input type="email" id="fbEmail" placeholder="you@example.com" autocomplete="email">
+      <button class="btn" id="fbEmailBtn">Email me the key</button>
+    </div>
+    <div class="fb-status" id="fbEmailStatus"></div>
+    <p>Have an order / invoice ID from the payment receipt?</p>
+    <div class="row">
+      <input type="text" id="fbOrder" placeholder="Order or invoice ID" autocomplete="off">
+      <button class="btn btn-secondary" id="fbOrderBtn">Find my key</button>
+    </div>
+    <div class="fb-status" id="fbOrderStatus"></div>
+  </div>
+
   <p class="hint">
-    A copy of this key has also been sent to your email as a backup.<br>
-    Lost it later? Use the <a href="index.html#lost-key">"Lost your key?"</a> page.
+    A copy of this key is also sent to your email as a backup.<br>
+    Lost it later? Use the <a href="index.html#lost-key">"Lost your key?"</a> page or write to
+    <a href="mailto:pixie.ai.delivery@ya.ru">pixie.ai.delivery@ya.ru</a>.
   </p>
 </div>
 
 <script>
   const LICENSE_API_BASE = "https://api.pixie-ai.pro";
-  const POLL_INTERVAL_MS = 3000;
-  const MAX_ATTEMPTS = 20; // ~1 минута ожидания вебхука от платёжного провайдера
+  const POLL_INTERVAL_MS = 4000;
+  const MAX_ROUNDS = 20; // ~80 s waiting for the payment provider's webhook
 
-  function getOrderId() {
+  const $ = (id) => document.getElementById(id);
+  const leadText = $("leadText"), keyBox = $("keyBox"), status = $("status"), actions = $("actions");
+
+  // The payment provider may name the ID differently in the redirect (or omit it):
+  // try every candidate; the server knows all IDs from the webhook (contractId, invoiceId, ...).
+  function getOrderIds() {
     const params = new URLSearchParams(window.location.search);
-    // Lava.top при редиректе дописывает ?invoiceId=<uuid>&status=...
-    return params.get("order_id") || params.get("orderId") || params.get("invoiceId") || params.get("contractId") || "";
+    const names = ["order_id", "orderId", "invoiceId", "invoice_id", "contractId", "contract_id", "id"];
+    const ids = [];
+    for (const n of names) {
+      const v = (params.get(n) || "").trim();
+      if (v.length >= 6 && v.length <= 128 && !ids.includes(v)) ids.push(v);
+    }
+    return ids.slice(0, 3);
   }
 
-  async function pollForKey() {
-    const orderId = getOrderId();
-    const leadText = document.getElementById("leadText");
-    const keyBox = document.getElementById("keyBox");
-    const status = document.getElementById("status");
-    const actions = document.getElementById("actions");
+  function setStatus(el, text, color) { el.textContent = text; el.style.color = color || ""; }
 
-    if (!orderId) {
-      leadText.textContent = "We couldn't find your order.";
-      keyBox.innerHTML = "No order_id in the URL.";
-      status.textContent = "If you just paid, check the confirmation email or contact support.";
-      status.style.color = "#f87171";
+  function showKey(data) {
+    leadText.textContent = "Your Pixie Pro license key:";
+    keyBox.textContent = data.license_key;
+    $("pixieLink").href = data.pixie_uri;
+    actions.style.display = "block";
+    $("fallback").style.display = "none";
+    setStatus(status, `Plan: ${data.plan} · Valid until: ${data.expiry}`, "#34d399");
+  }
+
+  function showFallback(message) {
+    $("fallback").style.display = "block";
+    if (message) setStatus(status, message, "#fbbf24");
+  }
+
+  // Returns true when the key was found.
+  async function fetchByOrder(orderId) {
+    try {
+      const resp = await fetch(`${LICENSE_API_BASE}/license/by-order?order_id=${encodeURIComponent(orderId)}`);
+      if (resp.status === 429) return "rate";
+      if (!resp.ok) return false;
+      const data = await resp.json();
+      if (data && data.ready) { showKey(data); return true; }
+    } catch (e) { /* network error: retry next round */ }
+    return false;
+  }
+
+  async function pollForKey(ids) {
+    for (let round = 0; round < MAX_ROUNDS; round++) {
+      for (const id of ids) {
+        const r = await fetchByOrder(id);
+        if (r === true) return true;
+        if (r === "rate") { round = MAX_ROUNDS; break; }
+      }
+      if (round === 0) setStatus(status, "Waiting for payment confirmation...", "");
+      if (round < MAX_ROUNDS - 1) await new Promise((res) => setTimeout(res, POLL_INTERVAL_MS));
+    }
+    return false;
+  }
+
+  async function start() {
+    const ids = getOrderIds();
+    if (!ids.length) {
+      leadText.textContent = "Payment received — let's get your key.";
+      keyBox.textContent = "The order ID was not passed to this page.";
+      showFallback("Your key is on its way to your email. You can also request it below.");
       return;
     }
-
-    let attempts = 0;
-    const tryFetch = async () => {
-      attempts++;
-      try {
-        const resp = await fetch(`${LICENSE_API_BASE}/license/by-order?order_id=${encodeURIComponent(orderId)}`);
-        const data = await resp.json();
-
-        if (resp.ok && data.ready) {
-          leadText.textContent = "Your Pixie Pro license key:";
-          keyBox.textContent = data.license_key;
-          document.getElementById("pixieLink").href = data.pixie_uri;
-          actions.style.display = "block";
-          status.textContent = `Plan: ${data.plan} · Valid until: ${data.expiry}`;
-          status.style.color = "#34d399";
-          return true;
-        }
-        return false;
-      } catch (e) {
-        return false;
-      }
-    };
-
-    const found = await tryFetch();
-    if (found) return;
-
-    status.textContent = "Waiting for payment confirmation...";
-    const interval = setInterval(async () => {
-      if (attempts >= MAX_ATTEMPTS) {
-        clearInterval(interval);
-        keyBox.innerHTML = "⏳ Taking longer than usual";
-        status.textContent = "Your payment may still be processing. Try refreshing this page in a minute, " +
-          "or use the 'Lost your key?' form on the homepage with your email — we'll resend it.";
-        status.style.color = "#fbbf24";
-        return;
-      }
-      const ok = await tryFetch();
-      if (ok) clearInterval(interval);
-    }, POLL_INTERVAL_MS);
+    const found = await pollForKey(ids);
+    if (!found) {
+      keyBox.textContent = "⏳ Taking longer than usual";
+      showFallback("Your payment may still be processing. The key will also arrive by email; " +
+                   "you can request it below or refresh this page in a minute.");
+    }
   }
 
-  document.getElementById("copyBtn").addEventListener("click", () => {
-    const key = document.getElementById("keyBox").textContent;
-    navigator.clipboard.writeText(key).then(() => {
-      const status = document.getElementById("status");
-      status.textContent = "✅ Copied to clipboard!";
-      status.style.color = "#34d399";
-    });
+  $("fbEmailBtn").addEventListener("click", async () => {
+    const email = $("fbEmail").value.trim();
+    const st = $("fbEmailStatus");
+    if (!email || !email.includes("@")) { setStatus(st, "Please enter a valid email.", "#f87171"); return; }
+    setStatus(st, "Sending...", "");
+    try {
+      const resp = await fetch(`${LICENSE_API_BASE}/license/lost`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }),
+      });
+      if (resp.ok) setStatus(st, "✅ If a license exists for this email, the key has been sent. Check inbox and spam. " +
+                                 "If the payment is still processing, try again in a few minutes.", "#34d399");
+      else if (resp.status === 429) setStatus(st, "Too many requests. Please try again later or contact support.", "#fbbf24");
+      else setStatus(st, "Please enter a valid email address.", "#f87171");
+    } catch (e) { setStatus(st, "Network error — please try again later.", "#f87171"); }
   });
 
-  pollForKey();
+  $("fbOrderBtn").addEventListener("click", async () => {
+    const id = $("fbOrder").value.trim();
+    const st = $("fbOrderStatus");
+    if (id.length < 6) { setStatus(st, "Please enter the full ID.", "#f87171"); return; }
+    setStatus(st, "Looking up...", "");
+    const r = await fetchByOrder(id);
+    if (r === true) setStatus(st, "", "");
+    else if (r === "rate") setStatus(st, "Too many requests. Please try again later.", "#fbbf24");
+    else setStatus(st, "Not found yet. If you just paid, wait a minute and try again, or use the email option.", "#fbbf24");
+  });
+
+  $("copyBtn").addEventListener("click", () => {
+    navigator.clipboard.writeText(keyBox.textContent).then(() => setStatus(status, "✅ Copied to clipboard!", "#34d399"));
+  });
+
+  start();
 </script>
 
 </body>

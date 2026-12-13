@@ -6,6 +6,7 @@ upload_site_only.py — безопасно заливает только фай�
     pip install paramiko
     python upload_site_only.py
 """
+import base64
 import os
 import sys
 
@@ -22,15 +23,31 @@ SSH_USER = "root"
 #   $env:PIXIE_SSH_PASSWORD="..."   (PowerShell)
 SSH_PASSWORD = os.environ.get("PIXIE_SSH_PASSWORD", "")
 
+# Публичный host key VPS (ssh-ed25519). Сервер с другим ключом отклоняется —
+# защита от MITM. Если ключ сервера сменили легитимно, обновите значение
+# (ssh-keyscan -t ed25519 <host>) или задайте PIXIE_SSH_HOST_KEY.
+SSH_HOST_KEY = os.environ.get(
+    "PIXIE_SSH_HOST_KEY",
+    "AAAAC3NzaC1lZDI1NTE5AAAAIBUdUrBvklp3fzxGF2RkMrKYb9+LbFbRpRDVpgCXAmOa",
+)
+# Предпочтительно вход по ключу: путь к приватному SSH-ключу (иначе — пароль из env).
+SSH_KEY_FILE = os.environ.get("PIXIE_SSH_KEY_FILE", "")
+
 REMOTE_SITE_DIR = "/opt/pixie/site"
 LOCAL_SITE_DIR = os.path.join(os.path.dirname(__file__), "..", "site")
 
 
 def main() -> None:
+    if not SSH_KEY_FILE and not SSH_PASSWORD:
+        print("Задайте PIXIE_SSH_KEY_FILE (рекомендуется) или PIXIE_SSH_PASSWORD.")
+        sys.exit(1)
     client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    client.get_host_keys().add(SSH_HOST, "ssh-ed25519", paramiko.Ed25519Key(data=base64.b64decode(SSH_HOST_KEY)))
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
     print(f"[*] Подключаюсь к {SSH_USER}@{SSH_HOST} ...")
-    client.connect(SSH_HOST, port=SSH_PORT, username=SSH_USER, password=SSH_PASSWORD, timeout=20)
+    client.connect(SSH_HOST, port=SSH_PORT, username=SSH_USER, timeout=20,
+                   key_filename=SSH_KEY_FILE or None, password=SSH_PASSWORD or None,
+                   look_for_keys=False, allow_agent=False)
     print("[+] Подключено.")
 
     sftp = client.open_sftp()

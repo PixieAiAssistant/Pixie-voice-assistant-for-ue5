@@ -1,3 +1,4 @@
-fastapi>=0.111
-uvicorn[standard]>=0.30
-cryptography>=42.0
+# Сервер лицензий (VPS, Python 3.12). Версии = установленные на проде.
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
+cryptography==51.0.1

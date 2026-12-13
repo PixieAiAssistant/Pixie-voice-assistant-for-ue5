@@ -65,7 +65,7 @@ jobs:
       - name: Install project dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements-build.txt
 
       - name: Build with PyInstaller (--onedir)
         run: |
@@ -114,6 +114,8 @@ jobs:
       - name: Package portable build into .zip archive
         run: |
           Compress-Archive -Path "dist\Pixie\*" -DestinationPath "dist\Pixie-v${{ steps.ver.outputs.version }}-win64.zip" -Force
+          # Pro-рецепты кладём в архив рядом с Pixie.exe (как это делает установщик Inno).
+          Compress-Archive -Path "ue58_recipes" -DestinationPath "dist\Pixie-v${{ steps.ver.outputs.version }}-win64.zip" -Update
 
       - name: Build Windows installer with Inno Setup
         shell: pwsh

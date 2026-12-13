@@ -80,7 +80,7 @@ DEFAULTS: dict[str, Any] = {
     "audio_input_device": None,
     "audio_output_device": None,
     "theme": "dark",
-    "telemetry": True,
+    "telemetry": False,  # зарезервировано: телеметрия пока не реализована и ничего не отправляет
     "onboarding_complete": False,
 }
 
