@@ -112,7 +112,8 @@
 
   function getOrderId() {
     const params = new URLSearchParams(window.location.search);
-    return params.get("order_id") || params.get("orderId") || "";
+    // Lava.top при редиректе дописывает ?invoiceId=<uuid>&status=...
+    return params.get("order_id") || params.get("orderId") || params.get("invoiceId") || params.get("contractId") || "";
   }
 
   async function pollForKey() {

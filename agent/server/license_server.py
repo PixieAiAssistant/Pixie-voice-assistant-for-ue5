@@ -69,7 +69,22 @@ PRIVATE_KEY_PATH = Path(os.environ.get("PIXIE_PRIVATE_KEY_PATH", str(BASE_DIR / 
 DB_PATH = Path(os.environ.get("PIXIE_LICENSE_DB", str(BASE_DIR / "licenses.db")))
 
 ADMIN_TOKEN = os.environ.get("PIXIE_ADMIN_TOKEN", "")  # обязателен для /license/generate и /license/revoke
+# Ключ, заданный в кабинете Lava для вебхука (приходит в заголовке X-Api-Key).
 LAVA_WEBHOOK_SECRET = os.environ.get("LAVA_WEBHOOK_SECRET", "")
+
+# ID продуктов Lava -> план. Формат env: "uuid:monthly,uuid:yearly".
+# По умолчанию — продукты со страницы цен сайта (site/js/payment_config.js).
+_DEFAULT_LAVA_PRODUCTS = (
+    "cb23c364-dfb4-43b1-ae98-5805216c63d0:monthly,"
+    "3e35ab00-cacd-4418-8dcb-bcf71dbf96c0:yearly"
+)
+LAVA_PRODUCT_PLANS = {
+    pid.strip(): plan.strip()
+    for pid, _, plan in (
+        item.partition(":") for item in os.environ.get("LAVA_PRODUCT_PLANS", _DEFAULT_LAVA_PRODUCTS).split(",")
+    )
+    if pid.strip() and plan.strip() in ("monthly", "yearly", "lifetime")
+}
 
 # --- SMTP Яндекс (дублирующая отправка ключа на email) ---
 SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.yandex.ru")
@@ -403,17 +418,31 @@ def send_license_email(email: str, license_key: str, plan: str, expiry: str) -> 
 # Webhook signature verification
 # ---------------------------------------------------------------------------
 
-def _verify_lava_signature(raw_body: bytes, signature_header: str) -> bool:
-    """Lava.top подписывает вебхук HMAC-SHA256 секретом магазина.
+def _verify_lava_api_key(header_value: str) -> None:
+    """Lava.top аутентифицирует вебхук ключом, который продавец сам задал в
+    кабинете (Интеграции → API → вебхук → «API key вашего сервиса»): Lava
+    присылает его в заголовке X-Api-Key. HMAC-подписи у Lava нет
+    (https://developers.lava.top/ru).
 
-    Точный алгоритм подписи нужно свериться с актуальной документацией
-    Lava.top на момент интеграции — здесь заложена стандартная HMAC-схема,
-    которую легко адаптировать под конкретный формат заголовка.
+    Fail-closed: пока LAVA_WEBHOOK_SECRET не задан, вебхук не принимается
+    (503 — Lava повторит доставку позже), иначе любой мог бы получить ключ.
     """
     if not LAVA_WEBHOOK_SECRET:
-        return True  # секрет не настроен — пропускаем (только для dev!)
-    expected = hmac.new(LAVA_WEBHOOK_SECRET.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, signature_header or "")
+        raise HTTPException(status_code=503, detail="Webhook is not configured")
+    if not hmac.compare_digest((header_value or "").encode(), LAVA_WEBHOOK_SECRET.encode()):
+        raise HTTPException(status_code=401, detail="Invalid X-Api-Key")
+
+
+def _lava_plan_for_product(product_id: str, title: str) -> Optional[str]:
+    """План по ID продукта Lava (LAVA_PRODUCT_PLANS), иначе по названию."""
+    if product_id and product_id in LAVA_PRODUCT_PLANS:
+        return LAVA_PRODUCT_PLANS[product_id]
+    t = (title or "").lower()
+    if any(w in t for w in ("year", "annual", "год", "годов")):
+        return "yearly"
+    if any(w in t for w in ("month", "месяц", "мес")):
+        return "monthly"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -431,40 +460,87 @@ def health():
     return {"status": "ok", "service": "pixie-license", "version": app.version}
 
 
-@app.post("/webhook/lava")
-async def webhook_lava(request: Request, x_lava_signature: str = Header(default="")):
-    raw_body = await request.body()
-    if not _verify_lava_signature(raw_body, x_lava_signature):
-        raise HTTPException(status_code=403, detail="Неверная подпись вебхука")
+_LAVA_PAID_EVENTS = {"payment.success", "subscription.recurring.payment.success"}
+_LAVA_REVOKE_EVENTS = {"refund.success", "chargeback.initiated"}
 
+
+@app.post("/webhook/lava")
+async def webhook_lava(request: Request, x_api_key: str = Header(default="")):
+    """Вебхук Lava.top. Формат событий — https://developers.lava.top/ru:
+
+    - payment.* / subscription.*: плоский camelCase — eventType, contractId,
+      parentContractId, buyer{email}, product{id,title}, amount, currency, status;
+    - refund.success / chargeback.initiated: конверт {event_id, event_type,
+      created_at, data{customer_email, product{product_id, ...}, ...}}.
+
+    Lava считает доставку успешной только при 2xx за 10 с и иначе повторяет
+    до ~20 раз, поэтому на неизвестные/неинтересные события отвечаем 200.
+    Выдача идемпотентна по contractId (у повторов тот же contractId).
+    Сырое тело всегда пишется в webhook_events — по нему сверяется формат.
+    """
+    _verify_lava_api_key(x_api_key)
+    raw_body = await request.body()
     try:
         data = json.loads(raw_body.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         raise HTTPException(status_code=400, detail="Invalid JSON body")
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
     log_webhook_event("lava", data)
 
-    # Точные имена полей нужно свериться с документацией Lava.top при интеграции.
-    email = data.get("buyer_email") or data.get("email")
-    amount = data.get("amount") or data.get("sum")
-    txn_id = data.get("order_id") or data.get("id") or ""
-    status = (data.get("status") or "").lower()
+    event = str(data.get("eventType") or data.get("event_type") or "").strip()
+    body = data["data"] if isinstance(data.get("data"), dict) else data
+    buyer = body.get("buyer") if isinstance(body.get("buyer"), dict) else {}
+    product = body.get("product") if isinstance(body.get("product"), dict) else {}
+    email = str(buyer.get("email") or body.get("customer_email") or body.get("email") or "").strip()
+    product_id = str(product.get("id") or product.get("product_id") or body.get("productId") or "").strip()
+    title = str(product.get("title") or product.get("name") or product.get("product_name") or "")
 
-    if not email:
-        raise HTTPException(status_code=400, detail="email не найден в вебхуке")
-    if status and status not in ("success", "paid", "completed"):
-        return JSONResponse({"ok": True, "skipped": f"status={status}"})
+    if event in _LAVA_PAID_EVENTS:
+        # Уникальный ID платежа: contractId (у продления — свой contractId,
+        # parentContractId указывает на исходную подписку). Если его нет —
+        # хэш тела: повторы доставки приходят с тем же телом.
+        txn_id = str(body.get("contractId") or body.get("invoiceId") or body.get("id") or "").strip()
+        if not txn_id:
+            txn_id = "body-" + hashlib.sha256(raw_body).hexdigest()[:32]
+        if not email:
+            print(f"[license_server] Lava {event}: нет email в теле, ключ не выдан (txn={txn_id})")
+            return JSONResponse({"ok": True, "skipped": "no buyer email"})
+        if find_license_by_provider_txn("lava", txn_id):
+            return JSONResponse({"ok": True, "duplicate": True})
 
-    # Простое сопоставление суммы -> план. Уточнить точные суммы под текущий прайс.
-    plan = "yearly" if amount and float(amount) >= 100 else "monthly"
+        plan = _lava_plan_for_product(product_id, title)
+        if plan is None:
+            # Деньги получены — ключ выдаём в любом случае, но громко логируем,
+            # чтобы добавить продукт в LAVA_PRODUCT_PLANS.
+            plan = "monthly"
+            print(f"[license_server] ВНИМАНИЕ: неизвестный продукт Lava id={product_id!r} "
+                  f"title={title!r} — выдан monthly. Добавьте его в LAVA_PRODUCT_PLANS.")
 
-    # Идемпотентность: провайдеры повторяют вебхук при таймауте/ошибке —
-    # повтор по тому же платежу не должен выдавать второй ключ и второе письмо.
-    if find_license_by_provider_txn("lava", str(txn_id)):
-        return JSONResponse({"ok": True, "duplicate": True})
+        result = generate_license(email=email, plan=plan, payment_provider="lava", payment_txn_id=txn_id)
+        send_license_email(email, result["license_key"], plan, result["payload"]["expiry"])
+        return JSONResponse({"ok": True, "plan": plan})
 
-    result = generate_license(email=email, plan=plan, payment_provider="lava", payment_txn_id=str(txn_id))
-    send_license_email(email, result["license_key"], plan, result["payload"]["expiry"])
-    return JSONResponse({"ok": True})
+    if event in _LAVA_REVOKE_EVENTS:
+        # Возврат/чарджбэк — отзываем актуальную Lava-лицензию этого покупателя.
+        revoked = 0
+        if email:
+            with db_conn() as conn:
+                row = conn.execute(
+                    "SELECT id FROM licenses WHERE email = ? AND payment_provider = 'lava' AND revoked = 0 "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    (email,),
+                ).fetchone()
+                if row:
+                    conn.execute("UPDATE licenses SET revoked = 1 WHERE id = ?", (row["id"],))
+                    revoked = 1
+        print(f"[license_server] Lava {event}: email={email!r} отозвано лицензий: {revoked}")
+        return JSONResponse({"ok": True, "revoked": revoked})
+
+    # payment.failed, subscription.recurring.payment.failed, subscription.cancelled
+    # и любые новые типы: ничего не делаем (при отмене подписки лицензия просто
+    # доживает до своего expiry), но обязательно 200.
+    return JSONResponse({"ok": True, "ignored": event or "unknown"})
 
 
 def _require_admin(token: Optional[str]) -> None:
