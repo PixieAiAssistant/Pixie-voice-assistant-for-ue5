@@ -298,9 +298,11 @@ p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; m
       <a class="btn btn-primary" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">
         ⬇ Download for Windows
       </a>
-      <p style="margin-top:16px; font-size:0.85rem; color:var(--text-dim);">Windows 10/11 · ~60 MB installer</p>
+      <p style="margin-top:16px; font-size:0.85rem; color:var(--text-dim);">Windows 10/11 · ~30 MB installer</p>
       <p style="margin-top:8px; font-size:0.8rem; color:var(--text-dim);">
-        Не запускается / SmartScreen "Unknown publisher"? Это ожидаемо (пока нет платного сертификата подписи кода) — нажмите "Подробнее" → "Выполнить в любом случае", или смотрите <a href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest" target="_blank" rel="noopener">все релизы на GitHub</a>.
+        Windows says <b>"Windows protected your PC"</b>? Pixie is not code-signed yet, so Windows does not recognize the publisher. Click <b>More info &rarr; Run anyway</b>.
+        Getting <b>"Error 4551"</b> (blocked by an Application Control policy)? That is Smart App Control: see the <a href="#faq">FAQ</a>.
+        All builds: <a href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest" target="_blank" rel="noopener">releases on GitHub</a>.
       </p>
       <div class="download-footer">
         <p>© 2026 Pixie Assistant. All rights reserved.</p>
@@ -337,6 +339,7 @@ p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; m
     <div class="faq-item"><h3>Can I use my license on multiple machines?</h3><p>Each license is bound to one machine (via a hardware ID). If you switch PCs, contact support via email to reset your device.</p></div>
     <div class="faq-item"><h3>Which Unreal Engine version is supported?</h3><p>Pixie Pro is built and tested for UE 5.8. Other 5.x versions may partially work, but are not officially supported.</p></div>
     <div class="faq-item"><h3>I paid but didn't receive my key — what do I do?</h3><p>Use the "Lost your key?" box — enter the email you paid with and we'll resend it instantly.</p></div>
+    <div class="faq-item"><h3>The installer fails with "Error 4551" / "blocked by an Application Control policy"</h3><p>This is Windows 11 <b>Smart App Control</b>. It blocks every app that is not code-signed, and Pixie does not have a code-signing certificate yet (we are working on it). Smart App Control has no "Run anyway" button. You can either install Pixie on another PC, or turn it off: Start â <i>Windows Security</i> â <i>App &amp; browser control</i> â <i>Smart App Control settings</i> â <i>Off</i>. Note: on many Windows versions it cannot be turned back on without reinstalling Windows, so decide for yourself. The more common blue "Windows protected your PC" screen is different â just click <i>More info â Run anyway</i>.</p></div>
   </div>
 </section>
 

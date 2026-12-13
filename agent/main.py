@@ -57,6 +57,17 @@ def _write_debug_log(exc_type, exc_value, exc_tb, context: str = ""):
         pass
 
 
+def _ui_text(key: str, fallback: str, **kw) -> str:
+    """Текст на языке интерфейса из config.json. Если локализация ещё не
+    загружается (сбой на раннем старте) — английский fallback."""
+    try:
+        from localization import _ as _loc, config_language
+        text = _loc(key, config_language(), **kw)
+        return text if text != key else fallback
+    except Exception:
+        return fallback
+
+
 def _show_error_messagebox(title: str, message: str):
     """Показывает MessageBox с ошибкой. Работает в любом режиме (console/windowed)."""
     try:
@@ -72,10 +83,10 @@ def global_exception_handler(exc_type, exc_value, exc_tb, context: str = "global
         return
     _write_debug_log(exc_type, exc_value, exc_tb, context)
     _show_error_messagebox(
-        "Pixie — ошибка",
-        f"Произошла неожиданная ошибка:\n\n"
+        _ui_text("err_title", "Pixie — error"),
+        f"{_ui_text('err_unexpected', 'An unexpected error occurred:')}\n\n"
         f"{exc_type.__name__ if exc_type else 'Unknown'}: {exc_value}\n\n"
-        f"Подробности записаны в файл:\n{DEBUG_LOG}",
+        f"{_ui_text('err_details_in', 'Details were written to:')}\n{DEBUG_LOG}",
     )
 
 
@@ -446,9 +457,12 @@ APP_LANGUAGE = APP_CONFIG.get("language", "en")
 try:
     from presets import UI_LANGUAGES as _UI_LANGUAGES
     APP_LANGUAGE_CODE = _UI_LANGUAGES.get(APP_LANGUAGE, {}).get("code", "en-US")
+    # speech_code=False: язык не поддерживается в speech_config Live API — задаём его только промптом.
+    APP_SPEECH_LANGUAGE_CODE = APP_LANGUAGE_CODE if _UI_LANGUAGES.get(APP_LANGUAGE, {}).get("speech_code", True) else None
     APP_LANGUAGE_LABEL = _UI_LANGUAGES.get(APP_LANGUAGE, {}).get("label", "English")
 except Exception:
     APP_LANGUAGE_CODE = "en-US"
+    APP_SPEECH_LANGUAGE_CODE = "en-US"
     APP_LANGUAGE_LABEL = "English"
 if APP_CONFIG.get("gemini_api_key"):
     # Строгая очистка API-ключа перед установкой в окружение
@@ -2208,18 +2222,27 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                 pass
 
 
+AGENT_READY_FILE = CONFIG_BASE_DIR / "agent_ready.txt"
+
+
+def _write_ready_marker() -> None:
+    """Сообщает дашборду, что агент подключился к Gemini и слушает.
+    Дашборд показывает анимацию загрузки, пока этого файла нет (ждёт свой PID)."""
+    try:
+        AGENT_READY_FILE.write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        pass
+
+
 async def main():
     if not os.environ.get("GEMINI_API_KEY"):
-        msg = (
-            "API-ключ Gemini не найден.\n\n"
-            "Задайте GEMINI_API_KEY одним из способов:\n"
-            "  • в переменной окружения GEMINI_API_KEY;\n"
-            "  • в config.json (поле \"gemini_api_key\") рядом с Pixie.exe;\n"
-            "  • в файле .env рядом с Pixie.exe (см. .env.example)."
+        msg = _ui_text(
+            "no_api_key_text",
+            "Gemini API key not found.\n\nOpen Settings in Pixie and paste your key into the “API key” field.",
         )
         print(f"Ошибка: {msg}")
         try:
-            ctypes.windll.user32.MessageBoxW(0, msg, "Pixie — не найден API-ключ", 0x30)  # MB_ICONWARNING
+            ctypes.windll.user32.MessageBoxW(0, msg, _ui_text("no_api_key_title", "Pixie — API key not found"), 0x30)  # MB_ICONWARNING
         except Exception:
             pass
         sys.exit(1)
@@ -2333,7 +2356,7 @@ async def main():
                 system_instruction=types.Content(parts=[types.Part.from_text(text=dynamic_instruction)]),
                 tools=tools_list,
                 speech_config=types.SpeechConfig(
-                    language_code=APP_LANGUAGE_CODE,
+                    language_code=APP_SPEECH_LANGUAGE_CODE,
                     voice_config=types.VoiceConfig(
                         prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE_NAME)
                     ),
@@ -2350,6 +2373,7 @@ async def main():
                     audio_queue = asyncio.Queue()
                     if first_connect:
                         print("\n[Система]: Пикси успешно подключена. Окно свернуто.")
+                        _write_ready_marker()
                         first_connect = False
                     else:
                         print("\n[Система]: Пикси переподключена (контекст и библиотека сохранены).")
@@ -2379,18 +2403,10 @@ async def main():
                     "getaddrinfo failed", "[errno -2]", "[errno -3]",
                     "not supported for the api use",
                 ]):
-                    geo_msg = (
-                        "Pixie не может подключиться к Gemini Live API.\n\n"
-                        "Возможные причины:\n"
-                        "  • Геоблокировка — включите VPN\n"
-                        "  • Отсутствует подключение к интернету\n"
-                        "  • Блокировка портов корпоративным/антивирусным ПО\n"
-                        "  • Неверный DNS (попробуйте 8.8.8.8 / 1.1.1.1)\n\n"
-                        "Проверьте соединение, включите VPN и нажмите OK."
-                    )
+                    geo_msg = _ui_text("conn_error_text", "Pixie can't connect to the Gemini Live API.")
                     try:
                         ctypes.windll.user32.MessageBoxW(
-                            0, geo_msg, "Pixie — ошибка подключения (1007)", 0x30  # MB_ICONWARNING
+                            0, geo_msg, _ui_text("conn_error_title", "Pixie — connection error"), 0x30  # MB_ICONWARNING
                         )
                     except Exception:
                         pass

@@ -11,15 +11,15 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 import webbrowser
 
 import customtkinter as ctk
 
 import licensing
 import ui_theme as theme
-from config_loader import load_config, update_config
-from presets import PERSONALITY_PRESETS, PROJECT_TYPES
-from localization import _ as _loc
+from config_loader import BASE_DIR, load_config, update_config
+from localization import _ as _loc, personality_label, project_label
 
 PRICING_URL = licensing.PRO_PURCHASE_URL  # единый URL покупки: сайт, раздел тарифов
 WINDOW_SIZE = "560x620"
@@ -27,6 +27,11 @@ WINDOW_SIZE = "560x620"
 # Маркер-аргумент: при запуске с этим флагом процесс является АГЕНТОМ
 # (запускается дашбордом как дочерний процесс и выполняет main()).
 AGENT_ARG = "--agent"
+
+# Агент создаёт этот файл (пишет в него PID), когда подключился к Gemini (см. main._write_ready_marker).
+AGENT_READY_FILE = BASE_DIR / "agent_ready.txt"
+LOADING_POLL_MS = 250
+LOADING_SLOW_SEC = 25
 
 
 def _is_agent_process() -> bool:
@@ -121,6 +126,9 @@ class Dashboard(ctk.CTk):
         # --- Состояние агента ---
         self._agent_proc: subprocess.Popen | None = None
         self._agent_pid: int | None = None
+        self._loading: ctk.CTkFrame | None = None
+        self._loading_started = 0.0
+        self._loading_wall_start = 0.0
 
         self.title(_loc("window_title", self._lang, name=self.data.get("assistant_name", "Pixie")))
         self.geometry(WINDOW_SIZE)
@@ -172,12 +180,10 @@ class Dashboard(ctk.CTk):
         ctk.CTkLabel(status_card, text=badge_text, font=theme.FONT_LABEL, text_color=badge_color).pack(
             anchor="w", padx=18, pady=(14, 2)
         )
-        personality_label = PERSONALITY_PRESETS.get(self.data.get("personality", ""), {}).get("label", "—")
-        project_label = PROJECT_TYPES.get(self.data.get("project_type", ""), {}).get("label", "—")
         details = _loc("details_line", self._lang,
             voice=self.data.get('voice_name', 'Aoede'),
-            personality=personality_label,
-            project=project_label,
+            personality=personality_label(self.data.get("personality", ""), self._lang),
+            project=project_label(self.data.get("project_type", ""), self._lang),
         )
         ctk.CTkLabel(
             status_card, text=details, font=theme.FONT_BODY, text_color=theme.COLOR_TEXT_DIM,
@@ -294,6 +300,10 @@ class Dashboard(ctk.CTk):
             return
 
         try:
+            AGENT_READY_FILE.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
             self._agent_proc = subprocess.Popen(
                 _agent_command(),
                 cwd=os.path.dirname(os.path.abspath(sys.argv[0])),
@@ -308,11 +318,12 @@ class Dashboard(ctk.CTk):
             return
 
         self._refresh_agent_state()
-        # Периодически проверяем, жив ли агент (для авто-возврата кнопки)
-        self._poll_agent()
+        self._show_loading()
+        self._poll_loading()
 
     def _stop_agent(self):
         """Останавливает агента (оставляет приложение активным)."""
+        self._hide_loading()
         if self._agent_pid:
             _kill_agent_tree(self._agent_pid)
         self._agent_proc = None
@@ -325,6 +336,82 @@ class Dashboard(ctk.CTk):
             self._refresh_agent_state()
             return
         self.after(2000, self._poll_agent)
+
+    # ------------------------------------------------------------------
+    # Экран загрузки: агенту нужно 5–10 с (запуск процесса, импорт, подключение
+    # к Gemini Live). Пока он не написал AGENT_READY_FILE — крутим анимацию.
+    # ------------------------------------------------------------------
+    def _show_loading(self):
+        self._hide_loading()
+        self._loading_started = time.monotonic()
+        self._loading_wall_start = time.time()
+        overlay = ctk.CTkFrame(self, fg_color=theme.COLOR_BG, corner_radius=0)
+        overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
+        box = ctk.CTkFrame(overlay, fg_color="transparent")
+        box.place(relx=0.5, rely=0.45, anchor="center")
+        self._spinner = theme.LoadingSpinner(box, size=130)
+        self._spinner.pack(pady=(0, 22))
+        self._spinner.start()
+        ctk.CTkLabel(
+            box, text=_loc("loading_title", self._lang, name=self.data.get("assistant_name", "Pixie")),
+            font=theme.FONT_TITLE, text_color=theme.COLOR_TEXT,
+        ).pack()
+        self._loading_step = ctk.CTkLabel(
+            box, text=_loc("loading_step1", self._lang), font=theme.FONT_SUBTITLE,
+            text_color=theme.COLOR_TEXT_DIM, wraplength=420, justify="center",
+        )
+        self._loading_step.pack(pady=(8, 24))
+        ctk.CTkButton(
+            box, text=_loc("stop_btn", self._lang), width=200, height=36, font=theme.FONT_SMALL,
+            corner_radius=theme.RADIUS, fg_color="transparent", border_width=1,
+            border_color=theme.COLOR_BORDER, text_color=theme.COLOR_TEXT_DIM, hover_color=theme.COLOR_ENTRY,
+            command=self._stop_agent,
+        ).pack()
+        self._loading = overlay
+
+    def _hide_loading(self):
+        if self._loading is not None:
+            try:
+                self._spinner.stop()
+                self._loading.destroy()
+            except Exception:
+                pass
+            self._loading = None
+
+    def _agent_is_ready(self) -> bool:
+        # Файл удаляется перед запуском, поэтому достаточно, что он появился после
+        # старта. PID не сравниваем: при запуске из исходников через venv на Windows
+        # python.exe — это перенаправитель, и PID агента отличается от Popen.pid.
+        try:
+            return AGENT_READY_FILE.stat().st_mtime >= self._loading_wall_start - 1
+        except OSError:
+            return False
+
+    def _poll_loading(self):
+        if self._loading is None:
+            return
+        if not self._is_agent_running():
+            # Агент завершился, не успев подключиться (нет ключа, нет сети…).
+            self._hide_loading()
+            self._refresh_agent_state()
+            self.subtitle_label.configure(text=_loc("agent_failed", self._lang))
+            return
+        if self._agent_is_ready():
+            self._hide_loading()
+            self._refresh_agent_state()
+            self._poll_agent()
+            return
+        elapsed = time.monotonic() - self._loading_started
+        if elapsed >= LOADING_SLOW_SEC:
+            step = "loading_slow"
+        elif elapsed >= 5:
+            step = "loading_step3"
+        elif elapsed >= 2:
+            step = "loading_step2"
+        else:
+            step = "loading_step1"
+        self._loading_step.configure(text=_loc(step, self._lang))
+        self.after(LOADING_POLL_MS, self._poll_loading)
 
     # ------------------------------------------------------------------
     # Settings / Exit

@@ -123,12 +123,13 @@ DEFAULT_PROVIDER = "gemini"
 DEFAULT_PERSONALITY = "witty_gamer"
 DEFAULT_PROJECT_TYPE = "ue_shooter"
 
-# Языки интерфейса/общения ассистента — 7 самых популярных языков в мире
-# (по числу носителей+изучающих), выбираются на самом первом шаге онбординга.
+# Языки интерфейса/общения ассистента, выбираются на самом первом шаге онбординга.
 # code — BCP-47 код, используется как language_code для Gemini Live speech_config.
-UI_LANGUAGES: dict[str, dict[str, str]] = {
+UI_LANGUAGES: dict[str, dict] = {
     "en": {"label": "🇬🇧 English", "code": "en-US"},
     "ru": {"label": "🇷🇺 Русский", "code": "ru-RU"},
+    # uk-UA нет в списке языков speech_config Live API — его не передаём, язык задаёт промпт.
+    "uk": {"label": "🇺🇦 Українська", "code": "uk-UA", "speech_code": False},
     "es": {"label": "🇪🇸 Español", "code": "es-ES"},
     "zh": {"label": "🇨🇳 中文", "code": "cmn-CN"},
     "hi": {"label": "🇮🇳 हिन्दी", "code": "hi-IN"},

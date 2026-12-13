@@ -49,3 +49,4 @@ agent/ue_temp_scripts/
 
 # Временная папка выкладки на VPS (deploy/remote_apply.sh).
 deploy/_upload/
+agent/agent_ready.txt

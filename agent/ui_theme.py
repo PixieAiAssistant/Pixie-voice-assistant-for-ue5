@@ -105,3 +105,78 @@ def enable_paste(entry: ctk.CTkEntry) -> None:
             menu.grab_release()
 
     target.bind("<Button-3>", _popup)
+
+
+def _hex_to_rgb(color: str) -> tuple[int, int, int]:
+    color = color.lstrip("#")
+    return int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16)
+
+
+def _blend(c1: str, c2: str, t: float) -> str:
+    """Смешивает два #rrggbb цвета: t=0 → c1, t=1 → c2."""
+    r1, g1, b1 = _hex_to_rgb(c1)
+    r2, g2, b2 = _hex_to_rgb(c2)
+    return "#%02x%02x%02x" % (
+        round(r1 + (r2 - r1) * t), round(g1 + (g2 - g1) * t), round(b1 + (b2 - b1) * t)
+    )
+
+
+def current_color(pair) -> str:
+    """Цвет (light, dark) для текущего режима CTk — для обычных tk-виджетов."""
+    if isinstance(pair, str):
+        return pair
+    return pair[1] if ctk.get_appearance_mode() == "Dark" else pair[0]
+
+
+class LoadingSpinner(tk.Canvas):
+    """Анимация загрузки: лучики по кругу, по которым бежит волна яркости.
+
+    Рисуется на обычном tk.Canvas (без картинок), поэтому не требует ассетов
+    и одинаково выглядит в светлой и тёмной теме.
+    """
+
+    RAYS = 12
+    FRAME_MS = 70
+
+    def __init__(self, master, size: int = 120, **kwargs):
+        self._bg = current_color(COLOR_BG)
+        super().__init__(master, width=size, height=size, bg=self._bg, highlightthickness=0, **kwargs)
+        self._size = size
+        self._step = 0
+        self._job = None
+        self._rays: list[int] = []
+        import math
+        center = size / 2
+        inner, outer = size * 0.20, size * 0.44
+        width = max(3, round(size / 22))
+        for i in range(self.RAYS):
+            angle = 2 * math.pi * i / self.RAYS - math.pi / 2
+            x1, y1 = center + inner * math.cos(angle), center + inner * math.sin(angle)
+            x2, y2 = center + outer * math.cos(angle), center + outer * math.sin(angle)
+            self._rays.append(self.create_line(x1, y1, x2, y2, width=width, capstyle="round", fill=self._bg))
+
+    def start(self) -> None:
+        if self._job is None:
+            self._tick()
+
+    def stop(self) -> None:
+        if self._job is not None:
+            try:
+                self.after_cancel(self._job)
+            except Exception:
+                pass
+            self._job = None
+
+    def _tick(self) -> None:
+        dim = _blend(self._bg, ACCENT, 0.18)
+        for i, ray in enumerate(self._rays):
+            # Голова волны — самый яркий луч, хвост плавно гаснет.
+            age = (self._step - i) % self.RAYS
+            t = max(0.0, 1.0 - age / (self.RAYS * 0.75))
+            self.itemconfigure(ray, fill=_blend(dim, ACCENT, t))
+        self._step = (self._step + 1) % self.RAYS
+        self._job = self.after(self.FRAME_MS, self._tick)
+
+    def destroy(self) -> None:
+        self.stop()
+        super().destroy()
