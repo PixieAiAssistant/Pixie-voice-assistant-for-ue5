@@ -17,6 +17,7 @@ pyinstaller --noconfirm --onedir --windowed --name Pixie `
   --hidden-import=config_loader `
   --hidden-import=licensing `
   --hidden-import=ue_tools `
+  --hidden-import=ue_blueprint_tools `
   --hidden-import=ue_bridge `
   --hidden-import=ue58_core `
   --hidden-import=ue_script_library `

@@ -318,8 +318,17 @@ bp = _load_blueprint(blueprint_path)
 if not bp:
     _output({"error": "Blueprint не найден", "path": blueprint_path})
 else:
-    _compile_and_save_blueprint(bp)
-    _output({"compiled": True, "path": _normalize_game_path(blueprint_path), "name": bp.get_name()})
+    _pixie = getattr(unreal, "PixieBlueprintLibrary", None)
+    if _pixie is not None:
+        # PixieBridge отдаёт настоящий лог компилятора (ошибки/предупреждения с нодами).
+        _res = json.loads(_pixie.execute(json.dumps({"cmd": "compile", "blueprint": blueprint_path})))
+        _comp = _res.get("compile") or {}
+        unreal.EditorAssetLibrary.save_asset(_normalize_game_path(blueprint_path).split(".")[0], only_if_is_dirty=False)
+        _output({"compiled": not _comp.get("errors"), "path": _normalize_game_path(blueprint_path),
+                 "name": bp.get_name(), "compile": _comp})
+    else:
+        _compile_and_save_blueprint(bp)
+        _output({"compiled": True, "path": _normalize_game_path(blueprint_path), "name": bp.get_name()})
 """
 
 OPEN_ASSET_SCRIPT = r"""

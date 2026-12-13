@@ -942,6 +942,7 @@ from ue_tools import (
     ue_attach_actor,
 )
 
+import ue_blueprint_tools
 from ue58_core import UE58_API_CHEATSHEET
 from ue_script_library import (
     build_index,
@@ -1542,7 +1543,8 @@ tools_list = [
         ),
         types.FunctionDeclaration(name="execute_unreal_python", description="Python в UE 5.8 — только после ue_* или ue_library_search. НЕ используй API 5.1-5.3!", parameters=types.Schema(type="OBJECT", properties={"script_code": types.Schema(type="STRING")}, required=["script_code"])),
         types.FunctionDeclaration(name="manage_file", description="Чтение, запись или список файлов на диске. action: write (создать/перезаписать файл с content), read (прочитать), list (список папки). Для записи кода/python-скриптов, текстовых файлов, конфигов.", parameters=types.Schema(type="OBJECT", properties={"action": types.Schema(type="STRING", description="write | read | list"), "path": types.Schema(type="STRING", description="Полный путь к файлу или папке"), "content": types.Schema(type="STRING", description="Только для write — содержимое файла")}, required=["action", "path"])),
-        types.FunctionDeclaration(name="execute_terminal_command", description="Выполнить команду в системном терминале Windows (cmd). Быстрые CLI-команды (dir, echo, git status, python -c) возвращают вывод. Для GUI-приложений (notepad, проводник, браузер) и долгих CLI-задач — запускает и сразу возвращает PID, не блокируя агента (таймаут 3с).", parameters=types.Schema(type="OBJECT", properties={"command": types.Schema(type="STRING", description="Команда для выполнения в cmd.exe (shell). Укажи полный путь, если нужно.")}, required=["command"]))
+        types.FunctionDeclaration(name="execute_terminal_command", description="Выполнить команду в системном терминале Windows (cmd). Быстрые CLI-команды (dir, echo, git status, python -c) возвращают вывод. Для GUI-приложений (notepad, проводник, браузер) и долгих CLI-задач — запускает и сразу возвращает PID, не блокируя агента (таймаут 3с).", parameters=types.Schema(type="OBJECT", properties={"command": types.Schema(type="STRING", description="Команда для выполнения в cmd.exe (shell). Укажи полный путь, если нужно.")}, required=["command"])),
+        *ue_blueprint_tools.build_declarations(types),
     ])
 ]
 
@@ -1647,8 +1649,8 @@ def _build_system_instruction() -> str:
         "- Actor transform → `ue_set_property` with RelativeLocation (this moves the root component, WARNING: this moves the character, not the camera).\n"
         "- For relative_location, relative_rotation, field_of_view, target_arm_length — `ue_set_property` will AUTO-ROUTE to the appropriate component (Camera/SpringArm), but it's safer to use `ue_set_component_property` with component_name explicitly.\n"
         "\n"
-        "BLUEPRINT / DETAILS PANEL:\n"
-        "- Open and inspect → `ue_get_blueprint_info` (path /Game/.../BP_Name).\n"
+        "BLUEPRINT / DETAILS PANEL (property values; for structure and logic see the 🧩 BLUEPRINTS section):\n"
+        "- Read Class Defaults / component property values → `ue_get_blueprint_info` (path /Game/.../BP_Name).\n"
         "- Edit a component property in a BP → `ue_set_blueprint_property` with component_name (SpringArm, Camera, ...).\n"
         "- Class Defaults → `ue_set_blueprint_property` without component_name.\n"
         "- After edits → `ue_compile_blueprint`. Open in editor → `ue_open_asset`.\n"
@@ -1665,21 +1667,12 @@ def _build_system_instruction() -> str:
         "3. apply_to='both' to change both the level instance and the Blueprint (persistently).\n"
         "4. Verify the result via `ue_list_actor_components` or `ue_inspect_properties`.\n"
         "\n"
-        "⚠️ BOUNDARIES OF WHAT PYTHON REMOTE EXECUTION CAN DO IN UE:\n"
-        "Python Remote Execution in UE5.8 works great for: reading/writing properties (Details panel), Class Defaults, "
-        "transforms, components, finding/spawning actors and assets, compiling Blueprints.\n"
-        "BUT Python CANNOT create Event Graph Blueprint logic (Tick nodes, Event BeginPlay, Branch, graph node math, etc.) — "
-        "this is an engine limitation, not a tooling one. Even if you find a CharacterMovementComponent and its Velocity via "
-        "ue_inspect_properties/CDO — that will be ONE static value at read time, not a live link like 'walk speed → camera "
-        "sway every frame'. Also, you often CANNOT reach CharacterMovementComponent on a Blueprint CDO directly via "
-        "get_editor_property by variable name — search for it first via the component-based ue_* tools "
-        "(ue_list_actor_components / ue_get_blueprint_info), not via raw Python code from memory.\n"
-        "IF the user asks for something that depends on per-frame events/input (camera sway from speed, custom animations, "
-        "custom movement mechanics, collision-based damage generation, etc.) — HONESTLY AND IMMEDIATELY explain that this "
-        "must be done via the Blueprint's own Event Graph (Tick/Event Graph nodes), and Python can only read/change static "
-        "properties. Don't try to fake it with endless repeated execute_unreal_python calls — instead offer a step-by-step "
-        "node instruction (which nodes to add, what to connect them to) so the user can do it by hand, or suggest an "
-        "alternative via the static tools available to you (e.g. fix a specific camera offset if dynamic sway isn't required).\n"
+        "⚠️ PER-FRAME / EVENT LOGIC:\n"
+        "Reading a value (e.g. CharacterMovementComponent Velocity via ue_inspect_properties) gives ONE static value, not a "
+        "live link. Anything that must react every frame or to input/collision (camera sway from speed, damage on overlap, "
+        "custom movement) is Blueprint graph logic: build it with the ue_bp_* tools (🧩 section below). Never fake it with "
+        "repeated execute_unreal_python calls — the stock Python API cannot create graph nodes.\n"
+        f"{ue_blueprint_tools.BLUEPRINT_PROMPT}\n"
         "\n"
         "Asset paths always start with /Game/. Example: /Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter.\n"
         "Read the JSON responses from tools carefully — they contain exact names, paths and before/after values.\n"
@@ -2166,6 +2159,8 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                                     call.args["script_id"],
                                     call.args.get("max_chars", 3500),
                                 )
+                            elif call.name in ue_blueprint_tools.HANDLERS:
+                                result = await _ue(ue_blueprint_tools.run_tool, call.name, dict(call.args or {}))
                             elif call.name == "execute_unreal_python": result = await execute_unreal_python(call.args["script_code"])
                             elif call.name == "manage_file": result = manage_file(call.args["action"], call.args["path"], call.args.get("content", ""))
                             elif call.name == "execute_terminal_command": result = execute_terminal_command(call.args["command"])

@@ -1,0 +1,38 @@
+# Builds the PixieBridge editor plugin for one Unreal Engine version.
+#
+#   .\build_plugin.ps1 -EngineDir "C:\Program Files\Epic Games\UE_5.8"
+#
+# Output: ue_plugin\Packaged\UE_<major.minor>\PixieBridge  (binaries for Win64)
+# The installer bundles everything under ue_plugin\Packaged into {app}\ue_plugin, and
+# the voice command "install the plugin" (ue_bp_manage action=install_plugin) copies the
+# matching version into the user's project\Plugins folder.
+#
+# Requirements: that engine version installed + Visual Studio with the C++ game workload.
+# Run it once per supported engine version (5.6, 5.7, 5.8, ...).
+
+param(
+    [Parameter(Mandatory = $true)][string]$EngineDir
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$uplugin = Join-Path $root "PixieBridge\PixieBridge.uplugin"
+$versionFile = Join-Path $EngineDir "Engine\Build\Build.version"
+$uat = Join-Path $EngineDir "Engine\Build\BatchFiles\RunUAT.bat"
+
+if (-not (Test-Path $versionFile)) { throw "Not an Unreal Engine folder: $EngineDir" }
+$build = Get-Content $versionFile -Raw | ConvertFrom-Json
+$version = "$($build.MajorVersion).$($build.MinorVersion)"
+$out = Join-Path $root "Packaged\UE_$version\PixieBridge"
+
+Write-Host "Building PixieBridge for UE $version -> $out" -ForegroundColor Cyan
+if (Test-Path $out) { Remove-Item -Recurse -Force $out }
+
+& $uat BuildPlugin "-Plugin=$uplugin" "-Package=$out" "-TargetPlatforms=Win64"
+if ($LASTEXITCODE -ne 0) { throw "BuildPlugin failed with exit code $LASTEXITCODE" }
+
+# Intermediate files are not needed at runtime and only bloat the installer.
+Remove-Item -Recurse -Force (Join-Path $out "Intermediate") -ErrorAction SilentlyContinue
+Get-ChildItem $out -Recurse -Filter *.pdb | Remove-Item -Force
+
+Write-Host "Done: $out" -ForegroundColor Green

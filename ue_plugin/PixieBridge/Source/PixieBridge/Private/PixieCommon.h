@@ -1,0 +1,92 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
+#include "EdGraph/EdGraphNode.h"
+#include "EdGraph/EdGraphPin.h"
+#include "Runtime/Launch/Resources/Version.h"
+
+// Engine-version gate. All API differences between engine versions live behind this macro,
+// so supporting another UE version means touching only the #if branches, never the protocol.
+#define PIXIE_UE_AT_LEAST(Major, Minor) \
+	(ENGINE_MAJOR_VERSION > (Major) || (ENGINE_MAJOR_VERSION == (Major) && ENGINE_MINOR_VERSION >= (Minor)))
+
+class UBlueprint;
+class UEdGraph;
+class UEdGraphNode;
+class UClass;
+class UScriptStruct;
+class UEnum;
+class UFunction;
+
+using FPixieJson = TSharedPtr<FJsonObject>;
+
+namespace Pixie
+{
+	// Bump when the JSON protocol changes in a way the Python side must know about.
+	constexpr int32 ApiVersion = 1;
+
+	// ---------- JSON ----------
+	FPixieJson MakeOk();
+	FPixieJson MakeError(const FString& Message, const TArray<FString>& Hints = TArray<FString>());
+	bool IsError(const FPixieJson& Obj);
+	FString ToJsonString(const FPixieJson& Obj);
+	FPixieJson ParseJson(const FString& Text);
+
+	FString GetStr(const FPixieJson& Obj, const FString& Key, const FString& Default = FString());
+	bool GetBool(const FPixieJson& Obj, const FString& Key, bool Default = false);
+	bool HasBool(const FPixieJson& Obj, const FString& Key);
+	int32 GetInt(const FPixieJson& Obj, const FString& Key, int32 Default = 0);
+	void SetStrings(const FPixieJson& Obj, const FString& Key, const TArray<FString>& Values);
+	/** JSON value (string/number/bool/array) -> plain string; arrays are joined with commas. */
+	FString JsonValueToString(const TSharedPtr<FJsonValue>& Value);
+
+	// ---------- Names ----------
+	/** Lower-case, without spaces/underscores: "Print String" == "print_string" == "PrintString". */
+	FString Normalize(const FString& In);
+	/** Closest candidates by normalized substring/prefix match, for "did you mean" hints. */
+	TArray<FString> Suggest(const FString& Query, const TArray<FString>& Candidates, int32 Max = 8);
+
+	// ---------- Assets / types ----------
+	UBlueprint* LoadBlueprint(const FString& Path, FString& OutError);
+	UClass* ResolveClass(const FString& Name, UClass* RequiredBase = nullptr);
+	UScriptStruct* ResolveStruct(const FString& Name);
+	UEnum* ResolveEnum(const FString& Name);
+	UObject* ResolveAssetObject(const FString& Path);
+
+	/**
+	 * "bool" | "int" | "int64" | "float" | "double" | "byte" | "name" | "string" | "text"
+	 * "vector" | "vector2d" | "rotator" | "transform" | "linearcolor" | "color"
+	 * "object:Actor" | "class:Actor" | "softobject:Texture2D" | "softclass:Actor"
+	 * "struct:HitResult" | "enum:EMovementMode" | "interface:MyInterface"
+	 * "array<T>" | "set<T>" | "map<K,V>" | "T[]"
+	 * A bare unknown word is tried as struct, then class (object reference), then enum.
+	 */
+	bool ParsePinType(const FString& TypeString, FEdGraphPinType& OutType, FString& OutError);
+	FString PinTypeToString(const FEdGraphPinType& Type);
+
+	/** Converts a JSON value into UE export-text for a property of this type: [1,2,3] -> (X=1,Y=2,Z=3). */
+	FString JsonToPropertyText(const TSharedPtr<FJsonValue>& Value, const FEdGraphPinType& Type);
+
+	// ---------- Graphs / nodes / pins ----------
+	TArray<UEdGraph*> GetAllGraphs(UBlueprint* Blueprint);
+	UEdGraph* FindGraph(UBlueprint* Blueprint, const FString& Name);
+	FString GraphKind(UBlueprint* Blueprint, UEdGraph* Graph);
+	TArray<FString> GraphNames(UBlueprint* Blueprint);
+
+	/** Short, stable node id: first 8 hex chars of NodeGuid. */
+	FString NodeId(const UEdGraphNode* Node);
+	FString NodeTitle(const UEdGraphNode* Node);
+	FString NodeKind(const UEdGraphNode* Node);
+	/** Finds a node by id prefix (>= 4 chars) inside one graph. */
+	UEdGraphNode* FindNodeById(UEdGraph* Graph, const FString& Id, FString& OutError);
+
+	FString PinLabel(const UEdGraphPin* Pin);
+	/** Pin by name, display name or alias (exec/in, then/out, return, true/false). */
+	UEdGraphPin* FindPin(UEdGraphNode* Node, const FString& Name, EEdGraphPinDirection PreferredDirection = EGPD_MAX);
+	TArray<FString> PinNames(const UEdGraphNode* Node);
+
+	FPixieJson PinToJson(const UEdGraphPin* Pin);
+	FPixieJson NodeToJson(const UEdGraphNode* Node);
+}

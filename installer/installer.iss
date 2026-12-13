@@ -92,6 +92,11 @@ Source: "{#SourceDist}\Pixie\*"; DestDir: "{app}"; Flags: ignoreversion recurses
 ; guard на уровне licensing.is_pro_active() блокирует доступ без подписки).
 Source: "{#SourcePython}\ue58_recipes\*"; DestDir: "{app}\ue58_recipes"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+; PixieBridge — editor-плагин UE для правки графов Blueprint. Собранные версии
+; (ue_plugin\Packaged\UE_<версия>\PixieBridge) кладутся в {app}\ue_plugin, откуда
+; инструмент ue_bp_manage action=install_plugin копирует их в проект пользователя.
+Source: "..\ue_plugin\Packaged\*"; DestDir: "{app}\ue_plugin"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+
 ; Публичный ключ RSA — обязателен, приватный НИКОГДА не должен сюда попадать.
 Source: "{#SourcePython}\public_key.pem"; DestDir: "{app}"; Flags: ignoreversion; Check: FileExists(ExpandConstant('{#SourcePython}\public_key.pem'))
 
