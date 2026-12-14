@@ -19,6 +19,8 @@ public class PixieBridge : ModuleRules
 			"BlueprintGraph", // UK2Node_*, UEdGraphSchema_K2
 			"Json",
 			"InputCore",      // FKey for input_key nodes
+			"EnhancedInput",        // UInputAction
+			"InputBlueprintNodes",  // UK2Node_EnhancedInputAction (enhanced_input nodes)
 			"Slate",
 			"SlateCore",
 		});

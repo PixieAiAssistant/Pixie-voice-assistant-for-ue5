@@ -21,7 +21,7 @@ import json
 from typing import Any, Callable
 
 import licensing
-from ue_bridge import _normalize_ue_output, _payload_error_from_text, get_bridge
+from ue_bridge import UNDO_TITLE, _needs_plain_run, _normalize_ue_output, _payload_error_from_text, format_failure, get_bridge
 from ue_tools import _prepare_script
 
 _OUTPUT_LIMIT = 20000
@@ -410,16 +410,21 @@ else:
 # ---------------------------------------------------------------------------
 
 
-def _run(script: str, **kwargs: Any) -> str:
-    """Выполняет скрипт в UE и форматирует ответ (лимит больше, чем у общих инструментов)."""
+def _run(script: str, _transact: bool = True, **kwargs: Any) -> str:
+    """Выполняет скрипт в UE и форматирует ответ (лимит больше, чем у общих инструментов).
+
+    _transact=False — для вызовов плагина: плагин сам открывает отменяемую транзакцию
+    с заголовком undo_title, внешняя обёртка ему не нужна.
+    """
     prepared = _prepare_script(_helpers() + "\n" + script, kwargs)
+    # Решаем по самому скрипту: в общих хелперах есть save_asset, но вызываются они не всегда.
+    transact = _transact and not _needs_plain_run(script)
     try:
-        data = get_bridge().run(prepared)
+        data = get_bridge().run(prepared, transact=transact)
     except Exception as exc:
         return f"❌ Ошибка UE5: {exc}"
     if not data.get("success", True):
-        err = data.get("result") or data.get("output") or "неизвестная ошибка"
-        return f"❌ Скрипт в UE5 завершился с ошибкой:\n{str(err)[:_OUTPUT_LIMIT]}"
+        return format_failure(data, _OUTPUT_LIMIT)
 
     text = _normalize_ue_output(data.get("output") if data.get("output") is not None else data.get("result", ""))
     if not text:
@@ -456,7 +461,11 @@ def _compile_errors(text: str) -> list[str]:
 
 
 def _plugin(request: dict[str, Any], save_after: bool = False) -> str:
-    return _run(PLUGIN_CALL_SCRIPT, request_json=json.dumps(request, ensure_ascii=False), save_after=save_after)
+    title = UNDO_TITLE.get()
+    if title and "undo_title" not in request:
+        request = {**request, "undo_title": title}
+    return _run(PLUGIN_CALL_SCRIPT, _transact=False, request_json=json.dumps(request, ensure_ascii=False),
+                save_after=save_after)
 
 
 def _s(args: dict, key: str, default: str = "") -> str:

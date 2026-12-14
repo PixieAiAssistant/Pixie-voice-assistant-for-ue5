@@ -148,6 +148,12 @@ static FString NumberToString(double Number)
 	return FString::SanitizeFloat(Number);
 }
 
+FText UndoTitle(const FPixieJson& Req, const FText& Default)
+{
+	const FString Title = GetStr(Req, TEXT("undo_title")).TrimStartAndEnd();
+	return Title.IsEmpty() ? Default : FText::FromString(Title.Left(200));
+}
+
 FString JsonValueToString(const TSharedPtr<FJsonValue>& Value)
 {
 	if (!Value.IsValid())

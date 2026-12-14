@@ -28,6 +28,8 @@
 #include "K2Node_ExecutionSequence.h"
 #include "K2Node_IfThenElse.h"
 #include "K2Node_InputKey.h"
+#include "K2Node_EnhancedInputAction.h"
+#include "InputAction.h"
 #include "K2Node_MacroInstance.h"
 #include "K2Node_MakeStruct.h"
 #include "K2Node_Self.h"
@@ -857,6 +859,32 @@ UEdGraphNode* AddNode(FEditContext& Ctx, const FPixieJson& Op, FString& OutError
 		}
 		Node = CreateNode<UK2Node_InputKey>(Graph, [Key](UK2Node_InputKey* N) { N->InputKey = Key; });
 	}
+	else if (Kind == TEXT("enhancedinput") || Kind == TEXT("enhancedinputaction") || Kind == TEXT("inputaction"))
+	{
+		// Enhanced Input event (UE 5): exec pins Triggered / Started / Ongoing / Canceled / Completed + ActionValue.
+		const FString Path = GetStr(Op, TEXT("action"));
+		const UInputAction* Action = Cast<UInputAction>(ResolveAssetObject(Path));
+		if (!Action)
+		{
+			OutError = FString::Printf(TEXT("Input Action '%s' not found: pass its /Game/... path (find it with ue_find_assets class_filter=InputAction, or create it with ue_input action=create_action)"), *Path);
+			return nullptr;
+		}
+		// The engine allows one event node per action in a Blueprint graph: reuse it.
+		for (UEdGraphNode* Existing : Graph->Nodes)
+		{
+			UK2Node_EnhancedInputAction* Found = Cast<UK2Node_EnhancedInputAction>(Existing);
+			if (Found && Found->InputAction == Action)
+			{
+				Node = Found;
+				bExisting = true;
+				break;
+			}
+		}
+		if (!Node)
+		{
+			Node = CreateNode<UK2Node_EnhancedInputAction>(Graph, [Action](UK2Node_EnhancedInputAction* N) { N->InputAction = Action; });
+		}
+	}
 	else if (Kind == TEXT("spawnactor"))
 	{
 		UClass* Class = ResolveClass(GetStr(Op, TEXT("class")), AActor::StaticClass());
@@ -936,7 +964,7 @@ UEdGraphNode* AddNode(FEditContext& Ctx, const FPixieJson& Op, FString& OutError
 		OutError = FString::Printf(TEXT("unknown node kind '%s'"), *GetStr(Op, TEXT("kind")));
 		OutHints = { TEXT("call_function"), TEXT("event"), TEXT("custom_event"), TEXT("component_event"), TEXT("variable_get"),
 			TEXT("variable_set"), TEXT("branch"), TEXT("sequence"), TEXT("cast"), TEXT("macro"), TEXT("self"), TEXT("make_struct"),
-			TEXT("break_struct"), TEXT("input_key"), TEXT("spawn_actor"), TEXT("call_dispatcher"), TEXT("bind_dispatcher"), TEXT("comment") };
+			TEXT("break_struct"), TEXT("input_key"), TEXT("enhanced_input"), TEXT("spawn_actor"), TEXT("call_dispatcher"), TEXT("bind_dispatcher"), TEXT("comment") };
 		return nullptr;
 	}
 
@@ -1098,6 +1126,7 @@ const FSpecialNode SpecialNodes[] = {
 	{ TEXT("variable_set"), TEXT("Set <variable>"), TEXT("set variable write assign value"), TEXT("{\"kind\":\"variable_set\",\"variable\":\"Health\"}") },
 	{ TEXT("spawn_actor"), TEXT("Spawn Actor from Class"), TEXT("spawn actor create instantiate"), TEXT("{\"kind\":\"spawn_actor\",\"class\":\"/Game/BP/BP_Bullet\"}") },
 	{ TEXT("input_key"), TEXT("Input key event"), TEXT("input key keyboard press release mouse button"), TEXT("{\"kind\":\"input_key\",\"key\":\"SpaceBar\"}") },
+	{ TEXT("enhanced_input"), TEXT("Enhanced Input action event"), TEXT("enhanced input action ia triggered started completed mapping"), TEXT("{\"kind\":\"enhanced_input\",\"action\":\"/Game/Input/IA_Jump\"}") },
 	{ TEXT("make_struct"), TEXT("Make <Struct>"), TEXT("make struct construct build"), TEXT("{\"kind\":\"make_struct\",\"struct\":\"HitResult\"}") },
 	{ TEXT("break_struct"), TEXT("Break <Struct>"), TEXT("break struct split members"), TEXT("{\"kind\":\"break_struct\",\"struct\":\"HitResult\"}") },
 	{ TEXT("call_dispatcher"), TEXT("Call event dispatcher"), TEXT("call dispatcher broadcast delegate event"), TEXT("{\"kind\":\"call_dispatcher\",\"dispatcher\":\"OnDied\"}") },
@@ -1354,7 +1383,7 @@ FPixieJson PixieCmd::EditGraph(const FPixieJson& Req)
 	const bool bCompile = GetBool(Req, TEXT("compile"), true);
 	// Test hook: exercise the private-transaction path even inside a full editor.
 	const bool bForcePrivate = GetBool(Req, TEXT("debug_private_undo"), false);
-	const FText Title = LOCTEXT("PixieEditGraph", "Pixie: edit Blueprint graph");
+	const FText Title = UndoTitle(Req, LOCTEXT("PixieEditGraph", "Pixie: edit Blueprint graph"));
 
 	FEditContext Ctx;
 	Ctx.Blueprint = Blueprint;

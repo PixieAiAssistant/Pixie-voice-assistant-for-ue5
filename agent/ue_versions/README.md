@@ -14,13 +14,20 @@ ue_versions/
                     в git не хранится, в установщик попадает)
 ```
 
+Python-хелперы, которые Pixie добавляет к каждому скрипту (`agent/ue58_core.py`), — код,
+а не данные, поэтому они лежат рядом с агентом; какая версия каким модулем пользуется,
+записано в `ue_versions.HELPER_MODULES`.
+
 ## Как добавить новую версию (например, 5.7)
 
 1. Создайте папку `ue_versions/5.7`.
 2. Напишите `cheatsheet.md` и `errors.md` для этой версии. Не копируйте их из 5.8 вслепую:
    API отличается, и именно на этом Pixie путалась раньше.
 3. Положите в `recipes/` рецепты, проверенные именно на 5.7.
-4. Соберите плагин: `ue_plugin\build_plugin.ps1 -EngineDir "C:\Program Files\Epic Games\UE_5.7"`.
+4. Если Python API версии отличается, скопируйте `agent/ue58_core.py` в `agent/ue57_core.py`,
+   поправьте и впишите в `HELPER_MODULES` (и в `--hidden-import` в build.ps1 / build.yml).
+   Без своего модуля версия берёт хелперы ближайшей более старой версии.
+5. Соберите плагин: `ue_plugin\build_plugin.ps1 -EngineDir "C:\Program Files\Epic Games\UE_5.7"`.
    Он сам положит результат в `ue_versions/5.7/plugin/PixieBridge`.
 
 Версия появится в выпадающем списке приложения, как только в её папке будет `cheatsheet.md`.

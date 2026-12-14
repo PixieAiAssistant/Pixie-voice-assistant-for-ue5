@@ -556,7 +556,7 @@ FPixieJson PixieCmd::Variables(const FPixieJson& Req)
 
 	// ---- apply ----
 	{
-		FAtomicEdit Edit(LOCTEXT("PixieVariables", "Pixie: edit Blueprint variable"));
+		FAtomicEdit Edit(UndoTitle(Req, LOCTEXT("PixieVariables", "Pixie: edit Blueprint variable")));
 		Blueprint->Modify();
 		if (bAdd)
 		{
@@ -640,7 +640,7 @@ FPixieJson PixieCmd::Functions(const FPixieJson& Req)
 	}
 
 	FPixieJson Result = MakeOk();
-	FAtomicEdit Edit(LOCTEXT("PixieFunctions", "Pixie: edit Blueprint function"));
+	FAtomicEdit Edit(UndoTitle(Req, LOCTEXT("PixieFunctions", "Pixie: edit Blueprint function")));
 	Blueprint->Modify();
 
 	UEdGraph* Graph = nullptr;
@@ -816,7 +816,7 @@ FPixieJson PixieCmd::Interfaces(const FPixieJson& Req)
 		{
 			return ErrorJson(FString::Printf(TEXT("interface '%s' not found (Blueprint interfaces: pass the /Game/... path)"), *GetStr(Req, TEXT("interface"))));
 		}
-		FAtomicEdit Edit(LOCTEXT("PixieInterfaces", "Pixie: edit Blueprint interfaces"));
+		FAtomicEdit Edit(UndoTitle(Req, LOCTEXT("PixieInterfaces", "Pixie: edit Blueprint interfaces")));
 		Blueprint->Modify();
 #if PIXIE_UE_AT_LEAST(5, 1)
 		const auto InterfaceId = Interface->GetClassPathName();

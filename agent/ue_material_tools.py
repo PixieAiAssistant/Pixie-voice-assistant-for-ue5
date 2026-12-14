@@ -1,0 +1,585 @@
+"""Голосовая работа с материалами: граф нод материала и Material Instance.
+
+Тот же принцип, что у Blueprint (ue_blueprint_tools.py):
+* только реальные имена: класс ноды, вход, выход, свойство и выход материала проверяются по живому
+  движку ДО изменений, при ошибке возвращаются реальные варианты;
+* правка — один атомарный пакет ops: сначала проверяется весь пакет, потом применяется; если что-то
+  сломалось посреди применения, созданные ноды удаляются, остальное откатывает транзакция редактора;
+* весь пакет — одна отменяемая правка («Pixie #N: …», отмена голосом/кнопкой/Ctrl+Z).
+Плагин PixieBridge для материалов не нужен: всё делает стандартный MaterialEditingLibrary (UE 5.x).
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable
+
+import licensing
+from ue_blueprint_tools import _json_value, _run, _s
+
+_HELPERS = r'''
+MEL = unreal.MaterialEditingLibrary
+
+_MAT_OUTPUTS = {
+    "basecolor": "MP_BASE_COLOR", "metallic": "MP_METALLIC", "specular": "MP_SPECULAR",
+    "roughness": "MP_ROUGHNESS", "anisotropy": "MP_ANISOTROPY", "emissive": "MP_EMISSIVE_COLOR",
+    "emissivecolor": "MP_EMISSIVE_COLOR", "opacity": "MP_OPACITY", "opacitymask": "MP_OPACITY_MASK",
+    "normal": "MP_NORMAL", "tangent": "MP_TANGENT", "worldpositionoffset": "MP_WORLD_POSITION_OFFSET",
+    "subsurfacecolor": "MP_SUBSURFACE_COLOR", "ambientocclusion": "MP_AMBIENT_OCCLUSION",
+    "refraction": "MP_REFRACTION", "materialattributes": "MP_MATERIAL_ATTRIBUTES",
+}
+_MAT_OUTPUT_NAMES = ["BaseColor", "Metallic", "Specular", "Roughness", "Anisotropy", "EmissiveColor", "Opacity",
+                     "OpacityMask", "Normal", "Tangent", "WorldPositionOffset", "SubsurfaceColor",
+                     "AmbientOcclusion", "Refraction", "MaterialAttributes"]
+
+
+def _mnorm(text):
+    return re.sub(r"[\s_\-.]", "", str(text or "")).lower()
+
+
+def _close(name, pool, n=8):
+    import difflib
+    low = _mnorm(name)
+    hits = [p for p in pool if low and (low in _mnorm(p) or _mnorm(p) in low)]
+    hits.sort(key=lambda p: (abs(len(p) - len(name)), p))
+    for p in difflib.get_close_matches(name, pool, n=n, cutoff=0.55):
+        if p not in hits:
+            hits.insert(0, p)
+    return hits[:n]
+
+
+def _expr_classes():
+    out = {}
+    for name in dir(unreal):
+        if name.startswith("MaterialExpression") and len(name) > len("MaterialExpression"):
+            obj = getattr(unreal, name, None)
+            if isinstance(obj, type):
+                out[name[len("MaterialExpression"):]] = obj
+    return out
+
+
+def _expr_class(kind):
+    classes = _expr_classes()
+    key = str(kind or "").strip()
+    if key.startswith("MaterialExpression"):
+        key = key[len("MaterialExpression"):]
+    for short, cls in classes.items():
+        if _mnorm(short) == _mnorm(key):
+            return short, cls, None
+    return None, None, _close(key, list(classes))
+
+
+def _load_material(path):
+    p = _normalize_game_path(path)
+    if not unreal.EditorAssetLibrary.does_asset_exist(p):
+        return None
+    return unreal.EditorAssetLibrary.load_asset(p)
+
+
+def _node_id(expr):
+    name = expr.get_name()
+    return name[len("MaterialExpression"):] if name.startswith("MaterialExpression") else name
+
+
+def _editor_props(cls):
+    """Имена редактируемых свойств ноды из документации класса (строки ``name`` (type))."""
+    doc = getattr(cls, "__doc__", "") or ""
+    return sorted(set(re.findall(r"- ``([a-z0-9_]+)`` \(", doc)))
+
+
+def _plain(value):
+    if isinstance(value, (bool, int, float, str)) or value is None:
+        return value
+    for attrs in (("r", "g", "b", "a"), ("x", "y", "z", "w"), ("x", "y", "z"), ("x", "y")):
+        if all(hasattr(value, a) for a in attrs):
+            try:
+                return [round(float(getattr(value, a)), 4) for a in attrs]
+            except Exception:
+                break
+    if isinstance(value, unreal.Object):
+        return value.get_path_name()
+    if isinstance(value, unreal.Name) or isinstance(value, unreal.Text):
+        return str(value)
+    return str(value)
+
+
+_INTERESTING = ("parameter_name", "default_value", "r", "constant", "const_a", "const_b", "texture",
+                "group", "desc", "coordinate_index", "u_tiling", "v_tiling", "sampler_type", "code",
+                "input_name", "output_type", "function")
+
+
+def _expr_info(material, expr):
+    info = {"id": _node_id(expr), "kind": expr.get_class().get_name().replace("MaterialExpression", "")}
+    try:
+        info["pos"] = list(MEL.get_material_expression_node_position(expr))
+    except Exception:
+        pass
+    props = {}
+    for prop in _INTERESTING:
+        try:
+            props[prop] = _plain(expr.get_editor_property(prop))
+        except Exception:
+            pass
+    if props:
+        info["props"] = props
+    try:
+        names = [str(n) for n in MEL.get_material_expression_input_names(expr)]
+        sources = MEL.get_inputs_for_material_expression(material, expr)
+        inputs = []
+        for i, name in enumerate(names):
+            src = sources[i] if i < len(sources) else None
+            row = {"name": name}
+            if src is not None:
+                out_name = ""
+                try:
+                    out_name = str(MEL.get_input_node_output_name_for_material_expression(expr, src) or "")
+                except Exception:
+                    pass
+                row["from"] = _node_id(src) + ("." + out_name if out_name else "")
+            inputs.append(row)
+        info["inputs"] = inputs
+    except Exception:
+        pass
+    try:
+        outs = [str(n) for n in MEL.get_material_expression_output_names(expr)]
+        if outs and outs != [""]:
+            info["outputs"] = outs
+    except Exception:
+        pass
+    return info
+
+
+def _mi_params(mi, with_values=True):
+    """Параметры Material Instance: {имя: {type, value}}. Явные вызовы по типам: перебор функций движка
+    в словаре с подавлением исключений в 5.8 приводил к падению редактора при сборке мусора."""
+    out = {}
+    for name in MEL.get_scalar_parameter_names(mi):
+        value = round(float(MEL.get_material_instance_scalar_parameter_value(mi, name)), 4) if with_values else None
+        out[str(name)] = {"type": "scalar", "value": value}
+    for name in MEL.get_vector_parameter_names(mi):
+        value = None
+        if with_values:
+            c = MEL.get_material_instance_vector_parameter_value(mi, name)
+            value = [round(c.r, 4), round(c.g, 4), round(c.b, 4), round(c.a, 4)]
+        out[str(name)] = {"type": "vector", "value": value}
+    for name in MEL.get_texture_parameter_names(mi):
+        value = None
+        if with_values:
+            tex = MEL.get_material_instance_texture_parameter_value(mi, name)
+            value = tex.get_path_name().split(".")[0] if tex else None
+        out[str(name)] = {"type": "texture", "value": value}
+    for name in MEL.get_static_switch_parameter_names(mi):
+        value = bool(MEL.get_material_instance_static_switch_parameter_value(mi, name)) if with_values else None
+        out[str(name)] = {"type": "switch", "value": value}
+    return out
+
+
+def _material_outputs(material):
+    out = {}
+    for name in _MAT_OUTPUT_NAMES:
+        prop = getattr(unreal.MaterialProperty, _MAT_OUTPUTS[_mnorm(name)], None)
+        if prop is None:
+            continue
+        try:
+            node = MEL.get_material_property_input_node(material, prop)
+        except Exception:
+            node = None
+        if node is not None:
+            pin = ""
+            try:
+                pin = str(MEL.get_material_property_input_node_output_name(material, prop) or "")
+            except Exception:
+                pass
+            out[name] = _node_id(node) + ("." + pin if pin else "")
+    return out
+
+
+def _convert(current, raw):
+    """Значение от модели -> тип текущего свойства (цвет, вектор, ассет, число, имя)."""
+    if isinstance(raw, str) and raw.startswith("/"):
+        asset = unreal.EditorAssetLibrary.load_asset(_normalize_game_path(raw))
+        if asset is None:
+            raise ValueError("asset not found: " + raw)
+        return asset
+    if isinstance(current, unreal.LinearColor) and isinstance(raw, (list, tuple)):
+        vals = [float(v) for v in raw] + [1.0] * (4 - len(raw))
+        return unreal.LinearColor(*vals[:4])
+    if isinstance(current, unreal.Vector) and isinstance(raw, (list, tuple)):
+        return unreal.Vector(*[float(v) for v in raw][:3])
+    if isinstance(current, bool):
+        return bool(raw) if not isinstance(raw, str) else raw.strip().lower() in ("1", "true", "yes", "on")
+    if isinstance(current, float):
+        return float(raw)
+    if isinstance(current, int) and not isinstance(current, bool):
+        return int(raw)
+    if isinstance(current, unreal.Name):
+        return unreal.Name(str(raw))
+    if isinstance(current, (unreal.EnumBase,)) and isinstance(raw, str):
+        member = getattr(type(current), raw.upper(), None)
+        if member is None:
+            raise ValueError("enum value %s not found. Real: %s" % (raw, ", ".join(
+                n for n in dir(type(current)) if n.isupper())))
+        return member
+    return raw
+
+
+def _set_props(expr, props):
+    cls = type(expr)
+    for name, raw in (props or {}).items():
+        try:
+            current = expr.get_editor_property(name)
+        except Exception:
+            raise ValueError("node %s has no property '%s'. Real properties: %s"
+                             % (_node_id(expr), name, ", ".join(_close(name, _editor_props(cls)) or _editor_props(cls)[:25])))
+        expr.set_editor_property(name, _convert(current, raw))
+'''
+
+READ_SCRIPT = r'''
+material = _load_material(material_path)
+if material is None:
+    _output({"error": "Материал не найден: " + _normalize_game_path(material_path) + " (найди путь через ue_find_assets class_filter=Material)"})
+elif isinstance(material, unreal.MaterialInstance):
+    params = _mi_params(material)
+    parent = material.get_editor_property("parent")
+    _output({"instance": material.get_path_name().split(".")[0], "parent": parent.get_path_name().split(".")[0] if parent else None,
+             "parameters": params})
+else:
+    exprs = list(MEL.get_material_expressions(material))
+    nodes = [_expr_info(material, e) for e in exprs]
+    _output({"material": material.get_path_name().split(".")[0], "node_count": len(nodes),
+             "outputs": _material_outputs(material), "nodes": nodes[int(offset):int(offset) + int(limit)]})
+'''
+
+FIND_SCRIPT = r'''
+classes = _expr_classes()
+q = _mnorm(query)
+words = [_mnorm(w) for w in str(query or "").split() if w.strip()]
+rows = []
+for short, cls in classes.items():
+    n = _mnorm(short)
+    if all(w in n for w in words) or (q and q in n):
+        rows.append((0 if n == q else 1, len(short), short, cls))
+rows.sort()
+out = []
+for _, _, short, cls in rows[:int(limit)]:
+    item = {"kind": short, "properties": _editor_props(cls)[:12]}
+    doc = " ".join((cls.__doc__ or "").split())[:140]
+    if doc:
+        item["doc"] = doc
+    out.append(item)
+if not out:
+    _output({"error": "Нет нод материала по запросу '%s'. Похожие: %s" % (query, ", ".join(_close(query, list(classes))))})
+else:
+    _output({"nodes": out, "material_outputs": _MAT_OUTPUT_NAMES,
+             "note": "inputs of a node are listed by ue_material_read after it is created"})
+'''
+
+CREATE_SCRIPT = r'''
+path = _normalize_game_path(asset_path)
+if unreal.EditorAssetLibrary.does_asset_exist(path):
+    _output({"error": "Ассет уже существует: " + path})
+elif "/" not in path.strip("/"):
+    _output({"error": "Укажи путь вида /Game/Materials/M_Name"})
+else:
+    folder, name = path.rsplit("/", 1)
+    tools = unreal.AssetToolsHelpers.get_asset_tools()
+    if parent_path:
+        parent = _load_material(parent_path)
+        if parent is None or not isinstance(parent, unreal.MaterialInterface):
+            _output({"error": "Родительский материал не найден: " + str(parent_path)})
+        else:
+            factory = unreal.MaterialInstanceConstantFactoryNew()
+            mi = tools.create_asset(name, folder, unreal.MaterialInstanceConstant, factory)
+            MEL.set_material_instance_parent(mi, parent)
+            MEL.update_material_instance(mi)
+            unreal.EditorAssetLibrary.save_asset(path, only_if_is_dirty=False)
+            _output({"created_instance": path, "parent": parent.get_path_name().split(".")[0]})
+    else:
+        m = tools.create_asset(name, folder, unreal.Material, unreal.MaterialFactoryNew())
+        unreal.EditorAssetLibrary.save_asset(path, only_if_is_dirty=False)
+        _output({"created_material": path})
+'''
+
+EDIT_SCRIPT = r'''
+material = _load_material(material_path)
+ops = json.loads(ops_json)
+if material is None:
+    _output({"error": "Материал не найден: " + _normalize_game_path(material_path)})
+elif isinstance(material, unreal.MaterialInstance):
+    # Инстанс: только параметры.
+    errors, done = [], []
+    names = {n: p["type"] for n, p in _mi_params(material, with_values=False).items()}
+    params = {}
+    for op in ops:
+        if op.get("op") != "set_param":
+            errors.append("Material Instance accepts only op=set_param {name, value}")
+        else:
+            params[str(op.get("name"))] = op.get("value")
+    for name, value in params.items():
+        if name not in names:
+            errors.append("parameter '%s' not found. Real parameters: %s" % (name, ", ".join(names) or "(none: add parameter nodes to the parent material)"))
+    if errors:
+        _output({"error": "Nothing changed: " + " | ".join(errors)})
+    else:
+        material.modify()   # без этого правка не попадает в историю отмены
+        for name, value in params.items():
+            kind = names[name]
+            if kind == "scalar":
+                MEL.set_material_instance_scalar_parameter_value(material, name, float(value))
+            elif kind == "vector":
+                vals = [float(v) for v in value] + [1.0] * (4 - len(value))
+                MEL.set_material_instance_vector_parameter_value(material, name, unreal.LinearColor(*vals[:4]))
+            elif kind == "texture":
+                tex = unreal.EditorAssetLibrary.load_asset(_normalize_game_path(value))
+                MEL.set_material_instance_texture_parameter_value(material, name, tex)
+            else:
+                MEL.set_material_instance_static_switch_parameter_value(material, name, bool(value))
+            done.append(name)
+        MEL.update_material_instance(material)
+        saved = unreal.EditorAssetLibrary.save_asset(material.get_path_name().split(".")[0], only_if_is_dirty=False)
+        _output({"instance": material.get_path_name().split(".")[0], "set": done, "saved": bool(saved)})
+else:
+    existing = {_node_id(e): e for e in MEL.get_material_expressions(material)}
+    refs = {}
+    plan_errors = []
+
+    # ---- 1. проверка всего пакета до изменений ----
+    def node_ref(text):
+        text = str(text or "").strip()
+        base = text.split(".", 1)[0]
+        return base, (text.split(".", 1)[1] if "." in text else "")
+
+    planned = set(existing)
+    for i, op in enumerate(ops):
+        kind = op.get("op")
+        if kind == "add_node":
+            short, cls, hints = _expr_class(op.get("kind"))
+            if cls is None:
+                plan_errors.append("op %d: no material node '%s'. Real: %s" % (i, op.get("kind"), ", ".join(hints)))
+            else:
+                op["_cls"] = cls
+                ref = str(op.get("ref") or short)
+                planned.add(ref)
+                for prop in (op.get("props") or {}):
+                    real = _editor_props(cls)
+                    if real and prop not in real:
+                        plan_errors.append("op %d: %s has no property '%s'. Real: %s" % (i, short, prop, ", ".join(_close(prop, real) or real[:20])))
+        elif kind in ("connect", "disconnect", "set_props", "remove_node", "move_node"):
+            for key in ("from", "to", "node"):
+                if key in op:
+                    base, _ = node_ref(op[key])
+                    if key == "to" and base.lower() == "material":
+                        continue
+                    if base not in planned:
+                        plan_errors.append("op %d: unknown node '%s' (existing ids: %s)" % (i, base, ", ".join(sorted(planned)[:30])))
+            to = str(op.get("to", ""))
+            if to.lower().startswith("material."):
+                if _mnorm(to.split(".", 1)[1]) not in _MAT_OUTPUTS:
+                    plan_errors.append("op %d: material has no output '%s'. Real: %s" % (i, to.split(".", 1)[1], ", ".join(_MAT_OUTPUT_NAMES)))
+        else:
+            plan_errors.append("op %d: unknown op '%s' (add_node, connect, disconnect, set_props, remove_node, move_node)" % (i, kind))
+    if plan_errors:
+        _output({"error": "Nothing changed: " + " | ".join(plan_errors[:8])})
+    else:
+        # ---- 2. применение ----
+        created = []
+        applied = 0
+        # Без modify() новые ноды и провода не попадают в историю отмены (проверено на 5.8).
+        material.modify()
+        try:
+            material.get_editor_property("editor_only_data").modify()
+        except Exception:
+            pass
+        try:
+            def get(text):
+                base, pin = node_ref(text)
+                return (refs.get(base) or existing.get(base)), pin
+            x0 = -400 - 260 * (len(existing) // 6)
+            for i, op in enumerate(ops):
+                kind = op.get("op")
+                if kind == "add_node":
+                    pos = op.get("pos") or [x0 - 260 * (len(created) % 3), 220 * (len(created) // 3)]
+                    expr = MEL.create_material_expression(material, op["_cls"], int(pos[0]), int(pos[1]))
+                    if expr is None:
+                        raise ValueError("op %d: UE refused to create %s" % (i, op.get("kind")))
+                    created.append(expr)
+                    refs[str(op.get("ref") or _node_id(expr))] = expr
+                    _set_props(expr, op.get("props"))
+                elif kind == "connect":
+                    src, out_pin = get(op["from"])
+                    to = str(op["to"])
+                    outs = [str(n) for n in MEL.get_material_expression_output_names(src)]
+                    if out_pin and out_pin not in outs:
+                        raise ValueError("op %d: node %s has no output '%s'. Real outputs: %s" % (i, _node_id(src), out_pin, ", ".join(o or "(default)" for o in outs)))
+                    if to.lower().startswith("material."):
+                        prop = getattr(unreal.MaterialProperty, _MAT_OUTPUTS[_mnorm(to.split(".", 1)[1])])
+                        if not MEL.connect_material_property(src, out_pin, prop):
+                            raise ValueError("op %d: could not connect %s to %s" % (i, op["from"], to))
+                    else:
+                        dst, in_pin = get(to)
+                        ins = [str(n) for n in MEL.get_material_expression_input_names(dst)]
+                        match = [n for n in ins if _mnorm(n) == _mnorm(in_pin)]
+                        if not match:
+                            raise ValueError("op %d: node %s has no input '%s'. Real inputs: %s" % (i, _node_id(dst), in_pin, ", ".join(ins) or "(none)"))
+                        if not MEL.connect_material_expressions(src, out_pin, dst, match[0]):
+                            raise ValueError("op %d: UE refused to connect %s -> %s" % (i, op["from"], to))
+                elif kind == "disconnect":
+                    to = str(op["to"])
+                    if to.lower().startswith("material."):
+                        prop = getattr(unreal.MaterialProperty, _MAT_OUTPUTS[_mnorm(to.split(".", 1)[1])])
+                        MEL.disconnect_material_property(material, prop)
+                    else:
+                        dst, in_pin = get(to)
+                        src, out_pin = get(op["from"]) if op.get("from") else (None, "")
+                        if src is None:
+                            raise ValueError("op %d: disconnect needs from and to" % i)
+                        MEL.disconnect_material_expressions(src, out_pin, dst, in_pin)
+                elif kind == "set_props":
+                    expr, _ = get(op["node"])
+                    _set_props(expr, op.get("props"))
+                elif kind == "move_node":
+                    expr, _ = get(op["node"])
+                    pos = op.get("pos") or [0, 0]
+                    expr.set_editor_property("material_expression_editor_x", int(pos[0]))
+                    expr.set_editor_property("material_expression_editor_y", int(pos[1]))
+                elif kind == "remove_node":
+                    expr, _ = get(op["node"])
+                    MEL.delete_material_expression(material, expr)
+                applied += 1
+        except Exception as exc:
+            for expr in created:
+                try:
+                    MEL.delete_material_expression(material, expr)
+                except Exception:
+                    pass
+            raise RuntimeError("material edit failed, rolled back: %s" % exc)
+        MEL.recompile_material(material)
+        try:
+            MEL.refresh_material_editor(material)
+        except Exception:
+            pass
+        saved = unreal.EditorAssetLibrary.save_asset(material.get_path_name().split(".")[0], only_if_is_dirty=False)
+        _output({"material": material.get_path_name().split(".")[0], "applied": applied,
+                 "new_nodes": {ref: _expr_info(material, e) for ref, e in refs.items()},
+                 "outputs": _material_outputs(material), "saved": bool(saved)})
+'''
+
+
+def _mrun(script: str, **kwargs: Any) -> str:
+    return _run(_HELPERS + "\n" + script, **kwargs)
+
+
+def _require(args: dict) -> str | None:
+    if not _s(args, "material_path"):
+        return "❌ Укажи material_path (/Game/.../M_Имя). Не знаешь путь — ue_find_assets(query, class_filter='Material')."
+    return None
+
+
+@licensing.requires_pro("UE material tools")
+def ue_material_create(args: dict) -> str:
+    if not _s(args, "asset_path"):
+        return "❌ Укажи asset_path, например /Game/Materials/M_Wall (для инстанса — MI_Wall и parent_path)."
+    return _mrun(CREATE_SCRIPT, asset_path=_s(args, "asset_path"), parent_path=_s(args, "parent_path"))
+
+
+@licensing.requires_pro("UE material tools")
+def ue_material_read(args: dict) -> str:
+    if err := _require(args):
+        return err
+    return _mrun(READ_SCRIPT, material_path=_s(args, "material_path"),
+                 offset=int(args.get("offset") or 0), limit=int(args.get("limit") or 60))
+
+
+@licensing.requires_pro("UE material tools")
+def ue_material_find_nodes(args: dict) -> str:
+    if not _s(args, "query"):
+        return "❌ Укажи query на английском: multiply, texture sample, scalar parameter, lerp, fresnel…"
+    return _mrun(FIND_SCRIPT, query=_s(args, "query"), limit=int(args.get("limit") or 12))
+
+
+@licensing.requires_pro("UE material tools")
+def ue_material_edit(args: dict) -> str:
+    if err := _require(args):
+        return err
+    ops = _json_value(args.get("ops"))
+    if isinstance(ops, dict):
+        ops = [ops]
+    if not isinstance(ops, list) or not ops:
+        return "❌ ops — JSON-массив операций, например " + _OPS_EXAMPLE
+    return _mrun(EDIT_SCRIPT, material_path=_s(args, "material_path"), ops_json=json.dumps(ops, ensure_ascii=False))
+
+
+_OPS_EXAMPLE = ('[{"op":"add_node","ref":"tint","kind":"VectorParameter","props":{"parameter_name":"Tint",'
+                '"default_value":[1,0.2,0.2,1]}},{"op":"add_node","ref":"r","kind":"ScalarParameter",'
+                '"props":{"parameter_name":"Roughness","default_value":0.4}},'
+                '{"op":"connect","from":"tint","to":"material.BaseColor"},{"op":"connect","from":"r","to":"material.Roughness"}]')
+
+HANDLERS: dict[str, Callable[[dict], str]] = {
+    "ue_material_create": ue_material_create,
+    "ue_material_read": ue_material_read,
+    "ue_material_find_nodes": ue_material_find_nodes,
+    "ue_material_edit": ue_material_edit,
+}
+
+
+def run_tool(name: str, args: dict | None) -> str:
+    handler = HANDLERS.get(name)
+    if handler is None:
+        return f"Неизвестный инструмент: {name}"
+    try:
+        return handler(dict(args or {}))
+    except Exception as exc:
+        return f"❌ {name}: внутренняя ошибка Pixie: {exc}"
+
+
+def build_declarations(types: Any) -> list:
+    S = types.Schema
+    F = types.FunctionDeclaration
+    mat = S(type="STRING", description="Путь материала или Material Instance /Game/.../M_Имя — только реальный путь")
+    return [
+        F(name="ue_material_create",
+          description="Создать новый материал (asset_path) или Material Instance (asset_path + parent_path родительского материала).",
+          parameters=S(type="OBJECT", properties={
+              "asset_path": S(type="STRING", description="/Game/Materials/M_Name или /Game/Materials/MI_Name"),
+              "parent_path": S(type="STRING", description="Только для инстанса: родительский материал"),
+          }, required=["asset_path"])),
+        F(name="ue_material_read",
+          description="Прочитать материал: ноды (id, тип, свойства, входы и откуда они подключены) и что подключено к выходам "
+                      "(BaseColor, Roughness…). Для Material Instance — родитель и параметры. Вызывай перед правкой.",
+          parameters=S(type="OBJECT", properties={
+              "material_path": mat,
+              "offset": S(type="INTEGER", description=""), "limit": S(type="INTEGER", description="По умолчанию 60"),
+          }, required=["material_path"])),
+        F(name="ue_material_find_nodes",
+          description="Поиск РЕАЛЬНЫХ типов нод материала (Multiply, Lerp, TextureSample, ScalarParameter, Fresnel…) и их свойств. "
+                      "Бери kind для add_node только отсюда или из ue_material_read. query — на английском.",
+          parameters=S(type="OBJECT", properties={
+              "query": S(type="STRING", description="Напр. 'multiply', 'texture sample', 'vector parameter', 'lerp'"),
+              "limit": S(type="INTEGER", description="По умолчанию 12"),
+          }, required=["query"])),
+        F(name="ue_material_edit",
+          description=(
+              "Меняет граф материала ОДНИМ атомарным пакетом (ошибка в любой операции — ничего не меняется). ops — JSON-массив:\n"
+              "add_node {ref, kind (из ue_material_find_nodes), props:{свойство: значение}, pos:[x,y]}; "
+              "connect {from:'ref' или 'ref.Выход', to:'ref.Вход' или 'material.BaseColor|Metallic|Roughness|EmissiveColor|Normal|Opacity|…'}; "
+              "disconnect {from, to} или {to:'material.X'}; set_props {node, props}; move_node {node, pos}; remove_node {node}.\n"
+              "Существующие ноды — по id из ue_material_read. Цвета — [r,g,b,a] 0..1, текстуры — путь /Game/....\n"
+              "Для Material Instance: ops=[{op:'set_param', name, value}] (имена параметров — из ue_material_read). "
+              "Материал компилируется и сохраняется."),
+          parameters=S(type="OBJECT", properties={
+              "material_path": mat,
+              "ops": S(type="STRING", description="JSON-массив операций, напр. " + _OPS_EXAMPLE),
+          }, required=["material_path", "ops"])),
+    ]
+
+
+MATERIAL_PROMPT = """
+🎨 MATERIALS (ue_material_* tools): create materials and instances, build the node graph, set parameters.
+1. Find the material (`ue_find_assets` class_filter=Material / MaterialInstanceConstant) or create it (`ue_material_create`).
+2. `ue_material_read` before changing an existing material (node ids, real inputs, what feeds BaseColor/Roughness...).
+3. `ue_material_find_nodes` for every node type you place; never invent node kinds, inputs or property names.
+4. `ue_material_edit`: all nodes and wires of one change in ONE call. If it fails, nothing changed: fix the op from the
+   real alternatives in the error and resend (at most twice). Prefer Parameter nodes (ScalarParameter, VectorParameter,
+   TextureSampleParameter2D) so the user can tweak values in instances later.
+5. To tweak an existing look without touching the parent, create a Material Instance and use set_param.
+"""

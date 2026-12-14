@@ -19,6 +19,11 @@ namespace PixieCmd
 	FPixieJson FindNodes(const FPixieJson& Req);
 	FPixieJson EditGraph(const FPixieJson& Req);
 
+	// PixieEditorCommands.cpp
+	FPixieJson UndoRedo(const FPixieJson& Req, bool bRedo);
+	FPixieJson History(const FPixieJson& Req);
+	FPixieJson RevertOpen(const FPixieJson& Req);
+
 	/** Compiles and returns {"status","errors":[],"warnings":[]}; never saves the package. */
 	FPixieJson CompileAndCollect(UBlueprint* Blueprint);
 }

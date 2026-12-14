@@ -301,7 +301,8 @@ def _apply_property(obj, prop, raw_value):
         value = unreal.Vector(float(vals[0]), float(vals[1]), float(vals[2]))
     elif isinstance(current, unreal.Rotator):
         vals = _parse_value(raw_value)
-        value = unreal.Rotator(float(vals[0]), float(vals[1]), float(vals[2]))
+        # Позиционно unreal.Rotator — (roll, pitch, yaw); Pixie везде пишет [pitch, yaw, roll].
+        value = unreal.Rotator(pitch=float(vals[0]), yaw=float(vals[1]), roll=float(vals[2]))
     elif isinstance(current, unreal.LinearColor) and isinstance(value, (list, tuple)) and len(value) >= 3:
         alpha = float(value[3]) if len(value) > 3 else 1.0
         value = unreal.LinearColor(float(value[0]), float(value[1]), float(value[2]), alpha)
@@ -367,7 +368,7 @@ def _configure_camera_on_owner(owner, mode, arm_length, camera_pitch, camera_yaw
         rot = comp.get_editor_property("relative_rotation")
         new_yaw = yaw_override if yaw_override is not None else rot.yaw
         before = _serialize(rot)
-        comp.set_editor_property("relative_rotation", unreal.Rotator(pitch, new_yaw, rot.roll))
+        comp.set_editor_property("relative_rotation", unreal.Rotator(pitch=float(pitch), yaw=float(new_yaw), roll=rot.roll))
         changes.append({"component": display, "property": "relative_rotation", "before": before, "after": [pitch, new_yaw, rot.roll]})
         if mode in ("first_person", "third_person"):
             comp.set_editor_property("bUsePawnControlRotation", False)

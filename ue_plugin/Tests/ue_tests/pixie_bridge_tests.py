@@ -47,9 +47,9 @@ import ue_tools  # noqa: E402
 class LocalBridge:
     """Same wrapping as ue_bridge.UEBridge.run, executed in this editor instead of over the network."""
 
-    def run(self, script_body, exec_mode=None):
-        wrapped = ("import unreal\nimport json\nimport warnings\nwarnings.filterwarnings('ignore')\n"
-                   + ue58_core.PIXIE_COMMON_HELPERS + "\n" + script_body + "\n")
+    def run(self, script_body, exec_mode=None, transact=None):
+        import ue_bridge
+        wrapped = ue_bridge.build_remote_script(script_body, transact)
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):
@@ -58,10 +58,10 @@ class LocalBridge:
             return {"success": False, "result": traceback.format_exc(), "output": buf.getvalue()}
         return {"success": True, "output": buf.getvalue()}
 
-    def run_and_format(self, script_body, exec_mode=None):
+    def run_and_format(self, script_body, exec_mode=None, transact=None):
         import ue_bridge
         real = ue_bridge.UEBridge.run_and_format
-        return real(self, script_body, exec_mode)
+        return real(self, script_body, exec_mode, transact)
 
 
 _bridge = LocalBridge()

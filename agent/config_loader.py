@@ -81,6 +81,13 @@ DEFAULTS: dict[str, Any] = {
     "audio_input_device": None,
     "audio_output_device": None,
     "theme": "dark",
+    # Плавающая панель и звук Пикси (control_pill.py / audio_control.py / hotkeys.py).
+    "pixie_volume": 100,
+    "show_control_panel": True,
+    "panel_pos": None,
+    "mic_mute_hotkey": "ctrl+alt+m",
+    "panel_hotkey": "ctrl+alt+p",
+    "undo_hotkey": "ctrl+alt+z",  # отменить последнюю команду Pixie в Unreal
     "telemetry": False,  # зарезервировано: телеметрия пока не реализована и ничего не отправляет
     "onboarding_complete": False,
 }

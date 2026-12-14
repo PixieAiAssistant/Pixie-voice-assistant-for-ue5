@@ -5,16 +5,130 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
+import os
 import threading
 import time
 from typing import Any
 
 import remote_execution
-from ue58_core import PIXIE_COMMON_HELPERS
+import ue_versions
+
+try:
+    # Хелперы под версию, выбранную на главном экране (ue_versions.HELPER_MODULES).
+    PIXIE_COMMON_HELPERS = ue_versions.common_helpers()
+except Exception:  # конфиг недоступен (тесты, первый запуск) — версия по умолчанию
+    from ue58_core import PIXIE_COMMON_HELPERS
 
 _DISCOVERY_WAIT = 0.8
 _OUTPUT_LIMIT = 8000
+
+# Заголовок отменяемой транзакции текущего действия Pixie («Pixie #12: новый актор»).
+# Ставит диспетчер инструментов в main.py; asyncio.to_thread копирует контекст, поэтому
+# заголовок виден в потоке инструмента и не виден другим потокам (панель, отмена).
+UNDO_TITLE: contextvars.ContextVar[str | None] = contextvars.ContextVar("pixie_undo_title", default=None)
+
+# Эти вызовы нельзя выполнять внутри транзакции редактора (загрузка/сохранение карты, PIE):
+# скрипт с ними выполняется как есть, без обёртки.
+_NO_TRANSACTION_MARKERS = (
+    "load_level", "load_map", "new_level", "save_current_level", "save_all_dirty",
+    "save_dirty_packages", "save_map",
+    "editor_request_play_session", "request_play_session", "editor_play_simulate",
+    "quit_editor", "end_play_map",
+)
+
+# Обёртка: весь скрипт — одна транзакция редактора (один шаг Ctrl+Z). Если скрипт упал на середине,
+# плагин PixieBridge откатывает всё, что он успел изменить, и транзакция отменяется: в сцене не
+# остаётся половины изменений, а в истории Undo/Redo — записи о неудачном шаге.
+# Без плагина откатить нечем: изменения остаются и отменяются обычным Ctrl+Z.
+_TRANSACTION_WRAPPER = r'''
+__pixie_tx_failed = None
+__pixie_tx = unreal.ScopedEditorTransaction(__pixie_tx_title)
+with __pixie_tx:
+    try:
+        exec(compile(__pixie_tx_src, "<pixie>", "exec"), globals())
+    except Exception as __pixie_exc:
+        __pixie_tx_failed = __pixie_exc
+        __pixie_tx_note = "Pixie: changes of this step were NOT rolled back (PixieBridge plugin missing) - check the scene"
+        __pixie_tx_lib = getattr(unreal, "PixieBlueprintLibrary", None)
+        if __pixie_tx_lib is not None:
+            try:
+                __pixie_tx_r = json.loads(__pixie_tx_lib.execute(json.dumps(
+                    {"cmd": "revert_open", "expect_title": __pixie_tx_title})))
+                if __pixie_tx_r.get("ok"):
+                    __pixie_tx.cancel()
+                    __pixie_tx_note = ("Pixie: the script failed; everything it changed was rolled back, nothing changed"
+                                       if __pixie_tx_r.get("reverted_records") else
+                                       "Pixie: the script failed before changing anything")
+            except Exception:
+                pass
+        print(__pixie_tx_note)
+if __pixie_tx_failed is not None:
+    raise __pixie_tx_failed
+'''
+
+
+def build_remote_script(script_body: str, transact: bool | None = None) -> str:
+    """Полный текст, который уходит в Unreal: хелперы + (при необходимости) отменяемая транзакция.
+    Тесты исполняют этот же текст внутри редактора, поэтому логика одна."""
+    title = UNDO_TITLE.get() if transact is not False else None
+    if title and (transact or not _needs_plain_run(script_body)):
+        script_body = _wrap_in_transaction(script_body, title)
+    return (
+        "import unreal\n"
+        "import json\n"
+        "import warnings\n"
+        "warnings.filterwarnings('ignore')\n"
+        f"{PIXIE_COMMON_HELPERS}\n"
+        f"{script_body}\n"
+    )
+
+
+def _wrap_in_transaction(script_body: str, title: str) -> str:
+    return (
+        f"__pixie_tx_src = {script_body!r}\n"
+        f"__pixie_tx_title = {title!r}\n"
+        f"{_TRANSACTION_WRAPPER}"
+    )
+
+
+def _needs_plain_run(script_body: str) -> bool:
+    lowered = script_body.lower()
+    return any(marker in lowered for marker in _NO_TRANSACTION_MARKERS)
+
+
+def _norm_path(path: Any) -> str:
+    return os.path.normcase(os.path.normpath(str(path or "").strip().strip('"'))).rstrip("\\/")
+
+
+def _pick_node(nodes: list[dict[str, Any]]) -> dict[str, Any]:
+    """Редактор, к которому подключаться, если открыто несколько.
+
+    Раньше брался первый найденный — при двух открытых проектах Pixie могла править не тот.
+    Теперь выбираем редактор с проектом из настроек Pixie (ue_project_path), затем с выбранной
+    версией UE; если ничего не совпало — первый, как раньше.
+    """
+    if len(nodes) <= 1:
+        return nodes[0]
+    try:
+        from config_loader import load_config
+        import ue_versions
+        cfg = load_config()
+    except Exception:
+        return nodes[0]
+    wanted = _norm_path(cfg.get("ue_project_path"))
+    if wanted.lower().endswith(".uproject"):
+        wanted = os.path.dirname(wanted)
+    if wanted:
+        for node in nodes:
+            if _norm_path(node.get("project_root")) == wanted:
+                return node
+    version = ue_versions.selected_version(cfg)
+    for node in nodes:
+        if ue_versions.major_minor(str(node.get("engine_version", ""))) == version:
+            return node
+    return nodes[0]
 
 
 class UEBridge:
@@ -50,7 +164,7 @@ class UEBridge:
                 "(Edit → Project Settings → Plugins → Python → Enable Remote Execution)."
             )
 
-        node_id = nodes[0]["node_id"]
+        node_id = _pick_node(nodes)["node_id"]
         remote.open_command_connection(node_id)
         self._remote = remote
         self._node_id = node_id
@@ -68,15 +182,10 @@ class UEBridge:
             self._remote = None
             self._node_id = None
 
-    def run(self, script_body: str, exec_mode: str | None = None) -> dict[str, Any]:
-        wrapped = (
-            "import unreal\n"
-            "import json\n"
-            "import warnings\n"
-            "warnings.filterwarnings('ignore')\n"
-            f"{PIXIE_COMMON_HELPERS}\n"
-            f"{script_body}\n"
-        )
+    def run(self, script_body: str, exec_mode: str | None = None, transact: bool | None = None) -> dict[str, Any]:
+        """transact: None — обернуть в транзакцию, если у действия есть заголовок отмены и в скрипте
+        нет загрузки/сохранения карты; True — обернуть при наличии заголовка; False — никогда."""
+        wrapped = build_remote_script(script_body, transact)
         with self._lock:
             remote, _ = self._ensure_connected()
             mode = exec_mode or remote_execution.MODE_EXEC_FILE
@@ -105,19 +214,18 @@ class UEBridge:
             # ошибки без разрушения рабочего соединения.
             return data
 
-    def run_and_format(self, script_body: str, exec_mode: str | None = None) -> str:
+    def run_and_format(self, script_body: str, exec_mode: str | None = None, transact: bool | None = None) -> str:
         try:
-            data = self.run(script_body, exec_mode=exec_mode)
+            data = self.run(script_body, exec_mode=exec_mode, transact=transact)
         except Exception as exc:
             return f"❌ Ошибка UE5: {exc}"
 
         if not data.get("success", True):
-            err = data.get("result") or data.get("output") or "неизвестная ошибка"
-            return f"❌ Скрипт в UE5 завершился с ошибкой:\n{str(err)[:_OUTPUT_LIMIT]}"
+            return format_failure(data)
 
         text = _normalize_ue_output(data.get("output") if data.get("output") is not None else data.get("result", "OK"))
         if not text:
-            text = "OK (без вывода)"
+            text = "выполнено без ошибок (скрипт ничего не напечатал)"
 
         payload_error = _payload_error_from_text(text)
         if payload_error:
@@ -129,6 +237,19 @@ class UEBridge:
 
 
 _bridge = UEBridge()
+
+
+def format_failure(data: dict[str, Any], limit: int = _OUTPUT_LIMIT) -> str:
+    """Текст ошибки скрипта: трейсбек + строки вывода Pixie (например, сообщение об откате)."""
+    err = str(data.get("result") or "").strip()
+    out = _normalize_ue_output(data.get("output"))
+    notes = [line for line in out.splitlines() if line.startswith("Pixie:")]
+    if not err:
+        err = out or "неизвестная ошибка"
+    text = err[:limit]
+    if notes:
+        text += "\n" + "\n".join(notes)
+    return f"❌ Скрипт в UE5 завершился с ошибкой:\n{text}"
 
 
 def _normalize_ue_output(raw: Any) -> str:

@@ -29,7 +29,7 @@ using FPixieJson = TSharedPtr<FJsonObject>;
 namespace Pixie
 {
 	// Bump when the JSON protocol changes in a way the Python side must know about.
-	constexpr int32 ApiVersion = 1;
+	constexpr int32 ApiVersion = 2; // 2: undo / redo / history, request field "undo_title"
 
 	// ---------- JSON ----------
 	FPixieJson MakeOk();
@@ -45,6 +45,8 @@ namespace Pixie
 	void SetStrings(const FPixieJson& Obj, const FString& Key, const TArray<FString>& Values);
 	/** JSON value (string/number/bool/array) -> plain string; arrays are joined with commas. */
 	FString JsonValueToString(const TSharedPtr<FJsonValue>& Value);
+	/** Title of the undo entry: the request's "undo_title" (Pixie numbers its actions) or the default. */
+	FText UndoTitle(const FPixieJson& Req, const FText& Default);
 
 	// ---------- Names ----------
 	/** Lower-case, without spaces/underscores: "Print String" == "print_string" == "PrintString". */

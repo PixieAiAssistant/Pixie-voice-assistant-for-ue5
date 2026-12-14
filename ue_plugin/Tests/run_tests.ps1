@@ -4,6 +4,8 @@
 #   .\run_tests.ps1 -EngineDir "D:\UE_5.8" -Build     # runs build_plugin.ps1 first
 #   .\run_tests.ps1 -EngineDir "D:\UE_5.8" -Dev       # fast loop: incremental build of the source plugin
 #   .\run_tests.ps1 -EngineDir "D:\UE_5.8" -NoPlugin  # checks Pixie's fallback without the plugin
+#   .\run_tests.ps1 -EngineDir "D:\UE_5.8" -Dev -Live # full editor (has undo): old tools, undo/redo, rollback,
+#                                                     # Python guard, materials, Enhanced Input, recipes
 #   -Filter graph                                     # only tests whose name contains "graph"
 #
 # What happens:
@@ -20,6 +22,7 @@ param(
     [switch]$Build,
     [switch]$Dev,
     [switch]$NoPlugin,
+    [switch]$Live,
     [string]$Filter = ""
 )
 
@@ -81,8 +84,16 @@ $script = Join-Path $here "ue_tests\pixie_bridge_tests.py"
 
 Write-Host "UE $version, project $uproject" -ForegroundColor Cyan
 $started = Get-Date
-& $editor $uproject -run=pythonscript "-script=$script" `
-    -unattended -nop4 -nosplash -NullRHI -nosound -stdout -FullStdOutLogOutput "-abslog=$log" | Out-Null
+if ($Live) {
+    # The PythonScript commandlet has no undo buffer, so undo/rollback tests need the full editor
+    # (still headless). The editor may crash while quitting; results.json is written before that.
+    $script = Join-Path $here "ue_tests\pixie_live_tests.py"
+    $p = Start-Process -FilePath $editor -PassThru -Wait -ArgumentList @("`"$uproject`"", "-ExecutePythonScript=`"$script`"",
+        "-unattended", "-nop4", "-nosplash", "-NullRHI", "-nosound", "`"-abslog=$log`"")
+} else {
+    & $editor $uproject -run=pythonscript "-script=$script" `
+        -unattended -nop4 -nosplash -NullRHI -nosound -stdout -FullStdOutLogOutput "-abslog=$log" | Out-Null
+}
 Write-Host ("Editor finished in {0:N0}s (exit {1})" -f ((Get-Date) - $started).TotalSeconds, $LASTEXITCODE)
 
 if (-not (Test-Path $results)) {

@@ -76,6 +76,29 @@ def error_catalog(version: str) -> str:
     return _read(version_dir(version) / "errors.md")
 
 
+# Python-хелперы, которые Pixie добавляет к каждому скрипту в Unreal (поиск акторов,
+# свойства, пути ассетов). Это код, а не данные, поэтому он живёт в модуле агента
+# (так его видит сборщик exe), а здесь — только соответствие «версия -> модуль».
+# Новая версия с другим API: скопируйте ue58_core.py в ue59_core.py, поправьте и впишите сюда.
+HELPER_MODULES = {"5.8": "ue58_core"}
+
+
+def helpers_module(version: str) -> str:
+    """Модуль хелперов для версии; для версии без своего модуля — ближайший более старый."""
+    mm = major_minor(version) or DEFAULT_VERSION
+    if mm in HELPER_MODULES:
+        return HELPER_MODULES[mm]
+    older = [v for v in HELPER_MODULES if _version_key(v) <= _version_key(mm)]
+    pool = older or list(HELPER_MODULES)
+    return HELPER_MODULES[max(pool, key=_version_key)]
+
+
+def common_helpers(version: str | None = None) -> str:
+    import importlib
+    module = importlib.import_module(helpers_module(version or selected_version()))
+    return module.PIXIE_COMMON_HELPERS
+
+
 def plugin_package(version: str) -> Path | None:
     """Собранный PixieBridge для версии (с бинарниками) или None."""
     path = version_dir(version) / "plugin" / PLUGIN_NAME

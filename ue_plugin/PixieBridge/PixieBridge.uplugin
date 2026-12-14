@@ -11,6 +11,9 @@
 	"EnabledByDefault": true,
 	"IsBetaVersion": true,
 	"Installed": false,
+	"Plugins": [
+		{ "Name": "EnhancedInput", "Enabled": true }
+	],
 	"Modules": [
 		{
 			"Name": "PixieBridge",

@@ -1,4 +1,4 @@
-"""Расширенные UE-инструменты: проект, ассеты, Blueprint, камера (UE 5.8)."""
+"""Расширенные UE-инструменты: проект, ассеты, Blueprint, камера (API выбранной версии UE, сейчас 5.8)."""
 
 from __future__ import annotations
 
@@ -54,7 +54,6 @@ selected = _eas().get_selected_level_actors()
 sel_rows = [{"name": a.get_name(), "label": _safe_label(a)} for a in selected[:8]]
 
 _output({
-    "engine": "UE5.8",
     "engine_version": engine_version,
     "project_name": project_name,
 
@@ -217,7 +216,7 @@ else:
         "parent_class": parent_cls,
         "components": rows,
         "class_default_properties": class_props,
-        "note": "SCS nodes not accessible via Python in this UE5.8 build; using CDO components",
+        "note": "SCS nodes not accessible via Python in this build; using CDO components",
     })
 """
 
@@ -481,7 +480,8 @@ else:
         loc = _parse_value(location) if location else None
         rot = _parse_value(rotation) if rotation else None
         new_loc = unreal.Vector(*[float(v) for v in loc]) if isinstance(loc, (list, tuple)) and len(loc) == 3 else unreal.Vector(0.0, 0.0, 0.0)
-        new_rot = unreal.Rotator(*[float(v) for v in rot]) if isinstance(rot, (list, tuple)) and len(rot) == 3 else unreal.Rotator(0.0, 0.0, 0.0)
+        # [pitch, yaw, roll] (позиционно unreal.Rotator — это roll, pitch, yaw)
+        new_rot = unreal.Rotator(pitch=float(rot[0]), yaw=float(rot[1]), roll=float(rot[2])) if isinstance(rot, (list, tuple)) and len(rot) == 3 else unreal.Rotator(0.0, 0.0, 0.0)
         subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
         actor = subsystem.spawn_actor_from_class(actor_class, new_loc, new_rot)
         if not actor:
@@ -609,6 +609,9 @@ elif not parent:
 else:
     try:
         socket = socket_name.strip() if socket_name else ""
+        for _obj in (child, child.root_component, parent, parent.root_component):
+            if _obj:
+                _obj.modify()   # иначе прикрепление не попадает в историю отмены
         child.attach_to_actor(
             parent,
             socket,
@@ -835,6 +838,10 @@ else:
     loc = _parse_value(location)
     rot = _parse_value(rotation)
     result = {"actor": actor.get_name(), "identifier": identifier}
+    # set_actor_location сам не отмечает актор для истории отмены: без modify() перемещение не отменить.
+    actor.modify()
+    if actor.root_component:
+        actor.root_component.modify()
     if isinstance(loc, (list, tuple)) and len(loc) == 3:
         new_loc = unreal.Vector(float(loc[0]), float(loc[1]), float(loc[2]))
         try:
@@ -843,7 +850,7 @@ else:
         except Exception as exc:
             result["location_error"] = str(exc)
     if isinstance(rot, (list, tuple)) and len(rot) == 3:
-        new_rot = unreal.Rotator(float(rot[0]), float(rot[1]), float(rot[2]))
+        new_rot = unreal.Rotator(pitch=float(rot[0]), yaw=float(rot[1]), roll=float(rot[2]))
         try:
             actor.set_actor_rotation(new_rot, False)
             result["rotation"] = [new_rot.pitch, new_rot.yaw, new_rot.roll]

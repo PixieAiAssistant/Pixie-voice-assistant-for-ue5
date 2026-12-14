@@ -9,7 +9,7 @@ for comp, label in components:  # через SubobjectData (см. recipe 02)
         comp.set_editor_property("target_arm_length", 0.0)  # FPS
     if isinstance(comp, unreal.CameraComponent):
         rot = comp.get_relative_rotation()
-        comp.set_editor_property("relative_rotation", unreal.Rotator(0.0, rot.yaw, rot.roll))
+        comp.set_editor_property("relative_rotation", unreal.Rotator(pitch=0.0, yaw=rot.yaw, roll=rot.roll))
 
 # Без SpringArm — third person: Camera relative_location = Vector(-350, 0, 70)
 

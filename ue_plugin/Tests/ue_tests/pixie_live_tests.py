@@ -1,0 +1,562 @@
+"""Pixie end-to-end tests in a FULL headless Unreal Editor (run_tests.ps1 -Live).
+
+Unlike pixie_bridge_tests.py (PythonScript commandlet), the full editor has an undo buffer, so here we test
+what depends on it, plus the rest of the tool layer that Gemini calls:
+  * old actor/level tools (main.py wrappers + ue_tools.py) through the same dispatcher logic as main.py
+    (action journal -> undo title -> one editor transaction per tool call);
+  * undo / redo / refusal when the user edited after Pixie (ue_undo), rollback of failed scripts;
+  * the execute_unreal_python API guard and ue_api_lookup;
+  * material graph tools, Enhanced Input tools, the enhanced_input Blueprint node;
+  * every recipe in ue_versions/<version>/recipes (runnable ones are executed, fragments are API-checked).
+
+Environment: PIXIE_AGENT_DIR, PIXIE_TEST_RESULTS, PIXIE_TEST_FILTER (same as the commandlet suite).
+"""
+
+import contextlib
+import glob
+import io
+import json
+import os
+import re
+import sys
+import time
+import traceback
+import types
+
+import unreal
+
+AGENT_DIR = os.environ["PIXIE_AGENT_DIR"]
+RESULTS = os.environ["PIXIE_TEST_RESULTS"]
+FILTER = os.environ.get("PIXIE_TEST_FILTER", "").lower()
+ROOT = "/Game/PixieLive"
+
+sys.path.insert(0, AGENT_DIR)
+_lic = types.ModuleType("licensing")
+_lic.requires_pro = lambda msg="": (lambda f: f)
+_lic.is_pro_active = lambda: True
+_lic.PRO_PURCHASE_URL = "https://example.invalid"
+sys.modules["licensing"] = _lic
+
+import ue_bridge  # noqa: E402
+import ue_blueprint_tools as bt  # noqa: E402
+import ue_tools  # noqa: E402
+import ue_undo  # noqa: E402
+import ue_python_guard as guard  # noqa: E402
+import ue_material_tools as mt  # noqa: E402
+import ue_input_tools as it  # noqa: E402
+import ue_versions  # noqa: E402
+from action_journal import journal  # noqa: E402
+
+
+class LocalBridge:
+    """ue_bridge.UEBridge with Remote Execution replaced by in-process exec of the very same text."""
+
+    def __init__(self):
+        self.times = []
+
+    def run(self, script_body, exec_mode=None, transact=None):
+        wrapped = ue_bridge.build_remote_script(script_body, transact)
+        buf = io.StringIO()
+        t0 = time.perf_counter()
+        try:
+            with contextlib.redirect_stdout(buf):
+                exec(compile(wrapped, "<pixie-remote>", "exec"), {"__name__": "__pixie_remote__"})
+        except Exception:
+            return {"success": False, "result": traceback.format_exc(limit=3), "output": buf.getvalue()}
+        finally:
+            self.times.append(time.perf_counter() - t0)
+        return {"success": True, "output": buf.getvalue()}
+
+    def run_and_format(self, script_body, exec_mode=None, transact=None):
+        return ue_bridge.UEBridge.run_and_format(self, script_body, exec_mode, transact)
+
+
+_bridge = LocalBridge()
+ue_bridge._bridge = _bridge
+for _mod in (ue_bridge, bt, ue_tools, ue_undo, guard):
+    _mod.get_bridge = lambda: _bridge
+
+EAS = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+EAL = unreal.EditorAssetLibrary
+PLUGIN = getattr(unreal, "PixieBlueprintLibrary", None)
+
+TESTS, RESULTS_LIST = [], []
+
+
+def test(fn):
+    TESTS.append(fn)
+    return fn
+
+
+class Fail(Exception):
+    pass
+
+
+def check(cond, msg, *ctx):
+    if not cond:
+        raise Fail(msg + (" :: " + " | ".join(str(c)[:1500] for c in ctx) if ctx else ""))
+
+
+def ok(text):
+    check(str(text).startswith("✅"), "tool did not succeed", text)
+    return text
+
+
+def err(text, *needles):
+    check(str(text).startswith("❌"), "tool was expected to fail", text)
+    for n in needles:
+        check(n.lower() in str(text).lower(), "error text lacks '%s'" % n, text)
+    return text
+
+
+def data_of(text):
+    for line in reversed(str(text).splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                pass
+    return {}
+
+
+def call(tool_name, fn, *args, **kwargs):
+    """Exactly what main.py's dispatcher does around every tool call."""
+    margs = kwargs.pop("_args", None) or {}
+    entry = journal.begin(tool_name, margs)
+    token = ue_bridge.UNDO_TITLE.set(entry.title if entry is not None else None)
+    try:
+        result = fn(*args, **kwargs)
+    finally:
+        ue_bridge.UNDO_TITLE.reset(token)
+    journal.finish(entry, str(result))
+    journal.end_turn()      # one tool per "user command" in these tests
+    return result
+
+
+def actor(label):
+    for a in EAS.get_all_level_actors():
+        if a.get_actor_label() == label:
+            return a
+    return None
+
+
+def history():
+    return json.loads(PLUGIN.execute(json.dumps({"cmd": "history", "limit": 10})))
+
+
+def spawn(label, cls="PointLight", loc="[0,0,100]"):
+    return call("ue_spawn_actor", ue_tools.ue_spawn_actor, cls, loc, "", label, _args={"label": label})
+
+
+# ---------------------------------------------------------------------------
+# Old actor / level tools
+# ---------------------------------------------------------------------------
+
+@test
+def old_actor_tools_full_cycle():
+    ok(spawn("PL_A"))
+    ok(spawn("PL_B", "StaticMeshActor", "[300,0,0]"))
+    check(actor("PL_A") is not None and actor("PL_B") is not None, "spawn did not create actors")
+    text = ok(ue_bridge.run_with_args(ue_bridge.LIST_ACTORS_SCRIPT, query="PL_", class_filter="", limit=20))
+    check("PL_A" in text and "PL_B" in text, "list_actors misses spawned actors", text)
+    ok(ue_bridge.run_with_args(ue_bridge.GET_ACTOR_INFO_SCRIPT, identifier="PL_A", properties=["bHidden"]))
+    ok(ue_bridge.run_with_args(ue_bridge.SELECT_ACTORS_SCRIPT, identifiers=["PL_A", "PL_B"]))
+    sel = ok(ue_bridge.run_with_args(ue_bridge.GET_SELECTION_SCRIPT))
+    check("PL_A" in sel, "selection not reported", sel)
+    ok(call("ue_teleport_actor", ue_tools.ue_teleport_actor, "PL_A", "[100,200,300]", "[10,90,0]",
+            _args={"identifier": "PL_A"}))
+    loc, rot = actor("PL_A").get_actor_location(), actor("PL_A").get_actor_rotation()
+    check(abs(loc.x - 100) < 0.1 and abs(loc.z - 300) < 0.1, "teleport did not move", loc)
+    check(abs(rot.pitch - 10) < 0.1 and abs(rot.yaw - 90) < 0.1 and abs(rot.roll) < 0.1,
+          "rotation [pitch,yaw,roll] applied to wrong axes", rot)
+    check("PL_A" in history()["undo"][0], "teleport is not an undo step", history())
+    ok(call("ue_set_actor_label", ue_tools.ue_set_actor_label, "PL_B", "PL_B2", _args={"identifier": "PL_B"}))
+    check(actor("PL_B2") is not None, "label not changed")
+    ok(call("ue_set_component_property", ue_tools.ue_set_component_property, "PL_A", "intensity", "1234",
+            "LightComponent", "", _args={"identifier": "PL_A"}))
+    check(abs(actor("PL_A").light_component.intensity - 1234) < 0.1, "component property not set")
+    ok(call("ue_attach_actor", ue_tools.ue_attach_actor, "PL_A", "PL_B2", "", _args={"child_identifier": "PL_A"}))
+    check(actor("PL_A").get_attach_parent_actor() == actor("PL_B2"), "attach failed")
+    check(history()["undo"][0].startswith("Pixie #"), "attach is not an undo step", history())
+    ok(call("ue_duplicate_actor", ue_tools.ue_duplicate_actor, "PL_B2", "[0,300,0]", "PL_C",
+            _args={"identifier": "PL_B2"}))
+    check(actor("PL_C") is not None, "duplicate failed")
+    ok(call("ue_delete_actor", ue_tools.ue_delete_actor, "PL_C", _args={"identifier": "PL_C"}))
+    check(actor("PL_C") is None, "delete failed")
+    comps = ok(ue_tools.ue_list_actor_components("PL_A"))
+    check("LightComponent" in comps or "PointLightComponent" in comps, "components missing", comps)
+    ctx = data_of(ok(ue_tools.ue_get_project_context()))
+    check(ctx.get("engine_version", "").startswith(("5.", "6.")) and "engine" not in ctx, "project context", ctx)
+
+
+@test
+def teleport_can_be_undone():
+    spawn("UN_T")
+    call("ue_teleport_actor", ue_tools.ue_teleport_actor, "UN_T", "[777,0,0]", "", _args={"identifier": "UN_T"})
+    ok(ue_undo.ue_undo_tool("undo"))
+    check(abs(actor("UN_T").get_actor_location().x - 777) > 1, "teleport was not undone")
+
+
+@test
+def rotator_property_uses_pitch_yaw_roll():
+    spawn("PL_R")
+    ok(ue_tools.ue_set_component_property("PL_R", "RelativeRotation", "[15,45,0]", "LightComponent", ""))
+    rot = actor("PL_R").root_component.get_editor_property("relative_rotation")
+    check(abs(rot.pitch - 15) < 0.1 and abs(rot.yaw - 45) < 0.1, "set_property rotation axes", rot)
+
+
+@test
+def set_property_reports_unknown_property():
+    spawn("PL_P")
+    text = ue_bridge.run_with_args(ue_bridge.SET_PROPERTY_SCRIPT, identifier="PL_P",
+                                   property_name="definitely_not_a_property", value="1", component_class="")
+    check(text.startswith("❌") or "error" in text.lower(), "bad property not reported", text)
+
+
+# ---------------------------------------------------------------------------
+# Undo / redo / rollback
+# ---------------------------------------------------------------------------
+
+@test
+def each_tool_call_is_one_named_undo_step():
+    spawn("UN_A")
+    top = history()["undo"][0]
+    check(top.startswith("Pixie #") and "UN_A" in top, "undo title wrong", top)
+
+
+@test
+def undo_and_redo_last_command():
+    spawn("UN_B")
+    check(actor("UN_B") is not None, "spawn failed")
+    ok(ue_undo.ue_undo_tool("undo"))
+    check(actor("UN_B") is None, "undo did not remove the actor")
+    ok(ue_undo.ue_undo_tool("redo"))
+    check(actor("UN_B") is not None, "redo did not restore the actor")
+
+
+@test
+def undo_refuses_when_user_edited_after_pixie():
+    spawn("UN_C")
+    with unreal.ScopedEditorTransaction("User edit"):
+        a = actor("UN_C")
+        a.modify()
+        a.set_actor_location(unreal.Vector(55, 0, 0), False, False)
+    text = err(ue_undo.ue_undo_tool("undo"), "Ctrl+Z")
+    check(actor("UN_C") is not None, "refused undo still removed the actor", text)
+    check(abs(actor("UN_C").get_actor_location().x - 55) < 0.1, "user edit was lost")
+    unreal.SystemLibrary.execute_console_command(None, "TRANSACTION UNDO")   # clean the user's step
+
+
+@test
+def failed_script_is_rolled_back_and_leaves_no_history():
+    before = history()
+    text = call("execute_unreal_python", guard.run_guarded,
+                "a = unreal.get_editor_subsystem(unreal.EditorActorSubsystem).spawn_actor_from_class("
+                "unreal.PointLight, unreal.Vector(0, 0, 0))\na.set_actor_label('RB_X')\nraise ValueError('boom')")
+    err(text, "boom", "Pixie:")
+    check(actor("RB_X") is None, "failed script left its actor behind", text)
+    after = history()
+    check(after["undo"][:1] == before["undo"][:1], "failed step left an undo entry", before, after)
+    check(after["redo"] == before["redo"], "failed step left a redo entry", before, after)
+
+
+@test
+def map_load_scripts_are_not_wrapped():
+    check(ue_bridge._needs_plain_run("unreal.EditorLoadingAndSavingUtils.load_map('/Game/X')"), "load_map wrapped")
+    check(not ue_bridge._needs_plain_run("unreal.EditorAssetLibrary.save_asset('/Game/X')"), "save_asset not wrapped")
+
+
+# ---------------------------------------------------------------------------
+# execute_unreal_python guard + API lookup
+# ---------------------------------------------------------------------------
+
+@test
+def guard_blocks_hallucinated_api_and_changes_nothing():
+    text = call("execute_unreal_python", guard.run_guarded,
+                "eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)\n"
+                "eas.spawn_actor_from_class(unreal.PointLight, unreal.Vector(0,0,0)).set_actor_label('GD_X')\n"
+                "eas.spawn_actor_magic(unreal.PointLight)\n"
+                "unreal.EditorLevelLibary.save_current_level()")
+    err(text, "NOT executed", "spawn_actor_magic", "EditorLevelLibrary")
+    check(actor("GD_X") is None, "blocked script was executed")
+
+
+@test
+def guard_runs_valid_code_and_flags_old_api():
+    text = ok(call("execute_unreal_python", guard.run_guarded,
+                   "eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)\n"
+                   "a = eas.spawn_actor_from_class(unreal.PointLight, unreal.Vector(0,0,0))\n"
+                   "a.set_actor_label('GD_OK')\nfor x in eas.get_all_level_actors():\n    x.get_name()\nprint('done')"))
+    check("done" in text and actor("GD_OK") is not None, "valid script did not run", text)
+    text = guard.run_guarded("print(len(unreal.EditorLevelLibrary.get_all_level_actors()))")
+    check(text.startswith("✅"), "deprecated-but-existing API must still run", text)
+
+
+@test
+def guard_syntax_error_is_reported_before_running():
+    err(guard.run_guarded("print('x'\n"), "SyntaxError")
+
+
+@test
+def api_lookup_returns_real_names():
+    text = ok(guard.api_lookup("spawn actor"))
+    check("spawn_actor_from_class" in text, "lookup misses spawn_actor_from_class", text[:800])
+    text = ok(guard.api_lookup("EditorAssetLibrary.load"))
+    check("load_asset" in text, "member lookup failed", text[:800])
+    text = guard.api_lookup("NoSuchClassXYZ.foo")
+    check("not found" in text, "unknown class not reported", text[:400])
+
+
+# ---------------------------------------------------------------------------
+# Materials
+# ---------------------------------------------------------------------------
+
+M = ROOT + "/M_Live"
+
+
+def mat_nodes():
+    return len(unreal.MaterialEditingLibrary.get_material_expressions(EAL.load_asset(M)))
+
+
+@test
+def material_create_build_read():
+    ok(call("ue_material_create", mt.run_tool, "ue_material_create", {"asset_path": M}, _args={"asset_path": M}))
+    text = ok(mt.run_tool("ue_material_find_nodes", {"query": "vector parameter"}))
+    check("VectorParameter" in text, "find_nodes", text[:500])
+    ops = [{"op": "add_node", "ref": "tint", "kind": "VectorParameter",
+            "props": {"parameter_name": "Tint", "default_value": [1, 0.2, 0.2, 1]}},
+           {"op": "add_node", "ref": "rough", "kind": "ScalarParameter",
+            "props": {"parameter_name": "Rough", "default_value": 0.4}},
+           {"op": "add_node", "ref": "mul", "kind": "Multiply"},
+           {"op": "connect", "from": "tint", "to": "mul.A"},
+           {"op": "connect", "from": "rough", "to": "mul.B"},
+           {"op": "connect", "from": "mul", "to": "material.BaseColor"},
+           {"op": "connect", "from": "rough", "to": "material.Roughness"}]
+    text = ok(call("ue_material_edit", mt.run_tool, "ue_material_edit", {"material_path": M, "ops": json.dumps(ops)},
+                   _args={"material_path": M}))
+    data = data_of(text)
+    check(data.get("outputs", {}).get("BaseColor", "").startswith("Multiply"), "BaseColor not wired", text)
+    check(mat_nodes() == 3, "node count", mat_nodes())
+    read = data_of(ok(mt.run_tool("ue_material_read", {"material_path": M})))
+    check(read.get("node_count") == 3 and "Roughness" in read.get("outputs", {}), "read", read)
+
+
+@test
+def material_bad_ops_change_nothing():
+    n = mat_nodes()
+    err(mt.run_tool("ue_material_edit", {"material_path": M, "ops": json.dumps(
+        [{"op": "add_node", "ref": "x", "kind": "Multiplyy"}])}), "Multiply")
+    err(mt.run_tool("ue_material_edit", {"material_path": M, "ops": json.dumps(
+        [{"op": "add_node", "ref": "x", "kind": "Constant"}, {"op": "connect", "from": "x", "to": "material.BaseColour"}])}),
+        "BaseColor")
+    # passes validation, fails while applying (wrong input pin) -> created nodes are removed
+    text = mt.run_tool("ue_material_edit", {"material_path": M, "ops": json.dumps(
+        [{"op": "add_node", "ref": "c", "kind": "Constant"}, {"op": "add_node", "ref": "l", "kind": "LinearInterpolate"},
+         {"op": "connect", "from": "c", "to": "l.Blend"}])})
+    err(text, "Alpha")
+    check(mat_nodes() == n, "failed edit left nodes behind", n, mat_nodes())
+
+
+@test
+def material_edit_can_be_undone():
+    n = mat_nodes()
+    ok(call("ue_material_edit", mt.run_tool, "ue_material_edit", {"material_path": M, "ops": json.dumps(
+        [{"op": "add_node", "ref": "k", "kind": "Constant", "props": {"r": 0.5}}])}, _args={"material_path": M}))
+    check(mat_nodes() == n + 1, "node not added")
+    ok(ue_undo.ue_undo_tool("undo"))
+    check(mat_nodes() == n, "undo did not remove the material node", mat_nodes())
+
+
+@test
+def material_instance_parameters():
+    mi = ROOT + "/MI_Live"
+    trace("mi: create")
+    ok(call("ue_material_create", mt.run_tool, "ue_material_create", {"asset_path": mi, "parent_path": M},
+            _args={"asset_path": mi}))
+    gc_check("after create")
+    trace("mi: read")
+    read = data_of(ok(mt.run_tool("ue_material_read", {"material_path": mi})))
+    trace("mi: read done")
+    gc_check("after read")
+    check("Tint" in read.get("parameters", {}) and "Rough" in read.get("parameters", {}), "instance params", read)
+    trace("mi: edit")
+    ok(mt.run_tool("ue_material_edit", {"material_path": mi, "ops": json.dumps(
+        [{"op": "set_param", "name": "Rough", "value": 0.9}, {"op": "set_param", "name": "Tint", "value": [0, 1, 0, 1]}])}))
+    trace("mi: verify")
+    val = unreal.MaterialEditingLibrary.get_material_instance_scalar_parameter_value(EAL.load_asset(mi), "Rough")
+    trace("mi: bad name")
+    check(abs(val - 0.9) < 1e-4, "scalar param not set", val)
+    err(mt.run_tool("ue_material_edit", {"material_path": mi, "ops": json.dumps(
+        [{"op": "set_param", "name": "Roughnes", "value": 1}])}), "Rough")
+
+
+# ---------------------------------------------------------------------------
+# Enhanced Input
+# ---------------------------------------------------------------------------
+
+IA = ROOT + "/IA_Dash"
+IMC = ROOT + "/IMC_Live"
+
+
+@test
+def input_action_context_and_keys():
+    ok(it.run_tool("ue_input", {"action": "create_action", "asset_path": IA, "value_type": "bool"}))
+    ok(it.run_tool("ue_input", {"action": "create_context", "asset_path": IMC}))
+    text = ok(call("ue_input", it.run_tool, "ue_input", {"action": "map_key", "context_path": IMC, "action_path": IA,
+                                                          "key": "LeftShift"}, _args={"action": "map_key"}))
+    check("LeftShift" in text, "mapping missing", text)
+    err(it.run_tool("ue_input", {"action": "map_key", "context_path": IMC, "action_path": IA, "key": "Shiftt"}),
+        "LeftShift")
+    err(it.run_tool("ue_input", {"action": "map_key", "context_path": IMC, "action_path": ROOT + "/IA_None",
+                                 "key": "E"}), "not found")
+    maps = data_of(ok(it.run_tool("ue_input", {"action": "list_mappings", "context_path": IMC})))
+    check(len(maps.get("mappings", [])) == 1, "mapping count", maps)
+
+
+def imc_rows():
+    return data_of(it.run_tool("ue_input", {"action": "list_mappings", "context_path": IMC})).get("mappings", [])
+
+
+@test
+def input_key_mapping_can_be_undone():
+    ok(call("ue_input", it.run_tool, "ue_input", {"action": "map_key", "context_path": IMC, "action_path": IA,
+                                                  "key": "E"}, _args={"action": "map_key"}))
+    count = len(imc_rows())
+    ok(ue_undo.ue_undo_tool("undo"))
+    after = len(imc_rows())
+    check(after == count - 1, "undo did not remove the key mapping", count, after)
+
+
+@test
+def enhanced_input_blueprint_node():
+    bp = ROOT + "/BP_InputUser"
+    ok(bt.run_tool("ue_bp_create", {"asset_path": bp, "parent_class": "Character"}))
+    ops = [{"op": "add_node", "ref": "ia", "kind": "enhanced_input", "action": IA},
+           {"op": "add_node", "ref": "jump", "kind": "call_function", "function": "Jump"},
+           {"op": "connect", "from": "ia.Started", "to": "jump.execute"}]
+    text = ok(bt.run_tool("ue_bp_graph_edit", {"blueprint_path": bp, "ops": json.dumps(ops)}))
+    data = data_of(text)
+    check(data.get("applied") == 3 and (data.get("compile") or {}).get("status") == "ok", "applied + compiled", text[:1500])
+    text = bt.run_tool("ue_bp_graph_edit", {"blueprint_path": bp, "ops": json.dumps(
+        [{"op": "add_node", "ref": "x", "kind": "enhanced_input", "action": ROOT + "/IA_Missing"}])})
+    err(text, "ue_input")
+    # same action again -> reuses the existing node instead of a compile error
+    data = data_of(ok(bt.run_tool("ue_bp_graph_edit", {"blueprint_path": bp, "ops": json.dumps(
+        [{"op": "add_node", "ref": "ia2", "kind": "enhanced_input", "action": IA}])})))
+    check((data.get("compile") or {}).get("status") == "ok", "second node for the same action broke compile", data)
+
+
+# ---------------------------------------------------------------------------
+# Recipes (knowledge base must be accurate)
+# ---------------------------------------------------------------------------
+
+def _recipe_blocks():
+    folder = ue_versions.recipes_dir(unreal.SystemLibrary.get_engine_version())
+    for path in sorted(glob.glob(os.path.join(str(folder), "*.md"))):
+        text = open(path, encoding="utf-8").read()
+        for block in re.findall(r"```python\n(.*?)```", text, re.S):
+            yield os.path.basename(path), text, block
+
+
+@test
+def recipes_runnable_ones_execute():
+    ran = 0
+    for name, text, block in _recipe_blocks():
+        if "Проверено тестом" not in text:
+            continue
+        result = call("execute_unreal_python", guard.run_guarded, block)
+        check(result.startswith("✅"), "recipe %s failed" % name, result)
+        ran += 1
+    check(ran >= 5, "too few runnable recipes", ran)
+
+
+@test
+def recipes_fragments_use_real_api():
+    for name, text, block in _recipe_blocks():
+        if "Проверено тестом" in text:
+            continue
+        result = guard.get_bridge().run_and_format(guard.guarded_script(block, check_only=True))
+        check(result.startswith("✅"), "recipe %s uses API that does not exist" % name, result)
+
+
+@test
+def helper_prefix_cost_is_small():
+    """Helpers are sent with every script: measure their exec cost (decides whether caching is worth it)."""
+    _bridge.times.clear()
+    for _ in range(20):
+        _bridge.run("pass", transact=False)
+    avg = sum(_bridge.times) / len(_bridge.times)
+    RESULTS_EXTRA["helper_exec_ms"] = round(avg * 1000, 2)
+    RESULTS_EXTRA["helper_chars"] = len(ue_bridge.PIXIE_COMMON_HELPERS)
+    check(avg < 0.25, "helper prefix is slow", avg)
+
+
+RESULTS_EXTRA = {}
+
+
+def gc_check(where):
+    import gc
+    trace("gc " + where)
+    gc.collect()
+    trace("gc ok " + where)
+
+
+def trace(msg):
+    """Crash hunting: survives a hard editor crash (flushed to disk immediately)."""
+    with open(RESULTS + ".trace", "a", encoding="utf-8") as f:
+        f.write(msg + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _dump(started, running=None):
+    tests = list(RESULTS_LIST)
+    if running:
+        tests.append({"name": running, "ok": False, "error": "editor crashed or hung during this test"})
+    with open(RESULTS, "w", encoding="utf-8") as f:
+        json.dump({"engine": unreal.SystemLibrary.get_engine_version(), "mode": "live",
+                   "seconds": round(time.time() - started, 1), "extra": RESULTS_EXTRA, "tests": tests},
+                  f, ensure_ascii=False, indent=2)
+
+
+def _clean():
+    for a in EAS.get_all_level_actors():
+        if a.get_actor_label().startswith(("PL_", "UN_", "RB_", "GD_", "Pixie_")):
+            EAS.destroy_actor(a)
+    if EAL.does_directory_exist(ROOT):
+        EAL.delete_directory(ROOT)
+    EAL.make_directory(ROOT)
+
+
+def main():
+    started = time.time()
+    if PLUGIN is None:
+        RESULTS_LIST.append({"name": "plugin_loaded", "ok": False, "error": "PixieBridge is not loaded"})
+        _dump(started)
+        return
+    _clean()
+    for fn in TESTS:
+        if FILTER and FILTER not in fn.__name__.lower():
+            continue
+        _dump(started, running=fn.__name__)
+        t0 = time.time()
+        entry = {"name": fn.__name__, "ok": True}
+        try:
+            fn()
+        except Fail as exc:
+            entry.update(ok=False, error=str(exc))
+        except Exception:
+            entry.update(ok=False, error=traceback.format_exc()[-3000:])
+        entry["seconds"] = round(time.time() - t0, 2)
+        # Forced GC after every test: a broken Python wrapper crashes the editor here, next to its cause.
+        gc_check("after test " + fn.__name__)
+        RESULTS_LIST.append(entry)
+        unreal.log("[PixieLive] %s %s" % ("PASS" if entry["ok"] else "FAIL", fn.__name__))
+    _dump(started)
+
+
+try:
+    main()
+finally:
+    unreal.SystemLibrary.quit_editor()
