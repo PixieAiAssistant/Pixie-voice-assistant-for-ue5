@@ -1,4 +1,4 @@
-"""Расширенные UE-инструменты: проект, ассеты, Blueprint, камера (API выбранной версии UE, сейчас 5.8)."""
+"""Extended UE tools: project, assets, Blueprint, camera (API of the selected UE version, currently 5.8)."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ _output({
 
 LIST_ASSETS_SCRIPT = """
 _fp = (folder_path or "").strip().replace(chr(92), "/")
-# /Engine/..., /PluginName/... — не переписываем в /Game (раньше /Engine/BasicShapes превращалось в /Game/Engine/...)
+# /Engine/..., /PluginName/...: do not rewrite to /Game (/Engine/BasicShapes used to turn into /Game/Engine/...)
 folder = _fp.rstrip("/") if _fp.startswith("/") and not _fp.startswith("/Game") else (_normalize_game_path(_fp) or "/Game")
 query = query.lower().strip()
 class_filter = class_filter.lower().strip()
@@ -107,7 +107,7 @@ else:
     rows = []
     try:
         registry = unreal.AssetRegistryHelpers.get_asset_registry()
-        # /Game + базовые фигуры движка (Cube, Sphere, Cylinder, Cone, Plane).
+        # /Game + the engine's basic shapes (Cube, Sphere, Cylinder, Cone, Plane).
         filter_data = unreal.ARFilter(
             recursive_paths=True,
             package_paths=[unreal.Name("/Game"), unreal.Name("/Engine/BasicShapes")],
@@ -127,7 +127,7 @@ else:
                 obj_path = str(data.object_path)
             elif hasattr(data, "package_name"):
                 obj_path = str(data.package_name)
-            # UE 5.1+: класс в asset_class_path (TopLevelAssetPath); старое asset_class там пустое («None»).
+            # UE 5.1+: the class is in asset_class_path (TopLevelAssetPath); the old asset_class is empty there ("None").
             acp = getattr(data, "asset_class_path", None)
             if acp is not None:
                 try:
@@ -324,7 +324,7 @@ if not bp:
 else:
     _pixie = getattr(unreal, "PixieBlueprintLibrary", None)
     if _pixie is not None:
-        # PixieBridge отдаёт настоящий лог компилятора (ошибки/предупреждения с нодами).
+        # PixieBridge returns the real compiler log (errors/warnings with nodes).
         _res = json.loads(_pixie.execute(json.dumps({"cmd": "compile", "blueprint": blueprint_path})))
         _comp = _res.get("compile") or {}
         unreal.EditorAssetLibrary.save_asset(_normalize_game_path(blueprint_path).split(".")[0], only_if_is_dirty=False)
@@ -473,10 +473,10 @@ else:
               "cylinder": "Cylinder", "цилиндр": "Cylinder", "cone": "Cone", "конус": "Cone",
               "plane": "Plane", "плоскость": "Plane"}
     actor_class = None
-    mesh = None   # StaticMesh/SkeletalMesh-ассет: ставим актора-меш с этим мешем
+    mesh = None   # StaticMesh/SkeletalMesh asset: place a mesh actor with this mesh
 
     def _from_asset(path):
-        # «…/BP_Hero.BP_Hero_C» — путь к классу Blueprint: грузим сам ассет без _C.
+        # "…/BP_Hero.BP_Hero_C" is a Blueprint class path: load the asset itself without _C.
         obj_path = path[:-2] if path.endswith("_C") else path
         asset = unreal.EditorAssetLibrary.load_asset(obj_path) if unreal.EditorAssetLibrary.does_asset_exist(obj_path.split(".")[0]) else None
         if asset is None and path.endswith("_C"):
@@ -504,7 +504,7 @@ else:
     else:
         actor_class = getattr(unreal, _class_path, None)
         if actor_class is None:
-            # Короткое имя Blueprint из проекта: «BP_FirstPersonCharacter».
+            # Short name of a Blueprint from the project: "BP_FirstPersonCharacter".
             _reg = unreal.AssetRegistryHelpers.get_asset_registry()
             _want = _class_path[:-2] if _class_path.endswith("_C") else _class_path
             for _d in _reg.get_assets(unreal.ARFilter(package_paths=["/Game"], recursive_paths=True)):
@@ -523,7 +523,7 @@ else:
         loc = _parse_value(location) if location else None
         rot = _parse_value(rotation) if rotation else None
         new_loc = unreal.Vector(*[float(v) for v in loc]) if isinstance(loc, (list, tuple)) and len(loc) == 3 else unreal.Vector(0.0, 0.0, 0.0)
-        # [pitch, yaw, roll] (позиционно unreal.Rotator — это roll, pitch, yaw)
+        # [pitch, yaw, roll] (positionally unreal.Rotator is roll, pitch, yaw)
         new_rot = unreal.Rotator(pitch=float(rot[0]), yaw=float(rot[1]), roll=float(rot[2])) if isinstance(rot, (list, tuple)) and len(rot) == 3 else unreal.Rotator(0.0, 0.0, 0.0)
         subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
         actor = subsystem.spawn_actor_from_class(actor_class, new_loc, new_rot)
@@ -668,7 +668,7 @@ else:
         socket = socket_name.strip() if socket_name else ""
         for _obj in (child, child.root_component, parent, parent.root_component):
             if _obj:
-                _obj.modify()   # иначе прикрепление не попадает в историю отмены
+                _obj.modify()   # otherwise the attachment does not get into the undo history
         child.attach_to_actor(
             parent,
             socket,
@@ -895,7 +895,7 @@ else:
     loc = _parse_value(location)
     rot = _parse_value(rotation)
     result = {"actor": actor.get_name(), "identifier": identifier}
-    # set_actor_location сам не отмечает актор для истории отмены: без modify() перемещение не отменить.
+    # set_actor_location does not mark the actor for the undo history by itself: without modify() the move cannot be undone.
     actor.modify()
     if actor.root_component:
         actor.root_component.modify()

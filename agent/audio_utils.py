@@ -1,11 +1,11 @@
-"""audio_utils.py — вспомогательные функции для опроса аудиоустройств.
+"""audio_utils.py: helper functions for querying audio devices.
 
-Вынесены из main.py в отдельный модуль, чтобы избежать циклического импорта
-между main.py и onboarding.py (main.py импортирует onboarding для онбординга,
-а onboarding импортировал get_audio_device_list из main.py — но функция
-объявлялась уже после того, как main.py начинал загружать onboarding).
+Moved out of main.py into a separate module to avoid a circular import
+between main.py and onboarding.py (main.py imports onboarding for the onboarding flow,
+and onboarding imported get_audio_device_list from main.py, but the function
+was defined after main.py had already started loading onboarding).
 
-Используется:
+Used by:
   - main.py          → _select_audio_devices(), audio_input_loop(), audio_output_and_logic_loop()
   - onboarding.py    → QuickSettingsWindow._build_field_audio()
 """
@@ -19,7 +19,7 @@ logger = logging.getLogger("pixie_agent")
 
 
 def fix_device_name(name: str) -> str:
-    """PortAudio отдаёт часть имён (MME) в UTF-8, прочитанном как cp1251: «РњРёРєСЂРѕС„РѕРЅ» → «Микрофон»."""
+    """PortAudio returns some names (MME) as UTF-8 read as cp1251: «РњРёРєСЂРѕС„РѕРЅ» → «Микрофон»."""
     try:
         fixed = name.encode("cp1251").decode("utf-8")
         return fixed if fixed else name
@@ -28,14 +28,14 @@ def fix_device_name(name: str) -> str:
 
 
 def device_label(p, index: int) -> str:
-    """Понятное имя устройства по индексу: без мусорной кодировки и обрезки MME (31 символ)."""
+    """Readable device name by index: no mojibake and no MME truncation (31 characters)."""
     info = p.get_device_info_by_index(index)
     want_input = info.get("maxInputChannels", 0) > 0
     return _full_name(p, fix_device_name(info.get("name", "?")), want_input)
 
 
 def _full_name(p, short: str, want_input: bool) -> str:
-    """MME обрезает имена до 31 символа — берём полное имя того же устройства из другого host API."""
+    """MME truncates names to 31 characters: take the full name of the same device from another host API."""
     best = short
     try:
         for i in range(p.get_device_count()):
@@ -52,12 +52,12 @@ def _full_name(p, short: str, want_input: bool) -> str:
 
 
 def get_audio_device_list(want_input: bool) -> List[Tuple[int, str]]:
-    """Список (index, имя) для выпадающих списков: каждое физическое устройство — один раз.
+    """List of (index, name) for drop-downs: each physical device appears once.
 
-    Windows показывает одно и то же устройство через 4 интерфейса (MME, DirectSound, WASAPI,
-    WDM-KS), отсюда были десятки «одинаковых» пунктов. Берём только системный интерфейс
-    по умолчанию (MME: он сам подстраивает частоту, поток открывается всегда), без служебного
-    «Sound Mapper» (это и есть «По умолчанию»), и подписываем полным именем устройства.
+    Windows exposes the same device through 4 interfaces (MME, DirectSound, WASAPI,
+    WDM-KS), which used to produce dozens of "identical" entries. We take only the system's default
+    interface (MME: it adapts the sample rate itself, the stream always opens), skip the service
+    "Sound Mapper" (that is the "Default" entry), and label each device with its full name.
     """
     devices: List[Tuple[int, str]] = []
     try:
@@ -85,7 +85,7 @@ def get_audio_device_list(want_input: bool) -> List[Tuple[int, str]]:
             if info.get("hostApi") != host_index or info.get(key, 0) <= 0:
                 continue
             if first and host_is_mme:
-                first = False   # PortAudio всегда ставит первым WAVE_MAPPER («Sound Mapper»)
+                first = False   # PortAudio always puts WAVE_MAPPER ("Sound Mapper") first
                 continue
             first = False
             name = _full_name(p, fix_device_name(info.get("name", "?")), want_input)

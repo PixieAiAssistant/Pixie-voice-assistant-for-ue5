@@ -1,22 +1,22 @@
 ; installer.iss — Inno Setup script for Pixie Assistant
 ;
-; Собирает установщик Windows для Pixie:
-;   - копирует ВСЮ папку dist\Pixie (собранную PyInstaller в режиме --onedir:
-;     Pixie.exe + все DLL/зависимости рядом — это НАМЕРЕННО отличается от
-;     Nuitka/PyInstaller --onefile: единый самораспаковывающийся exe гораздо
-;     чаще ложно детектится антивирусами/SmartScreen как троян, а обычная
-;     папка с обычным exe — почти никогда)
-;   - копирует папку ue_versions: справка, рецепты и плагин под каждую версию UE (Pro-контент, доступ блокируется в коде
-;     через licensing.is_pro_active(), поэтому копировать безопасно всегда)
-;   - регистрирует протокол pixie:// (для авто-применения лицензионного ключа
-;     из письма, см. licensing.try_apply_from_argv + main.py)
-;   - создаёт ярлыки на рабочем столе и в меню "Пуск"
-;   - создаёт ключ реестра HKCU\Software\Pixie (используется licensing.py
-;     для хранения machine_id; сами настройки хранятся в config.json рядом
-;     с exe — создаётся автоматически при первом запуске онбордингом,
-;     поэтому в установщик не кладём)
+; Builds the Windows installer for Pixie:
+;   - copies the WHOLE dist\Pixie folder (built by PyInstaller in --onedir mode:
+;     Pixie.exe + all DLLs/dependencies next to it; this is INTENTIONALLY different from
+;     Nuitka/PyInstaller --onefile: a single self-extracting exe is far more often
+;     falsely flagged by antivirus/SmartScreen as a trojan, while a plain
+;     folder with a plain exe almost never is)
+;   - copies the ue_versions folder: reference, recipes and plugin for each UE version (Pro content, access is blocked in code
+;     through licensing.is_pro_active(), so it is always safe to copy)
+;   - registers the pixie:// protocol (to auto-apply the license key
+;     from the email, see licensing.try_apply_from_argv + main.py)
+;   - creates shortcuts on the desktop and in the Start menu
+;   - creates the registry key HKCU\Software\Pixie (used by licensing.py
+;     to store machine_id; the settings themselves live in config.json next to
+;     the exe, which onboarding creates automatically on first run,
+;     so we do not put it in the installer)
 ;
-; Соберите main.py в exe ПЕРЕД запуском Inno Setup (PyInstaller, --onedir):
+; Build main.py into an exe BEFORE running Inno Setup (PyInstaller, --onedir):
 ;   cd agent
 ;   pyinstaller --noconfirm --onedir --windowed --name Pixie ^
 ;       --collect-all google.genai --collect-all customtkinter ^
@@ -24,11 +24,11 @@
 ;       --hidden-import=ui_theme --hidden-import=presets ^
 ;       --icon=icon.ico main.py
 ;
-; Затем скомпилируйте этот файл через Inno Setup Compiler (ISCC.exe):
+; Then compile this file with the Inno Setup Compiler (ISCC.exe):
 ;   ISCC.exe installer.iss
-;   (CI передаёт версию релиза через /DMyAppVersion="1.2.0")
+;   (CI passes the release version via /DMyAppVersion="1.2.0")
 ;
-; Требуется Inno Setup 6+: https://jrsoftware.org/isinfo.php
+; Requires Inno Setup 6+: https://jrsoftware.org/isinfo.php
 
 #define MyAppName "Pixie"
 #ifndef MyAppVersion
@@ -38,8 +38,8 @@
 #define MyAppURL "https://pixie-ai.pro/"
 #define MyAppExeName "Pixie.exe"
 
-; Пути относительно этого .iss файла — подправьте под свою структуру,
-; если main.py собран в другую директорию.
+; Paths are relative to this .iss file: adjust them to your layout
+; if main.py is built into a different directory.
 #define SourceDist "..\agent\dist"
 #define SourcePython "..\agent"
 
@@ -53,22 +53,22 @@ AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-; У нас нет EV Code Signing на старте — установщик и exe без подписи.
-; Windows SmartScreen может показать предупреждение "Unknown publisher" при
-; первом запуске, пока не наберётся репутация или пока не будет куплен
-; Authenticode-сертификат. Это ожидаемо и указано в описании релиза на GitHub.
+; We have no EV Code Signing at launch: the installer and exe are unsigned.
+; Windows SmartScreen may show an "Unknown publisher" warning on
+; first run until reputation builds up or an Authenticode certificate
+; is bought. This is expected and stated in the GitHub release notes.
 OutputDir=output
-; Имя файла ФИКСИРОВАННОЕ (без версии), чтобы на сайте можно было дать
-; постоянную прямую ссылку на скачивание последнего релиза:
+; The file name is FIXED (no version) so the website can give a
+; permanent direct download link to the latest release:
 ;   https://github.com/<org>/<repo>/releases/latest/download/PixieSetup.exe
-; Версия всё равно видна пользователю в самом установщике (AppVersion) и
-; в названии GitHub Release.
+; The version is still visible to the user in the installer itself (AppVersion) and
+; in the GitHub Release title.
 OutputBaseFilename=PixieSetup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-; lowest — ставим в %LOCALAPPDATA%\Programs без прав администратора и без UAC
-; (проще для пользователей, не требует запроса на подтверждение UAC).
+; lowest: install into %LOCALAPPDATA%\Programs without admin rights and without UAC
+; (simpler for users, no UAC confirmation prompt).
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 UsePreviousAppDir=yes
@@ -84,62 +84,62 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-; Вся папка PyInstaller --onedir (Pixie.exe + все DLL/зависимости рядом).
-; Именно поэтому Source указывает на "\Pixie\*", а не на один exe-файл.
+; The whole PyInstaller --onedir folder (Pixie.exe + all DLLs/dependencies next to it).
+; That is why Source points to "\Pixie\*" and not to a single exe file.
 Source: "{#SourceDist}\Pixie\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; Файлы под каждую версию Unreal Engine: ue_versions\<версия>\ — справка по API,
-; рецепты и собранный плагин PixieBridge (plugin\, создаётся ue_plugin\build_plugin.ps1).
-; Нужны только для Pro-функций, но копируются всегда — guard на уровне
-; licensing.is_pro_active() блокирует доступ без подписки.
+; Files for each Unreal Engine version: ue_versions\<version>\: API reference,
+; recipes and the built PixieBridge plugin (plugin\, created by ue_plugin\build_plugin.ps1).
+; Needed only for Pro features, but always copied: the guard in
+; licensing.is_pro_active() blocks access without a subscription.
 Source: "{#SourcePython}\ue_versions\*"; DestDir: "{app}\ue_versions"; Excludes: "README.md"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; Публичный ключ RSA — обязателен, приватный НИКОГДА не должен сюда попадать.
+; The RSA public key is required; the private key must NEVER get in here.
 Source: "{#SourcePython}\public_key.pem"; DestDir: "{app}"; Flags: ignoreversion; Check: FileExists(ExpandConstant('{#SourcePython}\public_key.pem'))
 
-; config.json НЕ копируем: main.py/config_loader.py создаёт его автоматически
-; при первом запуске (через онбординг-wizard), так что в установщике
-; отсутствие файла — это правильное поведение, а не упущение.
+; config.json is NOT copied: main.py/config_loader.py creates it automatically
+; on first run (through the onboarding wizard), so its absence
+; in the installer is the correct behavior, not an oversight.
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
-; --- Регистрация протокола pixie:// ---
-; После установки клик по ссылке pixie://license/<KEY> из письма запускает
-; Pixie.exe с этой ссылкой в качестве аргумента (sys.argv[1] в main.py),
-; который парсится licensing.try_apply_from_argv().
+; --- Registering the pixie:// protocol ---
+; After installation, clicking a pixie://license/<KEY> link in the email starts
+; Pixie.exe with that link as an argument (sys.argv[1] in main.py),
+; which is parsed by licensing.try_apply_from_argv().
 Root: HKCU; Subkey: "Software\Classes\pixie"; ValueType: string; ValueName: ""; ValueData: "URL:Pixie Protocol"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\pixie"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\pixie\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"",1"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\pixie\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey
 
-; --- HKCU\Software\Pixie: место для machine_id (создаётся автоматически
-; самим приложением через licensing.save_machine_id_to_registry, но ключ
-; создаём заранее, чтобы деинсталлятор мог его аккуратно убрать). ---
+; --- HKCU\Software\Pixie: the place for machine_id (created automatically
+; by the app itself through licensing.save_machine_id_to_registry, but we
+; create the key in advance so the uninstaller can remove it cleanly). ---
 Root: HKCU; Subkey: "Software\Pixie"; Flags: uninsdeletekeyifempty
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; Удаляем состояние лицензии/конфиг при полном удалении, чтобы не оставлять
-; ключи на диске (пользователь может переустановить и активировать заново).
+; Delete the license state/config on full uninstall so no keys are left
+; on disk (the user can reinstall and activate again).
 Type: files; Name: "{app}\pixie_license_state.json"
 Type: files; Name: "{app}\config.json"
-; --- v1.2.8: полная очистка runtime-артефактов Pixie ---
-; Раньше деинсталлятор оставлял pixie_agent.log, pixie_debug.log,
-; script_library_index.json и содержимое папки _internal, из-за чего
-; после удаления приложения в каталоге оставалась "корневая папка Pixie
-; с логами и script_library_index". Теперь удаляем ВСЕ артефакты:
-;   - логи агента и отладочные логи (pixie_agent.log, pixie_agent.log.1..N,
+; --- v1.2.8: full cleanup of Pixie's runtime artifacts ---
+; The uninstaller used to leave pixie_agent.log, pixie_debug.log,
+; script_library_index.json and the contents of the _internal folder behind, so
+; after uninstalling, the directory still had "a root Pixie folder
+; with logs and script_library_index". Now we delete ALL artifacts:
+;   - agent logs and debug logs (pixie_agent.log, pixie_agent.log.1..N,
 ;     pixie_debug.log)
-;   - индекс библиотеки UE-скриптов (script_library_index.json)
-;   - pixie_config.json (если был создан)
-;   - папку _internal (PyInstaller --onedir распаковывает туда только DLL/data,
-;     все файлы регенерируются при следующей установке)
-;   - папку ue_versions, если она осталась пустой после удаления файлов
+;   - the UE script library index (script_library_index.json)
+;   - pixie_config.json (if it was created)
+;   - the _internal folder (PyInstaller --onedir unpacks only DLLs/data there,
+;     all files are regenerated on the next install)
+;   - the ue_versions folder, if it is empty after the files are deleted
 Type: files; Name: "{app}\pixie_agent.log"
 Type: files; Name: "{app}\pixie_agent.log.*"
 Type: files; Name: "{app}\pixie_debug.log"

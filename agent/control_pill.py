@@ -1,22 +1,22 @@
-"""control_pill.py — компактная плавающая панель Пикси («пилюля» поверх всех окон).
+"""control_pill.py: Pixie's compact floating panel (a "pill" on top of all windows).
 
     ( ● )  ( 🎤 )   🔈 ━━━━━━●──────  80%
 
-  * точка слева — состояние: зелёная пульсирует от голоса (слушает), фиолетовая (говорит),
-    красная (микрофон выключен), серая (подключается). За неё и пустые места панель
-    перетаскивается; позиция запоминается;
-  * кнопка микрофона — мут/размут (то же делают горячая клавиша Ctrl+Alt+M и голосом
-    «выключи микрофон»);
-  * динамик — быстро заглушить/вернуть голос Пикси; ползунок и колесо мыши — громкость;
-  * правый клик — меню: отменить последнее действие Pixie, история, горячие клавиши, скрыть панель
-    (вернуть — Ctrl+Alt+P), сбросить позицию;
-  * «остров» (Island) — всплывает над панелью в духе Dynamic Island: что Pixie делает в Unreal прямо
-    сейчас, что она только что изменила, и кнопка «Отменить» (то же — Ctrl+Alt+Z и голосом «отмени»).
-    Клик по точке состояния открывает историю последних действий.
+  * the dot on the left is the state: green pulsing with the voice (listening), purple (speaking),
+    red (microphone off), gray (connecting). The panel is dragged by it and by empty areas;
+    the position is remembered;
+  * the microphone button mutes/unmutes (the Ctrl+Alt+M hotkey and saying
+    "turn off the microphone" do the same);
+  * the speaker quickly mutes/restores Pixie's voice; the slider and the mouse wheel set the volume;
+  * right click opens a menu: undo Pixie's last action, history, hotkeys, hide the panel
+    (bring it back with Ctrl+Alt+P), reset the position;
+  * the "island" (Island) pops up above the panel, Dynamic Island style: what Pixie is doing in Unreal right
+    now, what she has just changed, and an "Undo" button (same as Ctrl+Alt+Z or saying "undo").
+    Clicking the status dot opens the history of recent actions.
 
-Окно не забирает фокус (WS_EX_NOACTIVATE): клик по панели не уводит ввод из UE, куда Пикси
-может печатать. Отрисовка — Pillow с супер-сэмплингом, поэтому края гладкие, без «лесенки» Tk.
-Работает в своём потоке внутри процесса агента; любая ошибка здесь не трогает голосовой цикл.
+The window does not take focus (WS_EX_NOACTIVATE): clicking the panel does not steal input from UE, where Pixie
+may be typing. Drawing uses Pillow with supersampling, so the edges are smooth, without Tk's "staircase".
+Runs in its own thread inside the agent process; any error here does not touch the voice loop.
 """
 
 from __future__ import annotations
@@ -38,20 +38,20 @@ from config_loader import load_config, update_config
 
 logger = logging.getLogger("pixie")
 
-# ---- геометрия (логические пиксели, умножаются на масштаб DPI) ----
+# ---- geometry (logical pixels, multiplied by the DPI scale) ----
 PW, PH = 268, 52
 ORB = (28, 26)
-MIC = (70, 26, 17)          # x, y, радиус кнопки
+MIC = (70, 26, 17)          # x, y, button radius
 SPK = (108, 26)
 SL_X0, SL_X1, SL_Y = 126, 206, 26
 PCT_RIGHT = 250
-SS = 3                      # супер-сэмплинг
+SS = 3                      # supersampling
 
-# ---- палитра (тёмный HUD в духе macOS) ----
+# ---- palette (dark macOS-style HUD) ----
 BG = (28, 28, 31)
 BORDER = (66, 66, 72)
-MATTE = (44, 44, 48)        # фон для сглаженного края на прозрачном ключе
-KEY = (1, 2, 3)             # цвет-ключ прозрачности (в рисунке не встречается)
+MATTE = (44, 44, 48)        # background for the anti-aliased edge on the transparent key
+KEY = (1, 2, 3)             # transparency key color (never appears in the drawing)
 KEY_HEX = "#010203"
 BTN = (54, 54, 59)
 BTN_HOVER = (72, 72, 78)
@@ -81,7 +81,7 @@ def _font(size_px: int):
 
 
 def _round_corners(win: tk.Misc) -> None:
-    """Скруглённые углы всплывающих окошек (Windows 11 DWM; на Windows 10 — без изменений)."""
+    """Rounded corners for pop-up windows (Windows 11 DWM; unchanged on Windows 10)."""
     try:
         win.update_idletasks()
         hwnd = int(win.wm_frame(), 16) or ctypes.windll.user32.GetParent(win.winfo_id())
@@ -111,8 +111,8 @@ def _is_our_window(hwnd) -> bool:
 
 
 def _restore_foreground(previous) -> None:
-    """Если показ окна панели сделал активным окно Pixie, возвращает фокус прежнему окну.
-    Сравнение по процессу: активным становится не само окно панели, а служебное окно Tk («tk»)."""
+    """If showing the panel window made Pixie's window active, returns focus to the previous window.
+    Compared by process: what becomes active is not the panel window itself but Tk's service window ("tk")."""
     try:
         user32 = ctypes.windll.user32
         if previous and not _is_our_window(previous) and _is_our_window(user32.GetForegroundWindow()):
@@ -138,8 +138,8 @@ class Pill:
         self.label.pack()
         self.photo = None
         self.hover = None           # "mic" | "spk" | "slider" | None
-        self.press = None           # что нажато: "mic" | "spk" | "slider" | "drag"
-        self.drag_frac = None       # точная позиция ручки громкости во время перетаскивания
+        self.press = None           # what is pressed: "mic" | "spk" | "slider" | "drag"
+        self.drag_frac = None       # exact position of the volume knob while dragging
         self.drag_off = (0, 0)
         self.last_key = None
         self.last_topmost = 0.0
@@ -160,7 +160,7 @@ class Pill:
         self._place(load_config().get("panel_pos"))
         self._tick()
 
-    # ------------------------------------------------------------------ окно
+    # ------------------------------------------------------------------ window
     def _dpi_scale(self) -> float:
         try:
             return max(1.0, ctypes.windll.user32.GetDpiForSystem() / 96.0)
@@ -169,7 +169,7 @@ class Pill:
 
     def _virtual_screen(self):
         gm = ctypes.windll.user32.GetSystemMetrics
-        return gm(76), gm(77), gm(78), gm(79)   # x, y, w, h всех мониторов
+        return gm(76), gm(77), gm(78), gm(79)   # x, y, w, h of all monitors
 
     def _place(self, pos):
         vx, vy, vw, vh = self._virtual_screen()
@@ -178,7 +178,7 @@ class Pill:
         else:
             sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
             x, y = (sw - self.w) // 2, sh - self.h - int(96 * self.scale)
-        # Монитор могли отключить — возвращаем панель в видимую область.
+        # The monitor may have been disconnected: bring the panel back into the visible area.
         x = max(vx, min(x, vx + vw - self.w))
         y = max(vy, min(y, vy + vh - self.h))
         self.root.geometry(f"{self.w}x{self.h}+{x}+{y}")
@@ -192,12 +192,12 @@ class Pill:
             GWL_EXSTYLE = -20
             style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
             style |= 0x08000000 | 0x00000080      # WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-            style &= ~0x00040000                   # без WS_EX_APPWINDOW: нет кнопки в панели задач
+            style &= ~0x00040000                   # no WS_EX_APPWINDOW: no taskbar button
             user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
         except Exception as exc:
             logger.debug("NOACTIVATE: %s", exc)
 
-    # ------------------------------------------------------------------ цикл
+    # ------------------------------------------------------------------ loop
     def _tick(self):
         try:
             st = audio_control.snapshot()
@@ -208,7 +208,7 @@ class Pill:
                 self._apply_no_activate()
                 self.root.deiconify()
                 self._apply_no_activate()
-                # Tk при показе делает активным одно из своих окон: возвращаем фокус туда, где он был (UE и т.п.).
+                # When showing, Tk activates one of its own windows: give focus back to where it was (UE etc.).
                 _restore_foreground(previous)
                 self.root.attributes("-topmost", True)
                 self.shown = True
@@ -217,7 +217,7 @@ class Pill:
                 self.shown = False
             if self.shown:
                 now = time.monotonic()
-                if now - self.last_topmost > 2.0:   # UE в полноэкранном режиме любит перекрывать
+                if now - self.last_topmost > 2.0:   # UE in fullscreen likes to cover it
                     self.root.attributes("-topmost", True)
                     self.last_topmost = now
                 self._redraw(st, now)
@@ -251,7 +251,7 @@ class Pill:
         self.photo = ImageTk.PhotoImage(img, master=self.root)
         self.label.configure(image=self.photo)
 
-    # ------------------------------------------------------------------ рисование
+    # ------------------------------------------------------------------ drawing
     def _render(self, st, mode, now) -> Image.Image:
         s = self.scale * SS
         W, H = self.w * SS, self.h * SS
@@ -266,13 +266,13 @@ class Pill:
 
         def line(x0, y0, x1, y1, w, fill):
             d.line([u(x0), u(y0), u(x1), u(y1)], fill=fill, width=max(1, int(round(u(w)))))
-            for x, y in ((x0, y0), (x1, y1)):          # скруглённые концы
+            for x, y in ((x0, y0), (x1, y1)):          # rounded ends
                 circle(x, y, w / 2, fill)
 
         d.rounded_rectangle([0, 0, W - 1, H - 1], radius=H / 2, fill=BG + (255,),
                             outline=BORDER + (255,), width=max(1, int(round(s))))
 
-        # --- точка состояния ---
+        # --- status dot ---
         ox, oy = ORB
         color = {"offline": GREY, "muted": RED, "speaking": VIOLET, "listening": GREEN}[mode]
         if mode == "listening":
@@ -284,7 +284,7 @@ class Pill:
         circle(ox, oy, glow, _mix(BG, color, 0.22))
         circle(ox, oy, 5.0, color)
 
-        # --- кнопка микрофона ---
+        # --- microphone button ---
         mx, my, mr = MIC
         muted = st["mic_muted"]
         fill = RED if muted else (BTN_HOVER if self.hover == "mic" else BTN)
@@ -300,7 +300,7 @@ class Pill:
             line(mx - 7.5, my - 8.5, mx + 7.5, my + 8.5, 4.2, fill)
             line(mx - 7.5, my - 8.5, mx + 7.5, my + 8.5, 1.8, ICON)
 
-        # --- динамик ---
+        # --- speaker ---
         sx, sy = SPK
         out_muted = st["output_muted"] or st["volume"] == 0
         ic = ICON if self.hover == "spk" else ICON_DIM
@@ -315,9 +315,9 @@ class Pill:
                 d.arc([u(sx - r + 1), u(sy - r), u(sx + r + 1), u(sy + r)], start=-48, end=48,
                       fill=ic, width=max(1, int(round(u(1.6)))))
 
-        # --- ползунок ---
+        # --- slider ---
         vol = st["volume"]
-        # Во время перетаскивания ручка идёт точно за курсором (дробная позиция), а не шагами по 1 %.
+        # While dragging, the knob follows the cursor exactly (fractional position), not in 1 % steps.
         frac = self.drag_frac if (self.press == "slider" and self.drag_frac is not None) else vol / 100.0
         kx = SL_X0 + (SL_X1 - SL_X0) * frac
         d.rounded_rectangle([u(SL_X0), u(SL_Y - 2), u(SL_X1), u(SL_Y + 2)], radius=u(2), fill=TRACK)
@@ -328,7 +328,7 @@ class Pill:
         circle(kx, SL_Y + 0.6, kr + 0.8, (16, 16, 18))
         circle(kx, SL_Y, kr, (250, 250, 252))
 
-        # --- проценты ---
+        # --- percentage ---
         d.text((u(PCT_RIGHT), u(PH / 2)), f"{vol}%", font=self.font, fill=TEXT_DIM, anchor="rm")
 
         img = img.resize((self.w, self.h), Image.LANCZOS)
@@ -338,7 +338,7 @@ class Pill:
         key = Image.new("RGB", img.size, KEY)
         return Image.composite(flat, key, alpha.point(lambda a: 255 if a >= 110 else 0))
 
-    # ------------------------------------------------------------------ мышь
+    # ------------------------------------------------------------------ mouse
     def _hit(self, x, y):
         lx, ly = x / self.scale, y / self.scale
         if (lx - ORB[0]) ** 2 + (ly - ORB[1]) ** 2 <= 14 ** 2:
@@ -354,7 +354,7 @@ class Pill:
 
     def _set_hover(self, what):
         if what == "orb":
-            what = None  # точку не подсвечиваем: она же ручка для перетаскивания
+            what = None  # the dot is not highlighted: it is also the drag handle
         if what != self.hover:
             self.hover = what
             self.label.configure(cursor="hand2" if what else "arrow")
@@ -364,7 +364,7 @@ class Pill:
         frac = max(0.0, min(1.0, (lx - SL_X0) / float(SL_X1 - SL_X0)))
         self.drag_frac = frac
         audio_control.set_volume(round(frac * 100), persist=False)
-        # Перерисовываем сразу по движению мыши, не дожидаясь такта (50 мс) — без рывков.
+        # Redraw right on mouse movement without waiting for the tick (50 ms): no jerks.
         self.last_key = None
         try:
             self._redraw(audio_control.snapshot(), time.monotonic())
@@ -383,7 +383,7 @@ class Pill:
         elif what in ("mic", "spk"):
             self.press = what
         else:
-            # Точка состояния: клик открывает историю, движение — перетаскивает панель.
+            # Status dot: a click opens the history, movement drags the panel.
             self.press = "orb" if what == "orb" else "drag"
             self.press_xy = (e.x_root, e.y_root)
             self.drag_off = (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y())
@@ -425,7 +425,7 @@ class Pill:
         except Exception:
             pass
 
-    # ------------------------------------------------------------------ меню
+    # ------------------------------------------------------------------ menu
     def _on_menu(self, e):
         keys = audio_control.hotkeys()
         st = audio_control.snapshot()
@@ -460,7 +460,7 @@ class Pill:
         self._place(None)
 
     def _capture_hotkey(self, config_key: str):
-        """Окошко «нажмите новое сочетание» (Esc — отмена)."""
+        """The "press a new shortcut" pop-up (Esc cancels)."""
         win = tk.Toplevel(self.root)
         win.overrideredirect(True)
         win.attributes("-topmost", True)
@@ -506,7 +506,7 @@ class Pill:
             elif key.startswith("f") and key[1:].isdigit():
                 pass
             else:
-                # Кириллица и прочие раскладки: берём физическую клавишу по коду VK.
+                # Cyrillic and other layouts: take the physical key by its VK code.
                 vk = e.keycode
                 if 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A:
                     key = chr(vk).lower()
@@ -548,17 +548,17 @@ class Pill:
 
 
 # ======================================================================================
-# «Остров»: статус действий Pixie в Unreal + отмена (в духе Dynamic Island)
+# The "island": status of Pixie's actions in Unreal + undo (Dynamic Island style)
 # ======================================================================================
 IW = PW
-IH = 40                     # компактный режим
+IH = 40                     # compact mode
 ROW_H = 24
 HIST_HEAD = 34
 CHIP_H = 26
-SHOW_RECENT = 6.0           # сколько секунд показывать «только что сделано»
-SHOW_FLASH = 5.0            # сколько показывать результат отмены
-RUN_DELAY = 0.35            # короткие действия не мигают островом
-HIST_IDLE_CLOSE = 15.0      # история закрывается сама, если мышь не над ней
+SHOW_RECENT = 6.0           # how many seconds to show "just done"
+SHOW_FLASH = 5.0            # how long to show the undo result
+RUN_DELAY = 0.35            # short actions do not flash the island
+HIST_IDLE_CLOSE = 15.0      # the history closes by itself if the mouse is not over it
 
 
 def _entry_text(entry) -> str:
@@ -586,7 +586,7 @@ class Island:
         self.hwnd = 0
         self.hover = False
         self.chip_hover = False
-        self.chip_box = None          # (x0, y0, x1, y1) в логических пикселях
+        self.chip_box = None          # (x0, y0, x1, y1) in logical pixels
         self.history_open = False
         self.history_touched = 0.0
         self.last_key = None
@@ -598,7 +598,7 @@ class Island:
         self.label.bind("<Motion>", self._on_motion)
         self.label.bind("<ButtonRelease-1>", self._on_click)
 
-    # ---------------------------------------------------------------- состояние
+    # ---------------------------------------------------------------- state
     def toggle_history(self):
         self.history_open = not self.history_open
         self.history_touched = time.time()
@@ -613,7 +613,7 @@ class Island:
         self.last_key = None
 
     def _content(self, now: float):
-        """Что показать: (вид, данные) или None — спрятать остров."""
+        """What to show: (kind, data), or None to hide the island."""
         if self.history_open:
             if not self.hover and now - self.history_touched > HIST_IDLE_CLOSE:
                 self.history_open = False
@@ -639,7 +639,7 @@ class Island:
     def _can_undo(self) -> bool:
         return bool(journal.undo_group()) and not journal.undo_busy
 
-    # ---------------------------------------------------------------- цикл (зовёт Pill._tick)
+    # ---------------------------------------------------------------- loop (called by Pill._tick)
     def update(self, pill_shown: bool):
         now = time.time()
         content = self._content(now) if pill_shown else None
@@ -690,11 +690,11 @@ class Island:
         w, h = self.size
         gap = int(8 * self.scale)
         screen_h = root.winfo_screenheight()
-        # Панель внизу экрана — остров над ней, вверху — под ней.
+        # Panel at the bottom of the screen: island above it; at the top: below it.
         y = py - h - gap if py + self.pill.h / 2 > screen_h / 2 else py + self.pill.h + gap
         self.win.geometry(f"{w}x{h}+{px}+{max(0, y)}")
 
-    # ---------------------------------------------------------------- рисование
+    # ---------------------------------------------------------------- drawing
     def _render(self, content, now) -> Image.Image:
         kind, data = content
         rows = journal.last(5) if kind == "history" else []
@@ -763,7 +763,7 @@ class Island:
             if kind == "recent" and can_undo and data.undoable:
                 x0 = self._chip(d, u, cy, _t("pill_undo"))
                 right = x0 - 8
-            if extra:  # «+2» — сколько ещё действий отменится вместе с этим
+            if extra:  # "+2": how many more actions will be undone together with this one
                 ew = self.font_small.getlength(extra) / (self.scale * SS)
                 d.text((u(right), u(cy)), extra, font=self.font_small, fill=TEXT_DIM, anchor="rm")
                 right -= ew + 6
@@ -815,14 +815,14 @@ class Island:
             k = r * 0.38
             ln(cx - k, cy - k, cx + k, cy + k, (255, 255, 255))
             ln(cx - k, cy + k, cx + k, cy - k, (255, 255, 255))
-        else:  # undone: стрелка «назад»
+        else:  # undone: a "back" arrow
             d.ellipse([u(cx - r), u(cy - r), u(cx + r), u(cy + r)], fill=(99, 99, 104))
             k = r * 0.48
             d.arc([u(cx - k), u(cy - k), u(cx + k), u(cy + k)], start=200, end=90, fill=(255, 255, 255), width=w)
             d.polygon([(u(cx - k - 2.2), u(cy - 1.0)), (u(cx - k + 2.2), u(cy - 1.0)), (u(cx - k), u(cy + 2.4))],
                       fill=(255, 255, 255))
 
-    # ---------------------------------------------------------------- мышь
+    # ---------------------------------------------------------------- mouse
     def _in_chip(self, e) -> bool:
         if not self.chip_box:
             return False
@@ -853,7 +853,7 @@ _thread: threading.Thread | None = None
 
 
 def start(lang: str = "en") -> None:
-    """Запускает панель в отдельном потоке (Tk живёт только в нём)."""
+    """Starts the panel in a separate thread (Tk lives only there)."""
     global _thread, _LANG
     _LANG = lang or "en"
     if _thread is not None and _thread.is_alive():

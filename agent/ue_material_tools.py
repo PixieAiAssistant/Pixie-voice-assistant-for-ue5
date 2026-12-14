@@ -1,12 +1,12 @@
-"""Голосовая работа с материалами: граф нод материала и Material Instance.
+"""Voice editing of materials: the material node graph and Material Instances.
 
-Тот же принцип, что у Blueprint (ue_blueprint_tools.py):
-* только реальные имена: класс ноды, вход, выход, свойство и выход материала проверяются по живому
-  движку ДО изменений, при ошибке возвращаются реальные варианты;
-* правка — один атомарный пакет ops: сначала проверяется весь пакет, потом применяется; если что-то
-  сломалось посреди применения, созданные ноды удаляются, остальное откатывает транзакция редактора;
-* весь пакет — одна отменяемая правка («Pixie #N: …», отмена голосом/кнопкой/Ctrl+Z).
-Плагин PixieBridge для материалов не нужен: всё делает стандартный MaterialEditingLibrary (UE 5.x).
+Same principle as for Blueprints (ue_blueprint_tools.py):
+* only real names: node class, input, output, property and material output are checked against the live
+  engine BEFORE any change; on error the real options are returned;
+* an edit is one atomic batch of ops: the whole batch is checked first, then applied; if something
+  breaks midway, the created nodes are deleted and the editor transaction rolls back the rest;
+* the whole batch is one undoable edit ("Pixie #N: …", undo by voice/button/Ctrl+Z).
+Materials do not need the PixieBridge plugin: everything is done by the standard MaterialEditingLibrary (UE 5.x).
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ def _node_id(expr):
 
 
 def _editor_props(cls):
-    """Имена редактируемых свойств ноды из документации класса (строки ``name`` (type))."""
+    """Names of a node's editable properties from the class documentation (lines ``name`` (type))."""
     doc = getattr(cls, "__doc__", "") or ""
     return sorted(set(re.findall(r"- ``([a-z0-9_]+)`` \(", doc)))
 
@@ -150,8 +150,8 @@ def _expr_info(material, expr):
 
 
 def _mi_params(mi, with_values=True):
-    """Параметры Material Instance: {имя: {type, value}}. Явные вызовы по типам: перебор функций движка
-    в словаре с подавлением исключений в 5.8 приводил к падению редактора при сборке мусора."""
+    """Material Instance parameters: {name: {type, value}}. Explicit calls per type: iterating over engine functions
+    in a dict while suppressing exceptions crashed the 5.8 editor during garbage collection."""
     out = {}
     for name in MEL.get_scalar_parameter_names(mi):
         value = round(float(MEL.get_material_instance_scalar_parameter_value(mi, name)), 4) if with_values else None
@@ -195,7 +195,7 @@ def _material_outputs(material):
 
 
 def _convert(current, raw):
-    """Значение от модели -> тип текущего свойства (цвет, вектор, ассет, число, имя)."""
+    """Value from the model -> the type of the current property (color, vector, asset, number, name)."""
     if isinstance(raw, str) and raw.startswith("/"):
         asset = unreal.EditorAssetLibrary.load_asset(_normalize_game_path(raw))
         if asset is None:
@@ -306,7 +306,7 @@ ops = json.loads(ops_json)
 if material is None:
     _output({"error": "Материал не найден: " + _normalize_game_path(material_path)})
 elif isinstance(material, unreal.MaterialInstance):
-    # Инстанс: только параметры.
+    # Instance: parameters only.
     errors, done = [], []
     names = {n: p["type"] for n, p in _mi_params(material, with_values=False).items()}
     params = {}
@@ -321,7 +321,7 @@ elif isinstance(material, unreal.MaterialInstance):
     if errors:
         _output({"error": "Nothing changed: " + " | ".join(errors)})
     else:
-        material.modify()   # без этого правка не попадает в историю отмены
+        material.modify()   # without this the edit does not get into the undo history
         for name, value in params.items():
             kind = names[name]
             if kind == "scalar":
@@ -343,7 +343,7 @@ else:
     refs = {}
     plan_errors = []
 
-    # ---- 1. проверка всего пакета до изменений ----
+    # ---- 1. check the whole batch before any change ----
     def node_ref(text):
         text = str(text or "").strip()
         base = text.split(".", 1)[0]
@@ -381,10 +381,10 @@ else:
     if plan_errors:
         _output({"error": "Nothing changed: " + " | ".join(plan_errors[:8])})
     else:
-        # ---- 2. применение ----
+        # ---- 2. apply ----
         created = []
         applied = 0
-        # Без modify() новые ноды и провода не попадают в историю отмены (проверено на 5.8).
+        # Without modify() new nodes and wires do not get into the undo history (verified on 5.8).
         material.modify()
         try:
             material.get_editor_property("editor_only_data").modify()

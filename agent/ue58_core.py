@@ -1,4 +1,4 @@
-"""Общие Python-хелперы для Unreal Engine 5.8 (Remote Execution)."""
+"""Shared Python helpers for Unreal Engine 5.8 (Remote Execution)."""
 
 PIXIE_COMMON_HELPERS = '''
 import ast
@@ -10,7 +10,7 @@ def _camel_to_snake(name):
     s = re.sub(r"([a-z0-9])([A-Z])", r"\\1_\\2", s)
     return s.lower()
 
-# Свойства, которые в UE 5.8 используют snake_case (не все! bUsePawnControlRotation — CamelCase)
+# Properties that use snake_case in UE 5.8 (not all of them! bUsePawnControlRotation is CamelCase)
 _KNOWN_SNAKE_PROPS = {
     "target_arm_length", "relative_rotation", "relative_location",
     "field_of_view", "actor_label", "folder_path", "default_game_mode",
@@ -140,7 +140,7 @@ def _safe_label(actor):
             return ""
 
 def _split_actor_identifier(identifier):
-    """'BP_Hero.Camera' -> ('BP_Hero', 'Camera'); без точки -> (identifier, '')."""
+    """'BP_Hero.Camera' -> ('BP_Hero', 'Camera'); no dot -> (identifier, '')."""
     text = (identifier or "").strip()
     if "." in text:
         actor_part, comp_part = text.rsplit(".", 1)
@@ -194,7 +194,7 @@ def _gather_subobject_handles(actor, blueprint=None):
 def _iter_actor_components(actor, blueprint=None, component_class=None):
     if blueprint is None and isinstance(actor, unreal.Actor):
         blueprint = _get_blueprint_for_actor(actor)
-    # Проверка: component_class должен быть реальным классом UE, а не случайным объектом
+    # Check: component_class must be a real UE class, not an arbitrary object
     if component_class is not None and hasattr(component_class, 'static_class'):
         filter_cls = component_class
     else:
@@ -289,9 +289,9 @@ def _toolset_set_properties(obj, values_json):
     return True
 
 def _resolve_prop_name(obj, prop):
-    """Настоящее имя свойства: модель пишет как в панели Details («AtmosphereSunLight»), а в C++ оно
-    bAtmosphereSunLight, в Python — atmosphere_sun_light. Пробуем все формы; если ни одна не подошла —
-    ошибка с похожими именами, чтобы модель взяла существующее, а не выдумывала."""
+    """The real property name: the model writes it as in the Details panel ("AtmosphereSunLight"), while in C++ it is
+    bAtmosphereSunLight and in Python atmosphere_sun_light. Try every form; if none fits,
+    return an error with similar names so the model picks an existing one instead of making one up."""
     import difflib
     base = (prop or "").strip()
     snake = _camel_to_snake(base)
@@ -322,7 +322,7 @@ def _apply_property(obj, prop, raw_value):
         value = unreal.Vector(float(vals[0]), float(vals[1]), float(vals[2]))
     elif isinstance(current, unreal.Rotator):
         vals = _parse_value(raw_value)
-        # Позиционно unreal.Rotator — (roll, pitch, yaw); Pixie везде пишет [pitch, yaw, roll].
+        # Positionally unreal.Rotator is (roll, pitch, yaw); Pixie writes [pitch, yaw, roll] everywhere.
         value = unreal.Rotator(pitch=float(vals[0]), yaw=float(vals[1]), roll=float(vals[2]))
     elif isinstance(current, unreal.LinearColor) and isinstance(value, (list, tuple)) and len(value) >= 3:
         alpha = float(value[3]) if len(value) > 3 else 1.0
@@ -463,11 +463,11 @@ def _resolve_blueprint_path_from_target(target):
     return ""
 
 def _compile_and_save_blueprint(bp):
-    """Скомпилировать и сохранить Blueprint (и пакет ассета).
+    """Compile and save a Blueprint (and its asset package).
 
-    РАНЬШЕ ЭТОЙ ФУНКЦИИ НЕ БЫЛО в PIXIE_COMMON_HELPERS — её вызывали
+    THIS FUNCTION USED TO BE MISSING from PIXIE_COMMON_HELPERS, yet it was called by
     SET_BLUEPRINT_PROPERTY_SCRIPT / CONFIGURE_CAMERA_SCRIPT / COMPILE_BLUEPRINT_SCRIPT,
-    поэтому любая правка/сохранение Blueprint падали в NameError при рантайме в UE.
+    so any Blueprint edit/save failed with a NameError at runtime in UE.
     """
     if not bp:
         return False

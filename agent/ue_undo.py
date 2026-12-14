@@ -1,9 +1,9 @@
-"""Отмена и повтор действий Pixie в Unreal (голосом — инструмент ue_undo, кнопкой — панель).
+"""Undo and redo of Pixie's actions in Unreal (by voice: the ue_undo tool; by button: the panel).
 
-Отменяется последняя команда пользователя целиком: все отменяемые действия одного хода модели.
-Безопасность: отмена идёт через плагин PixieBridge и снимает запись истории правок редактора, только
-если она лежит на вершине истории и её заголовок совпадает с заголовком из журнала Pixie. Если
-пользователь после Pixie что-то менял сам, отмена отказывается и не трогает его работу.
+The user's last command is undone as a whole: all undoable actions of one model turn.
+Safety: undo goes through the PixieBridge plugin and removes an entry from the editor's edit history only
+if it is on top of the history and its title matches the title in Pixie's journal. If the
+user changed something themselves after Pixie, undo refuses and leaves their work alone.
 """
 
 from __future__ import annotations
@@ -16,8 +16,8 @@ from ue_bridge import _payload_error_from_text, get_bridge
 _UNDO_SCRIPT = r'''
 lib = getattr(unreal, "PixieBlueprintLibrary", None)
 if lib is None:
-    # Без плагина историю правок прочитать нельзя, но шаг отменить можно: консольная команда редактора
-    # TRANSACTION UNDO/REDO — то же, что Ctrl+Z / Ctrl+Y. Каждое действие Pixie — ровно один шаг.
+    # Without the plugin the edit history cannot be read, but a step can still be undone: the editor console command
+    # TRANSACTION UNDO/REDO, the same as Ctrl+Z / Ctrl+Y. Every Pixie action is exactly one step.
     world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
     for _ in range(int(steps)):
         unreal.SystemLibrary.execute_console_command(world, "TRANSACTION REDO" if mode == "redo" else "TRANSACTION UNDO")
@@ -79,7 +79,7 @@ def _run(script: str, **bindings) -> dict:
 
 
 def undo_last(redo: bool = False) -> str:
-    """Отменяет (или возвращает) последнюю команду Pixie. Возвращает текст для пользователя/модели."""
+    """Undoes (or redoes) Pixie's last command. Returns text for the user/model."""
     group = journal.redo_group() if redo else journal.undo_group()
     if not group:
         return ("❌ Нечего возвращать: Pixie ничего не отменяла." if redo
@@ -106,7 +106,7 @@ def undo_last(redo: bool = False) -> str:
         if top and top not in titles:
             return (f"❌ Не отменяю: после действия Pixie в редакторе была другая правка («{top}»). "
                     "Чтобы не задеть твою работу, отмени вручную через Ctrl+Z или Edit → Undo History.")
-        # Транзакции без изменений Unreal не хранит: значит, отменять было нечего.
+        # Unreal does not keep transactions without changes: so there was nothing to undo.
     if redo:
         journal.mark_redone(group)
     else:

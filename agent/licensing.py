@@ -1,7 +1,7 @@
 """
-licensing.py — локальная проверка и управление лицензиями Pixie Pro.
+licensing.py: local verification and management of Pixie Pro licenses.
 
-Формат ключа (JWT-подобный, но проще):
+Key format (JWT-like, but simpler):
     base64url(payload_json) + "." + base64url(signature)
 
 payload_json:
@@ -11,22 +11,22 @@ payload_json:
         "plan": "monthly" | "yearly" | "lifetime",
         "issued_at": "YYYY-MM-DDTHH:MM:SSZ",
         "expiry": "YYYY-MM-DDTHH:MM:SSZ",
-        "features": int,       # bitmask (см. Features)
-        "machine_id": str|None # если None — ключ не привязан к железу
+        "features": int,       # bitmask (see Features)
+        "machine_id": str|None # if None, the key is not bound to hardware
     }
 
-Привязка к устройству (v1.3): сервер выдаёт непривязанный ключ (machine_id=None).
-При активации клиент отправляет его на POST /license/activate вместе со своим
-machine_id и получает привязанный ключ — его и хранит в config.json. Pro
-считается активным только для ключа, привязанного к ЭТОМУ устройству.
+Device binding (v1.3): the server issues an unbound key (machine_id=None).
+On activation the client sends it to POST /license/activate together with its
+machine_id and gets a bound key back, which it stores in config.json. Pro
+counts as active only for a key bound to THIS device.
 
-Подпись — RSA-PSS (SHA256) приватным ключом (хранится только на VPS/офлайн).
-В .exe встраивается только публичный ключ (см. PUBLIC_KEY_PEM ниже).
+The signature is RSA-PSS (SHA256) with the private key (kept only on the VPS/offline).
+Only the public key is embedded in the .exe (see PUBLIC_KEY_PEM below).
 
-ВАЖНО: приватный ключ НИКОГДА не должен попадать в репозиторий/exe.
-Используйте gen_keys.py для генерации пары один раз, храните
-private_key.pem в безопасном месте (VPS/менеджер паролей), а
-public_key.pem вставьте сюда (или подгружайте из файла рядом).
+IMPORTANT: the private key must NEVER end up in the repository/exe.
+Use gen_keys.py to generate the pair once, keep
+private_key.pem in a safe place (VPS/password manager), and
+paste public_key.pem here (or load it from a file next to this one).
 """
 
 from __future__ import annotations
@@ -53,29 +53,29 @@ try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from cryptography.exceptions import InvalidSignature
     _CRYPTO_AVAILABLE = True
-except ImportError:  # pragma: no cover - позволяет модулю импортироваться без cryptography
+except ImportError:  # pragma: no cover - lets the module import without cryptography
     _CRYPTO_AVAILABLE = False
 
 
 # ---------------------------------------------------------------------------
-# Пути / базовая директория (совместимо с Nuitka --onefile / --standalone)
+# Paths / base directory (compatible with Nuitka --onefile / --standalone)
 # ---------------------------------------------------------------------------
 
 def get_base_dir() -> Path:
-    """Возвращает папку, где реально лежит .exe (или скрипт при разработке).
+    """Returns the folder where the .exe actually lives (or the script during development).
 
-    В Nuitka/PyInstaller --onefile режиме __file__ указывает на временную
-    распакованную папку, а не туда, где лежит сам .exe. Поэтому для путей,
-    которые должны быть "рядом с программой" (config.json, лицензия,
-    рецепты), нужно ориентироваться на sys.executable в frozen-режиме.
+    In Nuitka/PyInstaller --onefile mode __file__ points to the temporary
+    unpack folder, not to where the .exe itself lives. So for paths
+    that must be "next to the program" (config.json, license,
+    recipes), rely on sys.executable in frozen mode.
 
-    Стратегия определения (в порядке приоритета):
-      1. PyInstaller: hasattr(sys, '_MEIPASS') — используем sys.executable
+    Detection strategy (in order of priority):
+      1. PyInstaller: hasattr(sys, '_MEIPASS'): use sys.executable
       2. PyInstaller --onedir / Nuitka --standalone: sys.frozen + sys.executable
       3. Nuitka --onefile: sys.frozen + sys.executable
-      4. Разработка (python main.py): sys.frozen = False, используем __file__
+      4. Development (python main.py): sys.frozen = False, use __file__
     """
-    # PyInstaller: sys._MEIPASS указывает на временную папку распаковки
+    # PyInstaller: sys._MEIPASS points to the temporary unpack folder
     if hasattr(sys, '_MEIPASS'):
         return Path(sys.executable).resolve().parent
 
@@ -97,13 +97,13 @@ def _is_frozen() -> bool:
 BASE_DIR = get_base_dir()
 LICENSE_STATE_PATH = BASE_DIR / "pixie_license_state.json"
 
-# Публичный ключ (RSA, 2048 бит) — безопасно хранить в .exe/репозитории.
-# Соответствует private_key.pem, развёрнутому на VPS (api.pixie-ai.pro) для
-# подписи выдаваемых лицензий. В собранном .exe используется ТОЛЬКО это
-# встроенное значение: файл public_key.pem рядом с программой игнорируется,
-# иначе пользователь мог бы подложить свой ключ и подписывать себе лицензии.
-# При запуске из исходников (разработка) файл public_key.pem рядом с
-# licensing.py по-прежнему имеет приоритет — для тестов с локальной парой ключей.
+# Public key (RSA, 2048 bits): safe to keep in the .exe/repository.
+# Matches the private_key.pem deployed on the VPS (api.pixie-ai.pro) for
+# signing issued licenses. The built .exe uses ONLY this
+# embedded value: a public_key.pem file next to the program is ignored,
+# otherwise a user could drop in their own key and sign licenses for themselves.
+# When running from source (development), a public_key.pem file next to
+# licensing.py still takes priority, for tests with a local key pair.
 PUBLIC_KEY_PEM = """-----BEGIN PUBLIC KEY-----
 MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAin7fMnv4iDXDAfpHcVZL
 adQfOWpRfgsRw/1gUmiz35/yhdBluoPLsUPCGCRXtrTLuTnu4UZw+hTcUXMT8u4V
@@ -116,20 +116,20 @@ OwIDAQAB
 
 
 REGISTRY_PATH = r"Software\Pixie"
-CACHE_TTL_SECONDS = 24 * 60 * 60  # 24 часа
+CACHE_TTL_SECONDS = 24 * 60 * 60  # 24 hours
 
-# Базовый URL сервера лицензий (VPS). Используется для разовой активации ключа
-# (привязка к устройству) и best-effort проверки отзыва раз в 24 часа — вся
-# остальная проверка (подпись/срок/machine_id) локальная и работает без интернета.
+# Base URL of the license server (VPS). Used for one-time key activation
+# (device binding) and a best-effort revocation check once every 24 hours; all
+# other checks (signature/expiry/machine_id) are local and work without internet.
 LICENSE_API_BASE = "https://api.pixie-ai.pro"
-ONLINE_CHECK_TIMEOUT = 4  # секунд
-ACTIVATION_TIMEOUT = 10   # секунд — первая активация (разовая, пользователь ждёт ответа)
+ONLINE_CHECK_TIMEOUT = 4  # seconds
+ACTIVATION_TIMEOUT = 10   # seconds: first activation (one-time, the user waits for the reply)
 
-# Запасное определение адреса сервера лицензий. У части пользователей DNS
-# роутера/провайдера не отвечает на зону pixie-ai.pro — тогда спрашиваем адрес
-# через DNS-over-HTTPS (Cloudflare, Google), а в крайнем случае берём известный
-# IP. Безопасность не страдает: TLS-сертификат всё равно проверяется по имени
-# хоста (SNI), подменить сервер через этот путь нельзя.
+# Fallback resolution of the license server address. For some users the
+# router's/ISP's DNS does not answer for the pixie-ai.pro zone: then we ask for the address
+# over DNS-over-HTTPS (Cloudflare, Google), and as a last resort use a known
+# IP. Security does not suffer: the TLS certificate is still checked against the
+# host name (SNI), so the server cannot be spoofed this way.
 _LICENSE_HOST = "api.pixie-ai.pro"
 _DOH_URLS = (
     "https://1.1.1.1/dns-query?name={host}&type=A",
@@ -142,7 +142,7 @@ _dns_patch_lock = threading.Lock()
 
 
 def _doh_resolve(host: str) -> list[str]:
-    """IPv4-адреса хоста через DNS-over-HTTPS; [] если не вышло."""
+    """IPv4 addresses of a host via DNS-over-HTTPS; [] if that failed."""
     import urllib.request
     for url in _DOH_URLS:
         try:
@@ -171,10 +171,10 @@ def _is_dns_failure(exc: BaseException) -> bool:
 
 
 def _license_urlopen(req, timeout: float):
-    """urllib.request.urlopen для сервера лицензий с обходом сломанного DNS.
+    """urllib.request.urlopen for the license server, working around broken DNS.
 
-    Сначала обычный запрос. Если имя хоста не определилось (или DNS завис по
-    таймауту), повторяем запрос, подставив адрес из DoH/запасного списка.
+    First a normal request. If the host name did not resolve (or DNS hung until
+    the timeout), retry the request with an address from DoH/the fallback list.
     """
     import socket
     import urllib.error
@@ -205,7 +205,7 @@ def _license_urlopen(req, timeout: float):
             try:
                 resp = urllib.request.urlopen(req, timeout=timeout)
             except urllib.error.HTTPError:
-                # Сервер ответил — адрес верный, ошибку отдаём как есть.
+                # The server answered: the address is right, return the error as is.
                 _resolved_ips[:] = [ip]
                 raise
             except Exception as exc:
@@ -222,8 +222,8 @@ def _license_urlopen(req, timeout: float):
 
 
 class Features:
-    """Битовая маска фич. Free = 0, Pro включает все биты ниже."""
-    WINDOWS_ASSISTANT = 0  # всегда доступно, не флаг
+    """Feature bitmask. Free = 0, Pro includes all the bits below."""
+    WINDOWS_ASSISTANT = 0  # always available, not a flag
     UE_ACTORS = 1 << 0
     UE_BLUEPRINT = 1 << 1
     UE_CAMERA = 1 << 2
@@ -262,11 +262,11 @@ class LicenseCheckResult:
 # ---------------------------------------------------------------------------
 
 def _get_machine_guid() -> str:
-    """MachineGuid из HKLM\\SOFTWARE\\Microsoft\\Cryptography.
+    """MachineGuid from HKLM\\SOFTWARE\\Microsoft\\Cryptography.
 
-    Стабилен для конкретной установки Windows, не требует прав администратора
-    для чтения. Более надёжен, чем MAC-адрес (не меняется при VPN/Docker/WSL)
-    и серийник диска (иногда пустой без прав администратора).
+    Stable for a given Windows installation, reading it does not need admin
+    rights. More reliable than a MAC address (does not change with VPN/Docker/WSL)
+    and the disk serial (sometimes empty without admin rights).
     """
     try:
         import winreg
@@ -279,7 +279,7 @@ def _get_machine_guid() -> str:
 
 
 def _get_cpu_id() -> str:
-    """Получает идентификатор процессора (дополняет MachineGuid)."""
+    """Gets the processor ID (complements MachineGuid)."""
     try:
         proc = subprocess.run(
             ["wmic", "cpu", "get", "ProcessorId"],
@@ -295,14 +295,14 @@ def _get_cpu_id() -> str:
 
 
 def get_machine_id() -> str:
-    """Стабильный ID установки Windows для привязки лицензии.
+    """Stable Windows installation ID for license binding.
 
-    Основа — MachineGuid из HKLM (чтобы подделать, нужны права администратора,
-    в отличие от кеша в HKCU). CPU ID через wmic больше не используется:
-    wmic удаляется из новых сборок Windows 11, и ID «уплыл» бы после обновления
-    ОС, сломав привязанный ключ.
+    Based on MachineGuid from HKLM (faking it needs admin rights,
+    unlike a cache in HKCU). The CPU ID via wmic is no longer used:
+    wmic is being removed from new Windows 11 builds, and the ID would "drift" after an OS
+    update, breaking the bound key.
 
-    Если MachineGuid недоступен — старая схема (MachineGuid|CPU) с кешем в HKCU.
+    If MachineGuid is unavailable: the old scheme (MachineGuid|CPU) with a cache in HKCU.
     """
     guid = _get_machine_guid()
     if guid:
@@ -316,8 +316,8 @@ def _xor_bytes(data: bytes, key: bytes) -> bytes:
 
 
 def _registry_obfuscation_key() -> bytes:
-    # Простая защита от казуального просмотра значения в реестре (не криптостойкая,
-    # и не должна быть таковой — реальная защита лежит в RSA-подписи самого ключа).
+    # Simple protection against casually viewing the value in the registry (not cryptographically strong,
+    # and it does not need to be: the real protection is the RSA signature of the key itself).
     return hashlib.sha256(b"pixie-registry-guard").digest()
 
 
@@ -348,12 +348,12 @@ _MACHINE_ID_MEMO: Optional[str] = None
 
 
 def ensure_machine_id() -> str:
-    """Возвращает machine_id (вычисляется один раз за процесс).
+    """Returns the machine_id (computed once per process).
 
-    Значение всегда берётся из MachineGuid, а не из кеша в HKCU: иначе
-    достаточно было бы скопировать значение реестра с «купленного» ПК, чтобы
-    привязанный ключ заработал на чужом. Кеш HKCU используется только как
-    фолбэк, когда MachineGuid прочитать не удалось.
+    The value is always taken from MachineGuid, not from the HKCU cache: otherwise
+    it would be enough to copy the registry value from the "paid" PC to make
+    a bound key work on someone else's. The HKCU cache is used only as a
+    fallback when MachineGuid could not be read.
     """
     global _MACHINE_ID_MEMO
     if _MACHINE_ID_MEMO:
@@ -385,7 +385,7 @@ def _load_public_key():
         raise RuntimeError("Пакет 'cryptography' не установлен. pip install cryptography")
     pem = PUBLIC_KEY_PEM
     if not _is_frozen():
-        # Только для разработки из исходников (см. комментарий у PUBLIC_KEY_PEM).
+        # Only for development from source (see the comment at PUBLIC_KEY_PEM).
         pem_path = Path(__file__).resolve().parent / "public_key.pem"
         if pem_path.exists():
             pem = pem_path.read_text(encoding="utf-8")
@@ -404,14 +404,14 @@ REASON_NOT_ACTIVATED = "Ключ ещё не активирован на это�
 
 def verify_license(key: str, machine_id: Optional[str] = None,
                    require_binding: bool = False) -> LicenseCheckResult:
-    """Проверяет лицензионный ключ: подпись, срок действия, machine_id.
+    """Checks a license key: signature, expiry, machine_id.
 
-    require_binding=True — ключ обязан быть привязан к machine_id (так проверяется
-    Pro-статус). Непривязанный ключ (из письма/success.html) годится только как
-    вход для активации — см. apply_license_key/_activate_online.
+    require_binding=True: the key must be bound to machine_id (this is how the
+    Pro status is checked). An unbound key (from the email/success.html) is only good as
+    input for activation, see apply_license_key/_activate_online.
 
-    Возвращает LicenseCheckResult(valid, expiry, features, reason).
-    Не обращается в сеть — вся проверка полностью локальная.
+    Returns LicenseCheckResult(valid, expiry, features, reason).
+    Does not touch the network: the whole check is fully local.
     """
     if not key or not key.strip():
         return LicenseCheckResult(valid=False, reason="Ключ не указан")
@@ -483,9 +483,9 @@ def verify_license(key: str, machine_id: Optional[str] = None,
 
 
 def sign_license_payload(payload: dict, private_key) -> str:
-    """Используется ГЕНЕРАТОРОМ лицензий (VPS), не самим приложением.
+    """Used by the license GENERATOR (VPS), not by the app itself.
 
-    Оставлено здесь для удобства тестирования локально (см. gen_keys.py).
+    Kept here for convenient local testing (see gen_keys.py).
     """
     if not _CRYPTO_AVAILABLE:
         raise RuntimeError("Пакет 'cryptography' не установлен")
@@ -499,7 +499,7 @@ def sign_license_payload(payload: dict, private_key) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Кеш статуса Pro (24 часа) + apply/persist license_key
+# Pro status cache (24 hours) + apply/persist license_key
 # ---------------------------------------------------------------------------
 
 def _read_state() -> dict:
@@ -519,7 +519,7 @@ def _write_state(state: dict) -> None:
 
 
 def _current_license_key() -> str:
-    """Читает license_key из config.json (без циклического импорта config_loader)."""
+    """Reads license_key from config.json (without a circular import of config_loader)."""
     cfg_path = BASE_DIR / "config.json"
     if cfg_path.exists():
         try:
@@ -530,21 +530,21 @@ def _current_license_key() -> str:
     return ""
 
 
-# Свежие ключи, полученные от /license/validate после продления подписки:
-# {старый ключ: новый ключ}. Применяются в _evaluate (_apply_refreshed_key).
+# Fresh keys received from /license/validate after a subscription renewal:
+# {old key: new key}. Applied in _evaluate (_apply_refreshed_key).
 _PENDING_REFRESH: dict[str, str] = {}
-# Когда в последний раз пытались обновить истёкший ключ (не чаще раза в 10 минут).
+# When we last tried to refresh an expired key (no more than once every 10 minutes).
 _EXPIRED_REFRESH_TRIED: dict[str, float] = {}
 EXPIRED_REFRESH_INTERVAL = 10 * 60
 REASON_EXPIRED = "Срок действия лицензии истёк"
 
 
 def _online_validate(key: str) -> Optional[dict]:
-    """POST /license/validate. Ответ сервера (dict) или None при сбое сети.
+    """POST /license/validate. The server's response (dict), or None on a network failure.
 
-    Ключ передаётся в JSON-теле POST-запроса, а не в URL, чтобы не светить
-    его в логах CDN/прокси. Если подписка продлена, ответ содержит
-    "license_key" — перевыпущенный ключ с новым сроком.
+    The key is sent in the JSON body of the POST request, not in the URL, so it does not
+    show up in CDN/proxy logs. If the subscription was renewed, the response contains
+    "license_key": a reissued key with the new expiry.
     """
     try:
         import urllib.request
@@ -562,15 +562,15 @@ def _online_validate(key: str) -> Optional[dict]:
 
 
 def _check_revocation_detail(key: str) -> Optional[tuple[bool, str]]:
-    """Best-effort проверка отзыва ключа на сервере. Возвращает:
-        (True, reason) — сервер явно сказал, что ключ отозван/невалиден
-        (False, "")    — сервер подтвердил валидность
-        None           — сеть недоступна / ошибка (fail-open: остаётся
-                         локальная RSA-проверка и последний известный статус)
+    """Best-effort revocation check on the server. Returns:
+        (True, reason): the server explicitly said the key is revoked/invalid
+        (False, ""):    the server confirmed it is valid
+        None:           network unavailable / error (fail-open: the local
+                        RSA check and the last known status remain)
 
-    Вызывается не чаще раза в 24 часа (см. _revocation_reason), поэтому не
-    мешает офлайн-работе. Перевыпущенный ключ из ответа откладывается в
-    _PENDING_REFRESH и применяется в _evaluate.
+    Called no more than once every 24 hours (see _revocation_reason), so it does not
+    get in the way of offline work. A reissued key from the response is stashed in
+    _PENDING_REFRESH and applied in _evaluate.
     """
     data = _online_validate(key)
     if data is None:
@@ -583,9 +583,9 @@ def _check_revocation_detail(key: str) -> Optional[tuple[bool, str]]:
 
 
 def _apply_refreshed_key(old_key: str, new_key: str, machine_id: str) -> Optional[LicenseCheckResult]:
-    """Принимает перевыпущенный сервером ключ, только если он проходит локальную
-    проверку (подпись нашим публичным ключом, привязка к этому ПК, не истёк) и
-    действует не меньше старого. Сохраняет его в config.json."""
+    """Accepts a key reissued by the server only if it passes the local
+    check (signed with our public key, bound to this PC, not expired) and
+    is valid at least as long as the old one. Saves it to config.json."""
     new_result = verify_license(new_key, machine_id, require_binding=True)
     if not new_result.valid:
         return None
@@ -603,10 +603,10 @@ def _apply_refreshed_key(old_key: str, new_key: str, machine_id: str) -> Optiona
 
 
 def _activate_online(key: str, machine_id: str) -> tuple[Optional[str], str]:
-    """Первая активация: сервер привязывает ключ к machine_id и возвращает
-    привязанный ключ (тот же payload + machine_id, подписан сервером).
+    """First activation: the server binds the key to machine_id and returns
+    the bound key (same payload + machine_id, signed by the server).
 
-    Возвращает (bound_key, "") при успехе или (None, причина) при ошибке.
+    Returns (bound_key, "") on success or (None, reason) on error.
     """
     import urllib.error
     import urllib.request
@@ -638,12 +638,12 @@ def _key_fingerprint(key: str) -> str:
 
 
 def _revocation_reason(key: str, allow_network: bool, force: bool = False) -> Optional[str]:
-    """Причина отзыва ключа или None, если ключ не отозван (насколько известно).
+    """The key's revocation reason, or None if the key is not revoked (as far as we know).
 
-    Кеш хранит ТОЛЬКО результат онлайн-проверки отзыва (раз в 24 часа), а не
-    итоговый Pro-статус: подпись/срок/привязка проверяются заново при каждом
-    вызове. Поэтому правка pixie_license_state.json больше не даёт Pro — в
-    худшем случае она лишь откладывает проверку отзыва.
+    The cache stores ONLY the result of the online revocation check (once every 24 hours), not
+    the final Pro status: signature/expiry/binding are checked again on every
+    call. So editing pixie_license_state.json no longer grants Pro: at
+    worst it only postpones the revocation check.
     """
     fp = _key_fingerprint(key)
     state = _read_state()
@@ -655,13 +655,13 @@ def _revocation_reason(key: str, allow_network: bool, force: bool = False) -> Op
         checked_at = float(state.get("checked_at", 0) or 0)
     except (TypeError, ValueError):
         checked_at = 0.0
-    # checked_at «из будущего» считаем протухшим, а не вечно свежим.
+    # A checked_at "from the future" counts as stale, not as forever fresh.
     fresh = same and 0 <= now - checked_at < CACHE_TTL_SECONDS
     if not allow_network or (fresh and not force):
         return known_reason
 
     detail = _check_revocation_detail(key)
-    if detail is None:  # сеть недоступна — остаёмся на последнем известном статусе
+    if detail is None:  # network unavailable: stay on the last known status
         return known_reason
     revoked, reason = detail
     _write_state({"key_fp": fp, "revoked": revoked, "reason": reason, "checked_at": now})
@@ -681,12 +681,12 @@ def _save_license_key(key: str, config_path: Optional[Path] = None) -> None:
 
 
 def current_license_key() -> str:
-    """Ключ, сохранённый в config.json (после активации — привязанный)."""
+    """The key saved in config.json (bound, after activation)."""
     return _current_license_key()
 
 
-# Ключи, для которых в этом процессе уже пробовали автоактивацию (без спама сервера
-# на каждом вызове UE-инструмента, если активация не удалась).
+# Keys for which this process has already tried auto-activation (so the server is not spammed
+# on every UE tool call if activation failed).
 _AUTO_ACTIVATE_TRIED: set[str] = set()
 
 
@@ -700,8 +700,8 @@ def _evaluate(allow_network: bool, force: bool = False, key: Optional[str] = Non
 
     if (not result.valid and result.reason == REASON_NOT_ACTIVATED
             and allow_network and key not in _AUTO_ACTIVATE_TRIED):
-        # Непривязанный ключ попал в config.json мимо кнопки Activate (вставлен
-        # вручную или остался от прошлой версии) — один раз пробуем активировать.
+        # An unbound key got into config.json without the Activate button (pasted
+        # by hand or left over from an older version): try to activate it once.
         _AUTO_ACTIVATE_TRIED.add(key)
         bound, _err = _activate_online(key, machine_id)
         if bound:
@@ -712,8 +712,8 @@ def _evaluate(allow_network: bool, force: bool = False, key: Optional[str] = Non
 
     if (not result.valid and result.reason == REASON_EXPIRED and allow_network
             and time.time() - _EXPIRED_REFRESH_TRIED.get(key, 0.0) >= EXPIRED_REFRESH_INTERVAL):
-        # Срок старого ключа вышел — возможно, подписка уже продлена и сервер
-        # перевыпустил ключ. Спрашиваем сервер (не чаще раза в 10 минут).
+        # The old key has expired: maybe the subscription was already renewed and the server
+        # reissued the key. Ask the server (no more than once every 10 minutes).
         _EXPIRED_REFRESH_TRIED[key] = time.time()
         data = _online_validate(key)
         fresh = str((data or {}).get("license_key") or "").strip()
@@ -728,7 +728,7 @@ def _evaluate(allow_network: bool, force: bool = False, key: Optional[str] = Non
         if not reason and fresh:
             refreshed = _apply_refreshed_key(key, fresh, machine_id)
             if refreshed is not None:
-                # Новый ключ проверен локально; сервер только что подтвердил лицензию.
+                # The new key was checked locally; the server has just confirmed the license.
                 _write_state({"key_fp": _key_fingerprint(fresh), "revoked": False, "reason": "",
                               "checked_at": time.time()})
                 key, result = fresh, refreshed
@@ -741,26 +741,26 @@ def _evaluate(allow_network: bool, force: bool = False, key: Optional[str] = Non
 
 
 def is_pro_active(force_recheck: bool = False) -> bool:
-    """True, если Pro активен на этом устройстве.
+    """True if Pro is active on this device.
 
-    Каждый вызов заново проверяет локально (без сети): RSA-подпись встроенным
-    публичным ключом, срок действия и привязку ключа к этому machine_id.
-    Раз в 24 часа — best-effort онлайн-проверка отзыва (fail-open при отсутствии сети).
+    Every call re-checks locally (no network): the RSA signature with the embedded
+    public key, the expiry and the key's binding to this machine_id.
+    Once every 24 hours: a best-effort online revocation check (fail-open without network).
     """
     return _evaluate(allow_network=True, force=force_recheck).valid
 
 
 def get_license_status() -> LicenseCheckResult:
-    """Подробный статус для UI. В сеть не ходит (использует кеш проверки отзыва)."""
+    """Detailed status for the UI. Does not go to the network (uses the revocation check cache)."""
     return _evaluate(allow_network=False)
 
 
 def apply_license_key(key: str, config_path: Optional[Path] = None) -> LicenseCheckResult:
-    """Активирует ключ на этом устройстве и сохраняет его в config.json.
+    """Activates the key on this device and saves it to config.json.
 
-    Ключ из письма/success.html не привязан к железу: он отправляется на сервер
-    вместе с machine_id, и в config.json сохраняется уже привязанный ключ.
-    Невалидный ключ не сохраняется (не затирает рабочий).
+    A key from the email/success.html is not bound to hardware: it is sent to the server
+    together with machine_id, and the bound key is what gets saved to config.json.
+    An invalid key is not saved (it does not overwrite a working one).
     """
     key = (key or "").strip()
     machine_id = ensure_machine_id()
@@ -789,7 +789,7 @@ def is_pro_active_result(force_recheck: bool = False) -> LicenseCheckResult:
 
 
 def parse_pixie_uri(uri: str) -> Optional[str]:
-    """Извлекает лицензионный ключ из ссылки вида pixie://license/<KEY>."""
+    """Extracts the license key from a link like pixie://license/<KEY>."""
     prefix = "pixie://license/"
     if uri.startswith(prefix):
         return uri[len(prefix):].strip()
@@ -797,7 +797,7 @@ def parse_pixie_uri(uri: str) -> Optional[str]:
 
 
 def try_apply_from_argv(argv: list[str]) -> Optional[LicenseCheckResult]:
-    """Проверяет sys.argv на pixie://license/... и применяет ключ при находке."""
+    """Checks sys.argv for pixie://license/... and applies the key if found."""
     for arg in argv[1:]:
         key = parse_pixie_uri(arg)
         if key:
@@ -810,7 +810,7 @@ def try_apply_from_argv(argv: list[str]) -> Optional[LicenseCheckResult]:
 # ---------------------------------------------------------------------------
 
 def requires_pro(feature_message: str = "UE-функции") -> Callable:
-    """Декоратор для функций-инструментов: блокирует выполнение без активного Pro."""
+    """Decorator for tool functions: blocks execution without an active Pro."""
     def decorator(func: Callable) -> Callable:
         @wraps(func)
         def wrapper(*args, **kwargs):
@@ -829,7 +829,7 @@ def pro_guard_message() -> str:
 
 
 # ---------------------------------------------------------------------------
-# AES-GCM шифрование рецептов (ключ выводится из license_key)
+# AES-GCM encryption of recipes (the key is derived from license_key)
 # ---------------------------------------------------------------------------
 
 def _recipe_key(license_key: str) -> bytes:
@@ -856,7 +856,7 @@ def decrypt_recipe(data: bytes, license_key: str) -> bytes:
 
 
 if __name__ == "__main__":
-    # Небольшая диагностика при прямом запуске: python licensing.py
+    # A bit of diagnostics when run directly: python licensing.py
     print("Machine ID:", ensure_machine_id())
     status = get_license_status()
     print("License status:", status.as_dict())

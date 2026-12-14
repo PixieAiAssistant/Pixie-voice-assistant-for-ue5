@@ -1,9 +1,9 @@
-"""Game Design Document: короткие документы — целиком в промпт, длинные — оглавление + поиск (gdd_search).
+"""Game Design Document: short documents go into the prompt whole, long ones as a table of contents + search (gdd_search).
 
-Раньше весь текст GDD (PDF) вставлялся в системный промпт на каждое подключение: длинный документ
-замедлял старт сессии, съедал контекст Live-модели и размывал её внимание. Теперь:
-* документ до INLINE_LIMIT символов идёт в промпт целиком, как раньше (ничего не меняется);
-* длиннее — в промпт идут оглавление и начало, а нужные разделы Pixie находит инструментом gdd_search.
+The whole GDD text (PDF) used to be inserted into the system prompt on every connection: a long document
+slowed down session start, ate the Live model's context and diluted its attention. Now:
+* a document up to INLINE_LIMIT characters goes into the prompt whole, as before (nothing changes);
+* a longer one puts its table of contents and opening into the prompt, and Pixie finds the sections she needs with the gdd_search tool.
 """
 
 from __future__ import annotations
@@ -11,14 +11,14 @@ from __future__ import annotations
 import os
 import re
 
-INLINE_LIMIT = 12000      # ~3 тыс. токенов: такие документы выгоднее держать в промпте целиком
+INLINE_LIMIT = 12000      # ~3k tokens: documents this size are better kept in the prompt whole
 CHUNK = 900
 _TEXT: str = ""
-_CHUNKS: list[tuple[str, str]] = []   # (заголовок раздела, текст)
+_CHUNKS: list[tuple[str, str]] = []   # (section heading, text)
 
 
 def load(candidates: list[str]) -> str:
-    """Читает первый существующий файл (pdf/txt/md). Возвращает текст или ''."""
+    """Reads the first existing file (pdf/txt/md). Returns the text or ''."""
     global _TEXT, _CHUNKS
     for name in candidates:
         if not name or not os.path.exists(name):
@@ -100,7 +100,7 @@ def prompt_block() -> str:
 
 
 def _stems(text: str) -> set[str]:
-    # Грубая основа слова (первые 5 букв) — работает и для русских окончаний: «механика/механики».
+    # Rough word stem (first 5 letters): also works for Russian endings: «механика/механики».
     return {w[:5] for w in re.findall(r"\w+", text.lower()) if len(w) > 2}
 
 

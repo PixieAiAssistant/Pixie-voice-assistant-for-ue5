@@ -1,11 +1,11 @@
-"""hotkeys.py — глобальные горячие клавиши Пикси (работают поверх UE и любых окон).
+"""hotkeys.py: Pixie's global hotkeys (they work on top of UE and any other window).
 
-  * mic_mute_hotkey (по умолчанию Ctrl+Alt+M) — выключить/включить микрофон;
-  * panel_hotkey    (по умолчанию Ctrl+Alt+P) — показать/скрыть плавающую панель.
+  * mic_mute_hotkey (Ctrl+Alt+M by default): turn the microphone off/on;
+  * panel_hotkey    (Ctrl+Alt+P by default): show/hide the floating panel.
 
-WinAPI RegisterHotKey в отдельном потоке с собственной очередью сообщений: без
-сторонних библиотек и без перехвата всей клавиатуры. Сочетания меняются в меню панели
-(правый клик), после чего вызывается reload().
+WinAPI RegisterHotKey in a separate thread with its own message queue: no
+third-party libraries and no hooking of the whole keyboard. The shortcuts are changed in the panel menu
+(right click), which then calls reload().
 """
 
 from __future__ import annotations
@@ -39,11 +39,11 @@ for _i in range(1, 25):
 _ACTIONS = {1: "mute", 2: "panel", 3: "undo"}
 _thread: threading.Thread | None = None
 _thread_id = 0
-_status: dict[str, str] = {}   # action -> "" (ok) или текст ошибки (занято другим приложением)
+_status: dict[str, str] = {}   # action -> "" (ok) or an error text (taken by another application)
 
 
 def parse(combo: str) -> tuple[int, int] | None:
-    """'ctrl+alt+m' -> (modifiers, vk). None, если сочетание неверное."""
+    """'ctrl+alt+m' -> (modifiers, vk). None if the shortcut is invalid."""
     mods, vk = 0, 0
     for part in [p.strip().lower() for p in str(combo or "").split("+") if p.strip()]:
         if part in _MODS:
@@ -56,7 +56,7 @@ def parse(combo: str) -> tuple[int, int] | None:
             return None
     if not vk:
         return None
-    # Без модификатора допускаем только F-клавиши и Pause: иначе сломается обычный ввод текста.
+    # Without a modifier only F-keys and Pause are allowed: otherwise normal text input would break.
     if not mods and not (0x70 <= vk <= 0x87 or vk == 0x13):
         return None
     return mods, vk
@@ -96,7 +96,7 @@ def _loop() -> None:
     user32 = ctypes.windll.user32
     _thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
     msg = wintypes.MSG()
-    # Создаём очередь сообщений потока до первой регистрации.
+    # Create the thread's message queue before the first registration.
     user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
     _register_all(user32)
     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
@@ -128,6 +128,6 @@ def start() -> None:
 
 
 def reload() -> None:
-    """Перечитать сочетания из config.json (после изменения в меню панели)."""
+    """Re-read the shortcuts from config.json (after a change in the panel menu)."""
     if _thread_id:
         ctypes.windll.user32.PostThreadMessageW(_thread_id, WM_APP_RELOAD, 0, 0)

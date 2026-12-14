@@ -1,7 +1,7 @@
 """
-Локальная библиотека UE Python-скриптов.
-Индексирует примеры из движка/проекта без загрузки в промпт.
-Пикси ищет по запросу и подгружает только нужный фрагмент.
+Local library of UE Python scripts.
+Indexes examples from the engine/project without loading them into the prompt.
+Pixie searches it by query and loads only the snippet she needs.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 import ue_versions
-from config_loader import BASE_DIR as _BASE_DIR  # папка exe (frozen) или исходников (dev)
+from config_loader import BASE_DIR as _BASE_DIR  # exe folder (frozen) or source folder (dev)
 
 _CONFIG_PATH = _BASE_DIR / "pixie_config.json"
 _APP_CONFIG_PATH = _BASE_DIR / "config.json"
@@ -27,16 +27,16 @@ _SKIP_PARTS = {
 
 
 def _load_config() -> dict:
-    """Собирает эффективный конфиг библиотеки скриптов.
+    """Builds the effective script library config.
 
-    Версия движка — ТОЛЬКО та, что выбрана на главном экране (ue_versions.selected_version):
-    рецепты берутся из ue_versions/<версия>/recipes, примеры — из движка этой же версии.
-    Так библиотека никогда не смешивает API разных версий.
+    The engine version is ONLY the one selected on the main screen (ue_versions.selected_version):
+    recipes come from ue_versions/<version>/recipes, examples from the engine of that same version.
+    This way the library never mixes APIs of different versions.
 
-    Пути к примерам движка/проекта:
-    1. Явные script_library_paths в pixie_config.json (advanced tuning).
-    2. Иначе: движок выбранной версии (Epic Launcher или ue_engine_path, если версия совпадает)
-       + папка проекта ue_project_path.
+    Paths to engine/project examples:
+    1. Explicit script_library_paths in pixie_config.json (advanced tuning).
+    2. Otherwise: the engine of the selected version (Epic Launcher, or ue_engine_path if the version matches)
+       + the project folder ue_project_path.
     """
     app_cfg: dict = {}
     if _APP_CONFIG_PATH.exists():
@@ -60,7 +60,7 @@ def _load_config() -> dict:
                 explicit = json.load(f)
         except (OSError, json.JSONDecodeError):
             explicit = {}
-    # Старые pixie_config.json могли закреплять 5.8-рецепты — версия и рецепты теперь из выбора.
+    # Old pixie_config.json files could pin the 5.8 recipes: the version and recipes now come from the selection.
     for key in ("engine_version", "local_recipes_dir"):
         explicit.pop(key, None)
     defaults.update(explicit)
@@ -202,7 +202,7 @@ def build_index(force: bool = False) -> str:
                 data = json.load(f)
         except (OSError, json.JSONDecodeError):
             data = {}
-        # Индекс другой версии UE (или старой раскладки рецептов) — строим заново.
+        # Index from another UE version (or an old recipe layout): rebuild it.
         same_version = (data.get("engine_version") == cfg["engine_version"]
                         and data.get("recipes_dir") == cfg["recipes_dir"])
         if age < 7 * 86400 and same_version:
@@ -318,7 +318,7 @@ def load_snippet(script_id: str, max_chars: int | None = None) -> str:
 
 
 def get_recipes_manifest() -> str:
-    """Короткий список локальных recipes для system prompt (без токенов движка)."""
+    """Short list of local recipes for the system prompt (no engine tokens)."""
     cfg = _load_config()
     recipes_dir = Path(cfg["recipes_dir"])
     if not recipes_dir.exists():

@@ -1,15 +1,15 @@
 """
-issue_license.py — локальный CLI для тестовой выдачи лицензий (dev/QA).
+issue_license.py: local CLI for issuing test licenses (dev/QA).
 
-В продакшене выдачей ключей занимается agent/server/license_server.py на VPS
-(по вебхуку от Lava.top). Этот скрипт нужен только для
-локальной разработки и тестирования licensing.py без реального платежа.
+In production, keys are issued by agent/server/license_server.py on the VPS
+(via a Lava.top webhook). This script is only needed for
+local development and testing of licensing.py without a real payment.
 
-Использование:
+Usage:
     python issue_license.py --email test@example.com --plan monthly --days 30
     python issue_license.py --email test@example.com --plan yearly --days 365 --machine-id <ID>
 
-Требует private_key.pem рядом (сгенерируйте через gen_keys.py).
+Requires private_key.pem next to it (generate one with gen_keys.py).
 """
 
 from __future__ import annotations

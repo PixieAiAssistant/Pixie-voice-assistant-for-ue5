@@ -1,11 +1,11 @@
-"""Enhanced Input голосом: действия (Input Action), контексты (Input Mapping Context) и клавиши.
+"""Enhanced Input by voice: actions (Input Action), contexts (Input Mapping Context) and keys.
 
-Типовая задача UE 5.x «прыжок на пробел / рывок на Shift» состоит из трёх частей:
-  1. Input Action (IA_Dash) — ассет действия;
-  2. привязка клавиши в Input Mapping Context (обычно шаблонный IMC_Default уже подключён в персонаже);
-  3. событие в Blueprint персонажа: нода EnhancedInputAction IA_Dash (ue_bp_graph_edit kind=enhanced_input).
-Этот модуль делает 1 и 2 стандартным Python API движка; 3 — плагин PixieBridge.
-Имена клавиш и пути проверяются по движку; неверное значение — ошибка с реальными вариантами.
+A typical UE 5.x task like "jump on Space / dash on Shift" has three parts:
+  1. Input Action (IA_Dash): the action asset;
+  2. a key binding in an Input Mapping Context (usually the template IMC_Default is already hooked up in the character);
+  3. an event in the character Blueprint: an EnhancedInputAction IA_Dash node (ue_bp_graph_edit kind=enhanced_input).
+This module does 1 and 2 with the engine's standard Python API; 3 is done by the PixieBridge plugin.
+Key names and paths are checked against the engine; an invalid value is an error listing the real options.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def _load(path, cls, what):
 
 
 def _mapping_list(ctx):
-    # UE 5.6+: привязки лежат в default_key_mappings.mappings (старое поле mappings пустое).
+    # UE 5.6+: bindings live in default_key_mappings.mappings (the old mappings field is empty).
     try:
         return list(ctx.get_editor_property("default_key_mappings").get_editor_property("mappings"))
     except Exception:

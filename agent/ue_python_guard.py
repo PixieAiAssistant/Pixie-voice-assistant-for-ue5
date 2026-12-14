@@ -1,19 +1,19 @@
-"""Защита execute_unreal_python от выдуманного API и справочник реального API движка (ue_api_lookup).
+"""Guards execute_unreal_python against made-up API, plus a reference of the engine's real API (ue_api_lookup).
 
-Главная причина ошибок свободного кода — модель пишет по памяти: вызывает функции из старых версий
-UE, путает имена классов и методов. Раньше такой скрипт уходил в Unreal как есть и падал на середине,
-успев что-то изменить.
+The main cause of errors in free-form code is that the model writes from memory: it calls functions from old
+UE versions and mixes up class and method names. Such a script used to go to Unreal as is and fail midway,
+having already changed something.
 
-Теперь перед выполнением код проверяется ВНУТРИ Unreal, по живому модулю `unreal` той версии движка,
-что открыта у пользователя (никаких устаревших списков и кэшей):
-* синтаксис;
-* каждое `unreal.Имя` и `unreal.Класс.метод` — существует ли;
-* методы у переменных, тип которых виден из кода: `x = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)`,
+Now the code is checked INSIDE Unreal before running, against the live `unreal` module of the engine version
+the user has open (no outdated lists or caches):
+* syntax;
+* whether every `unreal.Name` and `unreal.Class.method` exists;
+* methods on variables whose type is visible from the code: `x = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)`,
   `v = unreal.Vector(...)`, `lib = unreal.EditorAssetLibrary`.
-Если что-то не существует, скрипт НЕ выполняется, а модель получает ближайшие реальные имена.
-Проверка консервативная: то, чей тип не известен (переменные цикла, результаты функций), не трогается,
-поэтому рабочий код она не блокирует. Вызовы устаревшего API выполняются, но в ответе появляется
-предупреждение.
+If something does not exist, the script is NOT run, and the model gets the closest real names.
+The check is conservative: anything whose type is unknown (loop variables, function results) is left alone,
+so it does not block working code. Calls to deprecated API run, but the reply includes
+a warning.
 """
 
 from __future__ import annotations
@@ -58,13 +58,13 @@ def __pixie_check(src):
         return isinstance(expr, __pa.Name) and expr.id in aliases
 
     def static(expr):
-        """unreal.X -> объект X; unreal.X.Y -> объект Y (если X существует); иначе None."""
+        """unreal.X -> object X; unreal.X.Y -> object Y (if X exists); otherwise None."""
         if isinstance(expr, __pa.Attribute) and is_unreal(expr.value):
             return getattr(unreal, expr.attr, None)
         return None
 
     def produced_class(expr):
-        """Класс объекта, который вернёт выражение, если он однозначно виден из кода."""
+        """Class of the object the expression returns, if it is unambiguously visible from the code."""
         if isinstance(expr, __pa.Call):
             f = expr.func
             if isinstance(f, __pa.Attribute) and is_unreal(f.value) and f.attr in (
@@ -73,10 +73,10 @@ def __pixie_check(src):
                 return cls if isinstance(cls, type) else None
             cls = static(f)
             if isinstance(cls, type):
-                return cls          # конструктор: unreal.Vector(...)
+                return cls          # constructor: unreal.Vector(...)
         cls = static(expr)
         if isinstance(cls, type):
-            return cls              # lib = unreal.EditorAssetLibrary (обращения — к самому классу)
+            return cls              # lib = unreal.EditorAssetLibrary (accesses go to the class itself)
         return None
 
     types = {}
@@ -93,7 +93,7 @@ def __pixie_check(src):
             if t.id in types and types[t.id] is not cls:
                 reassigned.add(t.id)
             types[t.id] = cls
-    # Имена, которые где-то ещё связываются (циклы, with, параметры функций), — тип неизвестен.
+    # Names that are bound somewhere else too (loops, with, function parameters): the type is unknown.
     for node in __pa.walk(tree):
         if isinstance(node, (__pa.For, __pa.comprehension)):
             for sub in __pa.walk(node.target):
@@ -165,8 +165,8 @@ else:
 
 
 def guarded_script(user_code: str, check_only: bool = False) -> str:
-    """Скрипт для отправки в UE: проверка API + выполнение кода пользователя
-    (check_only=True — только проверка, без выполнения; так тесты проверяют фрагменты рецептов)."""
+    """Script to send to UE: API check + running the user's code
+    (check_only=True: check only, no execution; this is how the tests check recipe snippets)."""
     return f"__pixie_user_src = {user_code!r}\n__pixie_check_only = {bool(check_only)!r}\n{_GUARD}"
 
 
@@ -175,7 +175,7 @@ def run_guarded(user_code: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# ue_api_lookup: поиск по РЕАЛЬНОМУ API открытого редактора
+# ue_api_lookup: search the REAL API of the open editor
 # ---------------------------------------------------------------------------
 
 _LOOKUP = r'''
@@ -228,7 +228,7 @@ else:
             classes.append((s, name))
     classes.sort()
     result["classes"] = [{"name": n, "doc": __doc(getattr(unreal, n, None), 140)} for _, n in classes[:int(limit)]]
-    # Методы с таким именем у библиотек и подсистем редактора (там живёт почти всё полезное).
+    # Methods with this name on editor libraries and subsystems (that is where almost everything useful lives).
     if words:
         methods = []
         for name in dir(unreal):

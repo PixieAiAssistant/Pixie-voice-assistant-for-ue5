@@ -1,13 +1,13 @@
-"""audio_control.py — громкость Пикси и мут микрофона.
+"""audio_control.py: Pixie's volume and microphone mute.
 
-Общее состояние для трёх потоков агента:
-  * asyncio-цикл (main.py): воспроизведение умножает звук на громкость, вход микрофона
-    при муте отправляет в Gemini тишину;
-  * плавающая панель (control_pill.py, свой поток Tk) читает и меняет состояние;
-  * глобальные горячие клавиши (hotkeys.py, свой поток).
+Shared state for the agent's three threads:
+  * the asyncio loop (main.py): playback multiplies the sound by the volume; while muted,
+    the microphone input sends silence to Gemini;
+  * the floating panel (control_pill.py, its own Tk thread) reads and changes the state;
+  * global hotkeys (hotkeys.py, its own thread).
 
-Громкость применяется к самому звуку, а не к микшеру Windows, поэтому работает на любом
-устройстве вывода (Sonar, Voicemeeter, эксклюзивные драйверы).
+Volume is applied to the sound itself, not to the Windows mixer, so it works on any
+output device (Sonar, Voicemeeter, exclusive drivers).
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import time
 
 from config_loader import load_config, update_config
 
-try:  # stdlib до Python 3.12 включительно (сборка — 3.11); быстрый C-код
+try:  # stdlib up to and including Python 3.12 (the build uses 3.11); fast C code
     import audioop as _audioop  # type: ignore[import-not-found]
 except Exception:  # pragma: no cover - Python 3.13+
     _audioop = None
@@ -40,11 +40,11 @@ def _clamp_volume(value) -> int:
 _cfg = load_config()
 _state = {
     "volume": _clamp_volume(_cfg.get("pixie_volume", 60)),   # 0..100 %
-    "output_muted": False,                                    # быстрый «динамик выкл» на панели
-    "mic_muted": False,                                       # всегда включён при старте
+    "output_muted": False,                                    # quick "speaker off" on the panel
+    "mic_muted": False,                                       # always on at startup
     "connected": False,
-    "mic_level": 0.0,                                         # 0..1 для анимации на панели
-    "speaking_until": 0.0,                                    # до какого момента звучит голос Пикси
+    "mic_level": 0.0,                                         # 0..1 for the panel animation
+    "speaking_until": 0.0,                                    # until when Pixie's voice is playing
     "panel_visible": bool(_cfg.get("show_control_panel", True)),
     "changed": time.monotonic(),
 }
@@ -60,7 +60,7 @@ def snapshot() -> dict:
         return dict(_state)
 
 
-# ---------------- громкость ----------------
+# ---------------- volume ----------------
 
 def volume() -> int:
     return _state["volume"]
@@ -103,13 +103,13 @@ def effective_gain() -> float:
 
 
 def apply_volume(pcm16: bytes) -> bytes:
-    """Умножает PCM16 mono на громкость (с насыщением, без переполнения)."""
+    """Multiplies mono PCM16 by the volume (saturating, no overflow)."""
     gain = effective_gain()
     if gain >= 0.999:
         return pcm16
     if gain <= 0.0:
         return bytes(len(pcm16))
-    # Громкость на слух логарифмическая: квадрат даёт ровную шкалу на ползунке.
+    # Loudness is perceived logarithmically: squaring gives an even scale on the slider.
     gain = gain * gain
     if _audioop is not None:
         return _audioop.mul(pcm16, 2, gain)
@@ -120,7 +120,7 @@ def apply_volume(pcm16: bytes) -> bytes:
     return samples.tobytes()
 
 
-# ---------------- микрофон ----------------
+# ---------------- microphone ----------------
 
 def mic_muted() -> bool:
     return _state["mic_muted"]
@@ -140,7 +140,7 @@ def toggle_mic() -> bool:
 
 
 def report_mic_level(rms: float) -> None:
-    """Уровень микрофона для «живой» точки на панели (обновляется из потока записи)."""
+    """Microphone level for the "live" dot on the panel (updated from the recording thread)."""
     level = 0.0 if _state["mic_muted"] else min(1.0, max(0.0, (rms - 150.0) / 2500.0))
     _state["mic_level"] = level
 
@@ -155,7 +155,7 @@ def set_connected(connected: bool) -> None:
         _touch()
 
 
-# ---------------- панель ----------------
+# ---------------- panel ----------------
 
 def panel_visible() -> bool:
     return _state["panel_visible"]

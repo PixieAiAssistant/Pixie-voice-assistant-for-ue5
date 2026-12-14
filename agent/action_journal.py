@@ -1,15 +1,15 @@
-"""Журнал действий Pixie в Unreal: что она изменила, что можно отменить, что делает прямо сейчас.
+"""Pixie's action journal in Unreal: what she changed, what can be undone, what she is doing right now.
 
-Зачем:
-* «Отмени последнее» голосом, кнопкой на панели и горячей клавишей. Каждое изменяющее действие идёт
-  в Unreal одной транзакцией с уникальным заголовком «Pixie #N: …». Отмена снимает её, только если она
-  лежит на вершине истории правок редактора (проверяет плагин PixieBridge). Если пользователь после
-  Pixie менял что-то сам, отмена откажется и не тронет его работу.
-* Статус на панели: что Pixie делает сейчас и что сделала последним.
-* Сводка для модели после переподключения к Gemini без сохранённого контекста.
+Why:
+* "Undo the last one" by voice, by the panel button and by a hotkey. Every modifying action goes
+  to Unreal as one transaction with a unique title "Pixie #N: …". Undo removes it only if it is
+  on top of the editor's edit history (the PixieBridge plugin checks this). If the user changed
+  something themselves after Pixie, undo refuses and leaves their work alone.
+* Status on the panel: what Pixie is doing now and what she did last.
+* A summary for the model after reconnecting to Gemini without a saved context.
 
-Модуль не зависит от Gemini и Tk: его используют main.py (диспетчер инструментов), ue_bridge
-(заголовок транзакции), hotkeys и control_pill (панель). Всё потокобезопасно.
+The module does not depend on Gemini or Tk: it is used by main.py (tool dispatcher), ue_bridge
+(transaction title), hotkeys and control_pill (panel). Everything is thread-safe.
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
 
-# Инструмент -> категория (ключ перевода act_* в localization.py) для изменяющих инструментов.
-# Отменяемые идут в Unreal одной транзакцией редактора.
+# Tool -> category (act_* translation key in localization.py) for modifying tools.
+# Undoable ones go to Unreal as a single editor transaction.
 UNDOABLE_TOOLS: dict[str, str] = {
     "ue_set_property": "act_actor",
     "ue_set_component_property": "act_actor",
@@ -44,8 +44,8 @@ UNDOABLE_TOOLS: dict[str, str] = {
     "ue_input": "act_input",
 }
 
-# Меняют проект, но через Undo редактора не отменяются (новые файлы, сохранение, загрузка карты).
-# Попадают в журнал для честной истории; отмена их пропускает.
+# These change the project but cannot be undone through the editor's Undo (new files, saving, loading a map).
+# They go into the journal for an honest history; undo skips them.
 NOT_UNDOABLE_TOOLS: dict[str, str] = {
     "ue_bp_create": "act_new_blueprint",
     "ue_material_create": "act_new_material",
@@ -54,18 +54,18 @@ NOT_UNDOABLE_TOOLS: dict[str, str] = {
     "ue_compile_blueprint": "act_compile",
 }
 
-# Действия, которые только читают (у инструментов с параметром action).
+# Actions that only read (for tools with an action parameter).
 READ_ONLY_ACTIONS = {"list", "list_interfaces", "plugin_status", "open", "read", "find", "describe", "status",
                      "list_mappings", "find_nodes"}
 
-# Действия, которые создают новые ассеты (файлы): Undo редактора их не убирает.
+# Actions that create new assets (files): the editor's Undo does not remove them.
 CREATES_FILES_ACTIONS = {"create_action", "create_context", "duplicate"}
 
-# Откуда брать имя объекта для подписи: первый непустой аргумент.
+# Where to take the object name for the label from: the first non-empty argument.
 _TARGET_ARGS = ("label", "identifier", "child_identifier", "blueprint_path", "asset_path", "material_path",
                 "action_path", "context_path", "target", "level_path", "class_path", "name", "shape")
 
-# Короткие английские названия для сводки, которую видит модель.
+# Short English names for the summary the model sees.
 _MODEL_NAMES = {
     "act_actor": "actor change", "act_new_actor": "spawned actor", "act_delete": "deleted actor",
     "act_copy": "duplicated actor", "act_blueprint": "Blueprint change", "act_new_blueprint": "new Blueprint",
@@ -90,9 +90,9 @@ class Entry:
     id: int
     turn: int
     tool: str
-    category: str              # ключ act_* (перевод на языке интерфейса делает панель)
-    target: str                # имя объекта: BP_Door, Lamp…
-    title: str | None          # заголовок транзакции в Unreal (None — не отменяется)
+    category: str              # act_* key (the panel translates it into the UI language)
+    target: str                # object name: BP_Door, Lamp…
+    title: str | None          # transaction title in Unreal (None: not undoable)
     started: float = field(default_factory=time.time)
     finished: float = 0.0
     state: str = "running"     # running | done | failed | undone
@@ -120,11 +120,11 @@ class Journal:
         self._undo_busy = False
         self._activity: str | None = None
         self._version = 0
-        # Последнее сообщение для панели: (вид, текст, время). Вид: busy | ok | error.
+        # Last message for the panel: (kind, text, time). Kind: busy | ok | error.
         self.flash: tuple[str, str, float] | None = None
-        self.undo_handler: Callable[[], str] | None = None  # main.py ставит функцию отмены
+        self.undo_handler: Callable[[], str] | None = None  # main.py sets the undo function
 
-    # ---------- подписка (панель) ----------
+    # ---------- subscription (panel) ----------
     def subscribe(self, callback: Callable[[], None]) -> None:
         with self._lock:
             self._listeners.append(callback)
@@ -140,12 +140,12 @@ class Journal:
 
     @property
     def version(self) -> int:
-        """Растёт при каждом изменении — панель перерисовывается только по нему."""
+        """Grows on every change: the panel redraws only when it does."""
         return self._version
 
-    # ---------- запись ----------
+    # ---------- recording ----------
     def classify(self, tool: str, args: dict | None = None) -> str | None:
-        """'undoable' | 'journal' | None (только чтение)."""
+        """'undoable' | 'journal' | None (read-only)."""
         action = str((args or {}).get("action", "")).strip().lower()
         if action and action in READ_ONLY_ACTIONS:
             return None
@@ -172,7 +172,7 @@ class Journal:
             entry = Entry(entry_id, self._turn, tool, category, target, None)
             if kind == "undoable":
                 entry.title = f"Pixie #{entry_id}: {entry.model_label}"[:120]
-                self._redo = []  # новая правка, как и в редакторе, делает «повтор» невозможным
+                self._redo = []  # a new edit makes "redo" impossible, just like in the editor
             self._entries.append(entry)
         self._notify()
         return entry
@@ -188,16 +188,16 @@ class Journal:
         self._notify()
 
     def end_turn(self) -> None:
-        """Ход модели закончен: следующая команда пользователя — новая группа для «отмени последнее»."""
+        """The model's turn is over: the user's next command is a new group for "undo the last one"."""
         with self._lock:
             self._activity = None
             if self._entries and self._entries[-1].turn == self._turn:
                 self._turn += 1
         self._notify()
 
-    # ---------- чтение ----------
+    # ---------- reading ----------
     def activity(self) -> str | None:
-        """Имя инструмента, который выполняется прямо сейчас (или None)."""
+        """Name of the tool running right now (or None)."""
         return self._activity
 
     def running(self) -> Entry | None:
@@ -212,7 +212,7 @@ class Journal:
             return list(self._entries)[-n:]
 
     def undo_group(self) -> list[Entry]:
-        """Отменяемые действия последней команды, в которой они есть (новые — первыми)."""
+        """Undoable actions of the last command that has any (newest first)."""
         with self._lock:
             done = [e for e in self._entries if e.undoable]
             if not done:
@@ -224,7 +224,7 @@ class Journal:
         with self._lock:
             for entry in entries:
                 entry.state = "undone"
-            self._redo = list(reversed(entries))  # возвращать — от старого к новому
+            self._redo = list(reversed(entries))  # return them oldest to newest
         self._notify()
 
     def redo_group(self) -> list[Entry]:
@@ -239,7 +239,7 @@ class Journal:
         self._notify()
 
     def summary(self, limit: int = 12) -> str:
-        """Короткая история для модели после переподключения без сохранённого контекста."""
+        """Short history for the model after reconnecting without a saved context."""
         with self._lock:
             rows = [e for e in self._entries if e.state in ("done", "undone", "failed")][-limit:]
         if not rows:
@@ -247,10 +247,10 @@ class Journal:
         state_text = {"done": "done", "undone": "UNDONE by the user", "failed": "failed"}
         return "\n".join(f"- #{e.id} {e.tool} ({e.model_label}): {state_text[e.state]}. {e.detail}" for e in rows)
 
-    # ---------- отмена с панели / горячей клавишей ----------
+    # ---------- undo from the panel / hotkey ----------
     def request_undo(self, source: str = "panel") -> bool:
-        """Запускает отмену последней команды в фоне (панель и горячая клавиша не ждут Unreal).
-        False — отмена уже идёт или её некому выполнить."""
+        """Starts undoing the last command in the background (the panel and the hotkey do not wait for Unreal).
+        False: an undo is already running or there is nothing to run it."""
         with self._lock:
             if self._undo_busy or self.undo_handler is None:
                 return False
@@ -261,7 +261,7 @@ class Journal:
         def work() -> None:
             try:
                 text = self.undo_handler() if self.undo_handler else "❌"
-            except Exception as exc:  # отмена не должна ронять панель
+            except Exception as exc:  # undo must not crash the panel
                 text = f"❌ {exc}"
             ok = text.lstrip().startswith("✅")
             with self._lock:
@@ -280,10 +280,10 @@ class Journal:
     def undo_busy(self) -> bool:
         return self._undo_busy
 
-    # ---------- заметки для модели ----------
+    # ---------- notes for the model ----------
     def add_note(self, text: str) -> None:
-        """Событие вне голосового диалога (например, отмена кнопкой на панели).
-        Отдаётся модели вместе со следующим ответом инструмента."""
+        """An event outside the voice dialog (for example, undo by the panel button).
+        Passed to the model together with the next tool result."""
         with self._lock:
             self._notes.append(text)
 

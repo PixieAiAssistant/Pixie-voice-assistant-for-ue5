@@ -1,19 +1,19 @@
 """
-gen_keys.py — одноразовая генерация пары RSA-ключей (2048 бит) для лицензий Pixie.
+gen_keys.py: one-time generation of an RSA key pair (2048 bits) for Pixie licenses.
 
-Использование:
+Usage:
     python gen_keys.py
 
-Результат:
-    private_key.pem  — ХРАНИТЬ ТОЛЬКО НА VPS / в менеджере паролей. НЕ коммитить в git!
-    public_key.pem   — вставить в licensing.py (PUBLIC_KEY_PEM); собранный exe читает только встроенный ключ.
+Output:
+    private_key.pem  — KEEP ONLY ON THE VPS / in a password manager. Do NOT commit to git!
+    public_key.pem   — paste into licensing.py (PUBLIC_KEY_PEM); the built exe reads only the embedded key.
 
-После генерации:
-1. Скопируйте содержимое public_key.pem в licensing.py (переменная PUBLIC_KEY_PEM)
-   (файл public_key.pem рядом с licensing.py учитывается только при запуске из исходников).
-2. Загрузите private_key.pem на VPS в папку server/ (для license_server.py), либо
-   используйте локально только для тестовой генерации ключей через issue_license.py.
-3. Добавьте private_key.pem и *.pem с приватным ключом в .gitignore.
+After generating:
+1. Copy the contents of public_key.pem into licensing.py (the PUBLIC_KEY_PEM variable)
+   (a public_key.pem file next to licensing.py is only used when running from source).
+2. Upload private_key.pem to the VPS into the server/ folder (for license_server.py), or
+   use it locally only for generating test keys with issue_license.py.
+3. Add private_key.pem and any *.pem with a private key to .gitignore.
 """
 
 from __future__ import annotations

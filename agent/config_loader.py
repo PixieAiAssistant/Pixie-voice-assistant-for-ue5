@@ -1,7 +1,7 @@
 """
-config_loader.py — единая точка загрузки config.json (имя ассистента, голос,
-язык, пути, лицензия) + совместимость с PyInstaller --onedir / --onefile
-и Nuitka --onefile/--standalone.
+config_loader.py: the single place that loads config.json (assistant name, voice,
+language, paths, license) + compatibility with PyInstaller --onedir / --onefile
+and Nuitka --onefile/--standalone.
 """
 
 from __future__ import annotations
@@ -13,36 +13,36 @@ from typing import Any
 
 
 def get_base_dir() -> Path:
-    """Папка, где реально лежит .exe (или main.py при разработке).
+    """The folder where the .exe actually lives (or main.py during development).
 
-    Стратегия определения (в порядке приоритета):
-      1. PyInstaller --onefile: используем sys._MEIPASS (временная распаковка).
-         Ресурсы, которые должны быть РЯДОМ с .exe (config.json, .env, ключи),
-         получаем через sys.executable. Так как --onefile не используется
-         (мы используем --onedir), этот кейс — запасной.
+    Detection strategy (in order of priority):
+      1. PyInstaller --onefile: use sys._MEIPASS (temporary unpack folder).
+         Resources that must live NEXT TO the .exe (config.json, .env, keys)
+         are found through sys.executable. Since --onefile is not used
+         (we use --onedir), this case is a fallback.
       2. PyInstaller --onedir / Nuitka --standalone: sys.frozen = True,
-         sys.executable указывает на реальный .exe.
-         Path(sys.executable).parent — папка, где лежит .exe.
-      3. Nuitka --onefile: sys.frozen = True, но __file__ может указывать
-         во временную папку. В этом случае тоже используем sys.executable.
-      4. Разработка (python main.py): sys.frozen = False,
-         sys._MEIPASS отсутствует, используем __file__.
+         sys.executable points to the real .exe.
+         Path(sys.executable).parent is the folder with the .exe.
+      3. Nuitka --onefile: sys.frozen = True, but __file__ may point
+         to a temporary folder. In this case we also use sys.executable.
+      4. Development (python main.py): sys.frozen = False,
+         sys._MEIPASS is missing, use __file__.
     """
-    # PyInstaller --onefile: временная папка распаковки
+    # PyInstaller --onefile: temporary unpack folder
     if hasattr(sys, '_MEIPASS'):
-        # Для ресурсов, которые должны быть рядом с .exe, используем sys.executable
+        # For resources that must live next to the .exe, use sys.executable
         return Path(sys.executable).resolve().parent
 
-    # PyInstaller --onedir / Nuitka --standalone / любой frozen-режим
+    # PyInstaller --onedir / Nuitka --standalone / any frozen mode
     is_frozen = getattr(sys, "frozen", False) or "nuitka" in sys.modules or "__compiled__" in globals()
     if is_frozen:
         return Path(sys.executable).resolve().parent
 
-    # Разработка (python main.py)
+    # Development (python main.py)
     return Path(__file__).resolve().parent
 
 
-# Модели Gemini Live, доступные для выбора в UI (онбординг / настройки).
+# Gemini Live models selectable in the UI (onboarding / settings).
 LIVE_MODELS: tuple[str, ...] = (
     "gemini-3.1-flash-live-preview",
     "gemini-3.8-live",
@@ -52,7 +52,7 @@ DEFAULT_LIVE_MODEL = "gemini-3.1-flash-live-preview"
 
 
 def resolve_live_model(value: Any) -> str:
-    """Возвращает модель из списка LIVE_MODELS; неизвестное значение → DEFAULT_LIVE_MODEL."""
+    """Returns a model from LIVE_MODELS; an unknown value → DEFAULT_LIVE_MODEL."""
     if isinstance(value, str) and value.strip() in LIVE_MODELS:
         return value.strip()
     return DEFAULT_LIVE_MODEL
@@ -72,7 +72,7 @@ DEFAULTS: dict[str, Any] = {
     "project_type": "ue_shooter",
     "ue_project_path": "",
     "ue_engine_path": "",
-    # Версия UE, выбранная на главном экране ("" = по .uproject или самая новая из ue_versions/).
+    # UE version selected on the main screen ("" = from the .uproject, or the newest in ue_versions/).
     "ue_version": "",
 
     "gdd_path": "./gdd.pdf",
@@ -81,22 +81,22 @@ DEFAULTS: dict[str, Any] = {
     "audio_input_device": None,
     "audio_output_device": None,
     "theme": "light",
-    # Плавающая панель и звук Пикси (control_pill.py / audio_control.py / hotkeys.py).
+    # Pixie's floating panel and sound (control_pill.py / audio_control.py / hotkeys.py).
     "pixie_volume": 60,
     "show_control_panel": True,
     "panel_pos": None,
     "mic_mute_hotkey": "ctrl+alt+m",
     "panel_hotkey": "ctrl+alt+p",
-    "undo_hotkey": "ctrl+alt+z",  # отменить последнюю команду Pixie в Unreal
-    "telemetry": False,  # зарезервировано: телеметрия пока не реализована и ничего не отправляет
+    "undo_hotkey": "ctrl+alt+z",  # undo Pixie's last command in Unreal
+    "telemetry": False,  # reserved: telemetry is not implemented yet and sends nothing
     "onboarding_complete": False,
 }
 
 
 def load_config() -> dict[str, Any]:
-    """Загружает config.json, дополняя отсутствующие поля значениями по умолчанию.
+    """Loads config.json, filling in missing fields with defaults.
 
-    Если файла нет — создаёт его с дефолтами (удобно для первого запуска).
+    If the file does not exist, creates it with defaults (handy for the first run).
     """
     data: dict[str, Any] = {}
     if CONFIG_PATH.exists():
@@ -105,8 +105,8 @@ def load_config() -> dict[str, Any]:
         except Exception:
             data = {}
     merged = {**DEFAULTS, **data}
-    # Строгая очистка API-ключа: удаляем лишние пробелы и содержимое лога,
-    # который мог попасть в строку из-за race condition логгера и записи конфига.
+    # Strict API key cleanup: strip extra whitespace and log content
+    # that could end up in the string due to a race between the logger and the config write.
     if "gemini_api_key" in merged and merged["gemini_api_key"]:
         merged["gemini_api_key"] = merged["gemini_api_key"].strip().split("\n")[0].strip()
     if not CONFIG_PATH.exists():
@@ -122,7 +122,7 @@ def save_config(data: dict[str, Any]) -> None:
 
 
 def update_config(**kwargs: Any) -> dict[str, Any]:
-    """Частичное обновление config.json (например, из окна настроек)."""
+    """Partial update of config.json (for example, from the settings window)."""
     data = load_config()
     data.update(kwargs)
     save_config(data)
@@ -130,7 +130,7 @@ def update_config(**kwargs: Any) -> dict[str, Any]:
 
 
 def resolve_path(relative_or_absolute: str) -> Path:
-    """Резолвит путь из конфига относительно BASE_DIR, если он не абсолютный."""
+    """Resolves a config path relative to BASE_DIR if it is not absolute."""
     p = Path(relative_or_absolute)
     if p.is_absolute():
         return p

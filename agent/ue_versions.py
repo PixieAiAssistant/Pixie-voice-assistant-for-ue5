@@ -1,9 +1,9 @@
-"""Версии Unreal Engine: выбор версии, файлы под неё и установка плагина PixieBridge в проект.
+"""Unreal Engine versions: version selection, per-version files, and installing the PixieBridge plugin into a project.
 
-Всё, что зависит от версии движка (справка по API, частые ошибки, рецепты, собранный плагин),
-лежит в ue_versions/<версия>/ — см. ue_versions/README.md. Модуль не зависит от UI и от
-подключения к Unreal: работает с файлами, поэтому им пользуются и главный экран
-(кнопка «Установить»), и агент (промпт, библиотека рецептов, голосовая установка).
+Everything that depends on the engine version (API reference, common errors, recipes, the built plugin)
+lives in ue_versions/<version>/, see ue_versions/README.md. The module does not depend on the UI or on
+a connection to Unreal: it works with files, so it is used both by the main screen
+(the "Install" button) and by the agent (prompt, recipe library, voice install).
 """
 
 from __future__ import annotations
@@ -28,17 +28,17 @@ def _version_key(version: str) -> tuple[int, ...]:
 
 
 def major_minor(version: str) -> str:
-    """'5.8.1' / 'UE_5.8' / '5.8.0-12345+++UE5' -> '5.8' ('' если версию не распознать)."""
+    """'5.8.1' / 'UE_5.8' / '5.8.0-12345+++UE5' -> '5.8' ('' if the version cannot be recognized)."""
     match = re.search(r"(\d+)\.(\d+)", version or "")
     return f"{match.group(1)}.{match.group(2)}" if match else ""
 
 
 # ---------------------------------------------------------------------------
-# Какие версии поддерживает эта сборка Pixie
+# Which versions this Pixie build supports
 # ---------------------------------------------------------------------------
 
 def available_versions() -> list[str]:
-    """Версии, для которых есть файлы (папка с cheatsheet.md), от новой к старой."""
+    """Versions that have files (a folder with cheatsheet.md), newest first."""
     if not VERSIONS_DIR.is_dir():
         return [DEFAULT_VERSION]
     found = [p.name for p in VERSIONS_DIR.iterdir() if p.is_dir() and (p / "cheatsheet.md").exists()]
@@ -46,7 +46,7 @@ def available_versions() -> list[str]:
 
 
 def selected_version(config: dict | None = None) -> str:
-    """Версия, выбранная на главном экране (или по умолчанию — самая новая доступная)."""
+    """The version selected on the main screen (or by default the newest available)."""
     cfg = config if config is not None else load_config()
     versions = available_versions()
     chosen = major_minor(str(cfg.get("ue_version") or ""))
@@ -76,15 +76,15 @@ def error_catalog(version: str) -> str:
     return _read(version_dir(version) / "errors.md")
 
 
-# Python-хелперы, которые Pixie добавляет к каждому скрипту в Unreal (поиск акторов,
-# свойства, пути ассетов). Это код, а не данные, поэтому он живёт в модуле агента
-# (так его видит сборщик exe), а здесь — только соответствие «версия -> модуль».
-# Новая версия с другим API: скопируйте ue58_core.py в ue59_core.py, поправьте и впишите сюда.
+# Python helpers that Pixie prepends to every script in Unreal (finding actors,
+# properties, asset paths). This is code, not data, so it lives in the agent module
+# (where the exe bundler can see it), and here is only the "version -> module" mapping.
+# A new version with a different API: copy ue58_core.py to ue59_core.py, adjust it and register it here.
 HELPER_MODULES = {"5.8": "ue58_core"}
 
 
 def helpers_module(version: str) -> str:
-    """Модуль хелперов для версии; для версии без своего модуля — ближайший более старый."""
+    """Helper module for a version; for a version without its own module, the closest older one."""
     mm = major_minor(version) or DEFAULT_VERSION
     if mm in HELPER_MODULES:
         return HELPER_MODULES[mm]
@@ -100,7 +100,7 @@ def common_helpers(version: str | None = None) -> str:
 
 
 def plugin_package(version: str) -> Path | None:
-    """Собранный PixieBridge для версии (с бинарниками) или None."""
+    """The built PixieBridge for a version (with binaries), or None."""
     path = version_dir(version) / "plugin" / PLUGIN_NAME
     if (path / f"{PLUGIN_NAME}.uplugin").exists() and (path / "Binaries").is_dir():
         return path
@@ -108,11 +108,11 @@ def plugin_package(version: str) -> Path | None:
 
 
 # ---------------------------------------------------------------------------
-# Что установлено у пользователя
+# What the user has installed
 # ---------------------------------------------------------------------------
 
 def installed_engines() -> dict[str, Path]:
-    """Версии UE, установленные через Epic Games Launcher: {'5.8': Path(...)}."""
+    """UE versions installed through the Epic Games Launcher: {'5.8': Path(...)}."""
     result: dict[str, Path] = {}
     try:
         data = json.loads(_LAUNCHER_DAT.read_text(encoding="utf-8"))
@@ -129,7 +129,7 @@ def installed_engines() -> dict[str, Path]:
 
 
 def find_uproject(project_path: str | os.PathLike | None) -> Path | None:
-    """Папка проекта или сам .uproject -> путь к .uproject."""
+    """Project folder or the .uproject itself -> path to the .uproject."""
     if not project_path:
         return None
     path = Path(str(project_path).strip().strip('"'))
@@ -142,7 +142,7 @@ def find_uproject(project_path: str | os.PathLike | None) -> Path | None:
 
 
 def project_engine_version(uproject: Path | None) -> str:
-    """Версия движка проекта из .uproject (EngineAssociation). '' для сборок из исходников."""
+    """Project engine version from the .uproject (EngineAssociation). '' for source builds."""
     if not uproject:
         return ""
     try:
@@ -160,7 +160,7 @@ def _read_uplugin(folder: Path) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Статус и установка плагина
+# Plugin status and installation
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -201,9 +201,9 @@ def plugin_state(project_path: str | os.PathLike | None, version: str) -> Plugin
 
 
 def install_plugin(project_path: str | os.PathLike | None, version: str) -> tuple[bool, str, str]:
-    """Копирует собранный плагин в <Проект>/Plugins/PixieBridge.
+    """Copies the built plugin to <Project>/Plugins/PixieBridge.
 
-    Возвращает (успех, код, детали). Коды: installed, no_project, no_package, locked, error.
+    Returns (success, code, details). Codes: installed, no_project, no_package, locked, error.
     """
     uproject = find_uproject(project_path)
     if uproject is None:
@@ -221,9 +221,9 @@ def install_plugin(project_path: str | os.PathLike | None, version: str) -> tupl
         if old.exists():
             shutil.rmtree(old, ignore_errors=True)
         if target.exists():
-            # Сначала переименовываем, а не удаляем: если Unreal с этим проектом открыт,
-            # его DLL заблокирована и переименование сразу упадёт — старая версия
-            # останется целой, без наполовину удалённых файлов.
+            # Rename first instead of deleting: if Unreal has this project open,
+            # its DLL is locked and the rename fails right away, so the old version
+            # stays intact, with no half-deleted files.
             target.rename(old)
         staging.rename(target)
         shutil.rmtree(old, ignore_errors=True)

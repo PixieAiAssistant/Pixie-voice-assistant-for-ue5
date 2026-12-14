@@ -1,13 +1,13 @@
-"""presets.py — общие пресеты для онбординга и системного промпта.
+"""presets.py: shared presets for onboarding and the system prompt.
 
-Единый источник правды для голосов Gemini, пресетов характера ассистента,
-типов проекта и списка AI-провайдеров (сейчас активен только Gemini,
-остальные зарезервированы под будущие релизы — без привязки к подписке).
+The single source of truth for Gemini voices, assistant personality presets,
+project types and the list of AI providers (only Gemini is active for now,
+the rest are reserved for future releases, not tied to the subscription).
 """
 
 from __future__ import annotations
 
-# Голоса, доступные в Gemini Live API (prebuilt voice config).
+# Voices available in the Gemini Live API (prebuilt voice config).
 GEMINI_VOICES: list[str] = ["Aoede", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Zephyr"]
 
 PERSONALITY_PRESETS: dict[str, dict[str, str]] = {
@@ -123,12 +123,12 @@ DEFAULT_PROVIDER = "gemini"
 DEFAULT_PERSONALITY = "witty_gamer"
 DEFAULT_PROJECT_TYPE = "ue_shooter"
 
-# Языки интерфейса/общения ассистента, выбираются на самом первом шаге онбординга.
-# code — BCP-47 код, используется как language_code для Gemini Live speech_config.
+# Languages of the assistant's UI/conversation, chosen on the very first onboarding step.
+# code: a BCP-47 code, used as language_code for the Gemini Live speech_config.
 UI_LANGUAGES: dict[str, dict] = {
     "en": {"label": "🇬🇧 English", "code": "en-US"},
     "ru": {"label": "🇷🇺 Русский", "code": "ru-RU"},
-    # uk-UA нет в списке языков speech_config Live API — его не передаём, язык задаёт промпт.
+    # uk-UA is not in the Live API speech_config language list: we do not pass it, the prompt sets the language.
     "uk": {"label": "🇺🇦 Українська", "code": "uk-UA", "speech_code": False},
     "es": {"label": "🇪🇸 Español", "code": "es-ES"},
     "zh": {"label": "🇨🇳 中文", "code": "cmn-CN"},

@@ -1,26 +1,26 @@
-"""onboarding.py — приветственный анимированный wizard первого запуска Pixie
-+ быстрый экран настроек (Quick Settings) для повторного редактирования.
+"""onboarding.py: Pixie's animated first-run welcome wizard
++ a quick settings screen (Quick Settings) for editing later.
 
-Показывается один раз при первой установке. Шаги первого запуска:
-  0. Язык интерфейса/общения (всплывающий список)
-  1. Приветствие + выбор темы (светлая/тёмная) — выбранная кнопка подсвечена
-  2. AI-провайдер + API-ключ (сейчас доступен только Gemini) + инструкция получения ключа
-  3. Имя ассистента, голос, характер, тип проекта
-  4. Путь к проекту UE (+ инструкция включения Remote Execution) + диздок (опционально)
-  5. Итоговый экран
+Shown once on first install. First-run steps:
+  0. UI/conversation language (drop-down)
+  1. Welcome + theme choice (light/dark): the selected button is highlighted
+  2. AI provider + API key (only Gemini is available for now) + how to get a key
+  3. Assistant name, voice, personality, project type
+  4. UE project path (+ how to enable Remote Execution) + design doc (optional)
+  5. Summary screen
 
-Если онбординг уже пройден — кнопка "Settings" в дашборде (app_shell.py)
-открывает НЕ этот анимированный wizard с нуля, а компактный QuickSettingsWindow:
-один экран со списком всех сохранённых параметров (подписанные поля,
-выпадающие списки), который можно отредактировать и сохранить без повторного
-прохождения всех шагов заново.
+If onboarding is already done, the "Settings" button in the dashboard (app_shell.py)
+opens NOT this animated wizard from scratch but the compact QuickSettingsWindow:
+one screen listing all saved parameters (labeled fields,
+drop-downs) that can be edited and saved without going
+through all the steps again.
 
-Все тексты берутся из localization.py на языке из config.json. Выбор языка
-на первом шаге сразу перерисовывает шаг; в настройках новый язык применяется
-после «Сохранить» (окно пересобирается).
+All texts come from localization.py in the language from config.json. Choosing a language
+on the first step redraws the step right away; in the settings the new language is applied
+after "Save" (the window is rebuilt).
 
-Все данные сохраняются в config.json через config_loader.update_config().
-Ничего не требует от пользователя вручную редактировать файлы.
+All data is saved to config.json through config_loader.update_config().
+Nothing requires the user to edit files by hand.
 """
 
 from __future__ import annotations
@@ -54,11 +54,11 @@ SETTINGS_WINDOW_SIZE = "640x720"
 
 
 # ---------------------------------------------------------------------------
-# Общие мелкие хелперы
+# Small shared helpers
 # ---------------------------------------------------------------------------
 
 def _paste_entry(master, **kwargs) -> ctk.CTkEntry:
-    """CTkEntry с гарантированно рабочей вставкой/копированием (Ctrl+V/C/X, ПКМ-меню)."""
+    """CTkEntry with paste/copy that is guaranteed to work (Ctrl+V/C/X, right-click menu)."""
     kwargs["corner_radius"] = theme.PILL
     kwargs.setdefault("height", 36)
     kwargs.setdefault("font", theme.FONT_BODY)
@@ -79,7 +79,7 @@ def _provider_label(key: str, lang: str) -> str:
 
 
 def _provider_options(lang: str) -> dict[str, str]:
-    """Подпись в списке → ключ провайдера."""
+    """List label → provider key."""
     return {_provider_label(key, lang): key for key in AI_PROVIDERS}
 
 
@@ -109,11 +109,11 @@ def _license_status_text(status, lang: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Шаги полного wizard'а (первый запуск)
+# Steps of the full wizard (first run)
 # ---------------------------------------------------------------------------
 
 class _StepFrame(ctk.CTkFrame):
-    """Базовый контейнер шага: заголовок + подзаголовок + область контента."""
+    """Base step container: title + subtitle + content area."""
 
     def __init__(self, master, title: str, subtitle: str = ""):
         super().__init__(master, fg_color="transparent")
@@ -129,7 +129,7 @@ class _StepFrame(ctk.CTkFrame):
         self.body.pack(fill="both", expand=True)
 
     def validate(self) -> str | None:
-        """Вернуть None если всё ок, иначе текст ошибки."""
+        """Return None if everything is fine, otherwise an error text."""
         return None
 
     def save(self, data: dict) -> None:
@@ -137,9 +137,9 @@ class _StepFrame(ctk.CTkFrame):
 
 
 class LanguageStep(_StepFrame):
-    """Первый экран — выбор языка интерфейса/общения (всплывающий список).
+    """First screen: choosing the UI/conversation language (drop-down).
 
-    При выборе языка шаг (и кнопки навигации) сразу перерисовываются на нём.
+    When a language is chosen, the step (and the navigation buttons) are redrawn in it right away.
     """
 
     def __init__(self, master, data: dict, on_language_change=None):
@@ -190,7 +190,7 @@ class WelcomeStep(_StepFrame):
         self._refresh_buttons()
 
     def _refresh_buttons(self):
-        """Выбранная тема подсвечена в переключателе-пилюле."""
+        """The selected theme is highlighted in the pill toggle."""
         self.theme_switch.set(self._theme_labels.get(self.theme_var.get(), self._theme_labels["light"]))
 
     def save(self, data: dict) -> None:
@@ -232,7 +232,7 @@ class ApiKeyStep(_StepFrame):
         ctk.CTkLabel(
             self.body, text=_loc("api_key_label_onboard", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
         ).pack(anchor="w")
-        # show="•" по умолчанию, но вставка (Ctrl+V/ПКМ) работает всегда — см. ui_theme.enable_paste.
+        # show="•" by default, but pasting (Ctrl+V/right-click) always works: see ui_theme.enable_paste.
         self.key_entry = _paste_entry(
             self.body, width=460, show="•", placeholder_text=_loc("api_key_placeholder", lang),
             corner_radius=theme.RADIUS,
@@ -410,8 +410,8 @@ class UnrealSetupStep(_StepFrame):
             dest_path = BASE_DIR / dest_name
             shutil.copy(file_path, dest_path)
             self._gdd_path_value = f"./{dest_name}"
-            # ЯВНОЕ подтверждение: зелёный цвет + галочка + временная плашка
-            # "Document attached successfully" под полем.
+            # EXPLICIT confirmation: green color + check mark + a temporary
+            # "Document attached successfully" banner under the field.
             self.gdd_label.configure(
                 text=_gdd_display(self._gdd_path_value, self._lang), text_color=theme.COLOR_SUCCESS,
             )
@@ -420,7 +420,7 @@ class UnrealSetupStep(_StepFrame):
             self.gdd_label.configure(text=_loc("gdd_fail", self._lang, error=exc), text_color="#ef4444")
 
     def _show_gdd_confirmation(self):
-        """Кратковременная зелёная плашка-подтверждение под кнопкой Upload…"""
+        """A short-lived green confirmation banner under the Upload… button"""
         if getattr(self, "_gdd_confirm_label", None) is not None:
             try:
                 self._gdd_confirm_label.destroy()
@@ -474,9 +474,9 @@ class SummaryStep(_StepFrame):
 
 
 class OnboardingWizard(ctk.CTk):
-    """Полный анимированный wizard — показывается ТОЛЬКО при первом запуске
-    (когда onboarding_complete=False в config.json). Повторное редактирование
-    настроек уже настроенного приложения идёт через QuickSettingsWindow ниже."""
+    """The full animated wizard: shown ONLY on first run
+    (when onboarding_complete=False in config.json). Editing the
+    settings of an already configured app goes through QuickSettingsWindow below."""
 
     def __init__(self):
         super().__init__()
@@ -528,7 +528,7 @@ class OnboardingWizard(ctk.CTk):
             widget.destroy()
 
     def _on_language_change(self, lang: str):
-        """Язык выбран на первом шаге — сразу перерисовываем всё на нём."""
+        """The language was chosen on the first step: redraw everything in it right away."""
         self.data["language"] = lang
         self.title(_loc("wizard_title", lang))
         self._render_step()
@@ -577,10 +577,10 @@ class OnboardingWizard(ctk.CTk):
         self.destroy()
 
     def _on_close(self):
-        # Если пользователь закрыл окно крестиком до завершения первого запуска —
-        # сохраняем то, что уже успел ввести, но НЕ отмечаем онбординг завершённым,
-        # чтобы wizard показался снова при следующем запуске (иначе пользователь
-        # окажется с неполным config.json и без возможности его донастроить).
+        # If the user closed the window with the X before finishing the first run,
+        # save what they already entered but do NOT mark onboarding as complete,
+        # so the wizard shows again on the next launch (otherwise the user
+        # would be left with an incomplete config.json and no way to finish setting it up).
         if self.current_step:
             self.current_step.save(self.data)
         save_config(self.data)
@@ -588,18 +588,18 @@ class OnboardingWizard(ctk.CTk):
 
 
 # ---------------------------------------------------------------------------
-# Quick Settings — компактный экран редактирования уже настроенного приложения
+# Quick Settings: compact editing screen for an already configured app
 # ---------------------------------------------------------------------------
 
 class QuickSettingsWindow(ctk.CTk):
-    """Открывается по кнопке "Settings" в дашборде, когда онбординг уже пройден.
+    """Opened by the "Settings" button in the dashboard once onboarding is done.
 
-    В отличие от OnboardingWizard, это ОДИН прокручиваемый экран со всеми
-    сохранёнными параметрами сразу — подписанные поля и выпадающие списки,
-    без пошагового "Next →". Пользователю не нужно проходить всю анимированную
-    настройку с нуля, чтобы поменять, например, только голос или тему.
+    Unlike OnboardingWizard, this is ONE scrollable screen with all
+    saved parameters at once (labeled fields and drop-downs),
+    with no step-by-step "Next →". The user does not have to go through the whole animated
+    setup from scratch to change, say, just the voice or the theme.
 
-    Лицензия Pixie Pro — первая секция: ключ вставляют чаще всего.
+    The Pixie Pro license is the first section: the key is what people paste most often.
     """
 
     def __init__(self):
@@ -614,7 +614,7 @@ class QuickSettingsWindow(ctk.CTk):
         self.geometry(SETTINGS_WINDOW_SIZE)
         self.minsize(520, 480)
         self.saved = False
-        self.reopen = False  # True → окно пересоздаётся на новом языке (см. run_onboarding)
+        self.reopen = False  # True → the window is recreated in the new language (see run_onboarding)
 
         outer = ctk.CTkFrame(self, fg_color="transparent")
         outer.pack(fill="both", expand=True, padx=28, pady=24)
@@ -630,7 +630,7 @@ class QuickSettingsWindow(ctk.CTk):
         scroll = ctk.CTkScrollableFrame(outer, fg_color="transparent")
         scroll.pack(fill="both", expand=True)
 
-        # Каждая группа настроек — отдельный остров, как всплывашки панели Pixie.
+        # Each settings group is a separate island, like the Pixie panel pop-ups.
         self._build_field_license(scroll)
         interface = self._island(scroll)
         self._build_field_language(interface)
@@ -642,8 +642,8 @@ class QuickSettingsWindow(ctk.CTk):
         unreal = self._island(scroll)
         self._build_field_ue(unreal)
         self._build_field_gdd(unreal)
-        # Импорт get_audio_device_list из audio_utils (а не из main, чтобы избежать циклического импорта)
-        # Функция создаёт собственный PyAudio внутри и гарантированно его закрывает.
+        # Import get_audio_device_list from audio_utils (not from main, to avoid a circular import).
+        # The function creates its own PyAudio inside and is guaranteed to close it.
         from audio_utils import get_audio_device_list as _gadl
         self._get_audio_device_list = _gadl
         self._build_field_audio(self._island(scroll))
@@ -667,10 +667,10 @@ class QuickSettingsWindow(ctk.CTk):
     def _t(self, key: str, **kwargs) -> str:
         return _loc(key, self._lang, **kwargs)
 
-    # --- Секции полей ---
+    # --- Field sections ---
 
     def _island(self, master) -> ctk.CTkFrame:
-        """Карточка-остров для группы настроек; возвращает внутреннюю область с отступами."""
+        """Island card for a settings group; returns the padded inner area."""
         card = theme.card(master)
         card.pack(fill="x", pady=(0, 12), padx=(0, 6))
         inner = ctk.CTkFrame(card, fg_color="transparent")
@@ -683,7 +683,7 @@ class QuickSettingsWindow(ctk.CTk):
         )
 
     def _build_field_license(self, master):
-        """Секция активации Pixie Pro — карточка вверху: статус + поле ключа."""
+        """Pixie Pro activation section: a card at the top with the status + key field."""
         L = self._t
         card = theme.card(master)
         card.pack(fill="x", pady=(0, 12), padx=(0, 6))
@@ -730,7 +730,7 @@ class QuickSettingsWindow(ctk.CTk):
         ).pack(anchor="w", pady=(4, 0))
 
     def _on_activate_license(self):
-        """Проверяет введённый лицензионный ключ и обновляет статус."""
+        """Checks the entered license key and updates the status."""
         L = self._t
         if self._activating:
             return
@@ -739,8 +739,8 @@ class QuickSettingsWindow(ctk.CTk):
             self._license_status_label.configure(text=L("license_enter_key"), text_color="#f87171")
             return
 
-        # Сетевой запрос (до ~20 с при плохом DNS) идёт в фоновом потоке, чтобы
-        # окно не зависало («Не отвечает») и не рисовало обрывки старого текста.
+        # The network request (up to ~20 s with bad DNS) runs in a background thread so
+        # the window does not freeze ("Not responding") or draw fragments of old text.
         self._activating = True
         self._activate_btn.configure(state="disabled")
         base = L("license_activating").rstrip("…. ")
@@ -749,7 +749,7 @@ class QuickSettingsWindow(ctk.CTk):
         def worker():
             try:
                 box["result"] = licensing.apply_license_key(key)
-            except Exception as exc:  # не даём потоку умереть молча
+            except Exception as exc:  # do not let the thread die silently
                 box["error"] = exc
 
         threading.Thread(target=worker, daemon=True).start()
@@ -758,7 +758,7 @@ class QuickSettingsWindow(ctk.CTk):
             try:
                 if not self.winfo_exists():
                     return
-            except Exception:  # окно уже закрыто
+            except Exception:  # the window is already closed
                 return
             if "result" not in box and "error" not in box:
                 self._license_status_label.configure(
@@ -780,9 +780,9 @@ class QuickSettingsWindow(ctk.CTk):
     def _finish_activation(self, result):
         L = self._t
         if result.valid:
-            # apply_license_key сохранил в config.json уже привязанный к этому ПК
-            # ключ. Синхронизируем self.data и поле ввода — иначе кнопка Save
-            # перезапишет config.json старым значением и сотрёт активацию.
+            # apply_license_key saved a key already bound to this PC into config.json.
+            # Sync self.data and the input field, otherwise the Save button
+            # would overwrite config.json with the old value and wipe the activation.
             bound_key = licensing.current_license_key()
             self.data["license_key"] = bound_key
             self.license_entry.delete(0, "end")
@@ -948,16 +948,16 @@ class QuickSettingsWindow(ctk.CTk):
     # --- Audio Settings ---
 
     def _build_field_audio(self, master):
-        """Секция выбора аудиоустройств ввода/вывода.
+        """Section for choosing audio input/output devices.
 
-        Создаёт временный PyAudio для перечисления устройств.
-        Первый пункт — "По умолчанию" (соответствует null в config.json).
+        Creates a temporary PyAudio to enumerate devices.
+        The first item is "Default" (corresponds to null in config.json).
         """
         L = self._t
         default_item = L("audio_default")
         self._section_label(master, L("audio_section"))
 
-        # Создаём временный PyAudio для опроса устройств
+        # Create a temporary PyAudio to query devices
         _p = None
         try:
             import pyaudio as _pa
@@ -974,7 +974,7 @@ class QuickSettingsWindow(ctk.CTk):
             font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
         ).pack(anchor="w", pady=(0, 4))
 
-        # Собираем список микрофонов
+        # Build the list of microphones
         mic_items = [default_item]
         self._audio_index_map = {default_item: None}  # display_name -> index or None
         if _p is not None:
@@ -985,7 +985,7 @@ class QuickSettingsWindow(ctk.CTk):
             except Exception:
                 pass
 
-        # Текущее сохранённое значение
+        # Currently saved value
         current_input = self.data.get("audio_input_device")
         current_input_display = self._saved_device_display(
             current_input, default_item, mic_items, self._audio_index_map, _p)
@@ -1025,7 +1025,7 @@ class QuickSettingsWindow(ctk.CTk):
             fg_color=theme.ACCENT, button_color=theme.ACCENT_HOVER, button_hover_color=theme.ACCENT_HOVER,
         ).pack(anchor="w", pady=(0, 16))
 
-        # Освобождаем PyAudio
+        # Release PyAudio
         if _p is not None:
             try:
                 _p.terminate()
@@ -1034,8 +1034,8 @@ class QuickSettingsWindow(ctk.CTk):
 
     @staticmethod
     def _saved_device_display(saved, default_item, items, index_map, p_audio):
-        """Подпись сохранённого устройства. Если оно было выбрано из старого (длинного) списка и в
-        новом его нет — добавляем пункт, чтобы «Сохранить» не сбросило выбор пользователя."""
+        """Label for the saved device. If it was chosen from the old (long) list and is missing
+        from the new one, add an entry so that "Save" does not reset the user's choice."""
         if saved is None:
             return default_item
         for display, idx in index_map.items():
@@ -1054,7 +1054,7 @@ class QuickSettingsWindow(ctk.CTk):
         index_map[display] = saved
         return display
 
-    # --- Сохранение ---
+    # --- Saving ---
 
     def _collect(self) -> dict:
         self.data["language"] = self._lang_label_to_key.get(self.lang_var.get(), DEFAULT_UI_LANGUAGE)
@@ -1079,7 +1079,7 @@ class QuickSettingsWindow(ctk.CTk):
         save_config(data)
         self.saved = True
         if data["language"] != self._lang:
-            # Язык сменился — пересоздаём окно уже на новом языке.
+            # The language changed: recreate the window in the new language.
             self.reopen = True
             self.destroy()
             return
@@ -1091,15 +1091,15 @@ class QuickSettingsWindow(ctk.CTk):
 
 
 def run_onboarding(edit_mode: bool = False) -> dict:
-    """Точка входа.
+    """Entry point.
 
-    edit_mode=False (первый запуск, onboarding_complete=False) → полный
-    анимированный wizard по шагам (OnboardingWizard).
+    edit_mode=False (first run, onboarding_complete=False) → the full
+    animated step-by-step wizard (OnboardingWizard).
 
-    edit_mode=True (пользователь уже настроен и открыл "Settings" из
-    дашборда) → компактный QuickSettingsWindow со всеми полями на одном
-    экране, без повторного прохождения шагов с нуля. После смены языка
-    окно открывается заново уже на нём.
+    edit_mode=True (the user is already set up and opened "Settings" from the
+    dashboard) → the compact QuickSettingsWindow with all fields on one
+    screen, without going through the steps from scratch. After a language change
+    the window reopens in that language.
     """
     if edit_mode:
         while True:

@@ -1,18 +1,18 @@
-"""Голосовая работа с Blueprint: создание, компоненты, переменные, функции, логика графов.
+"""Voice editing of Blueprints: creation, components, variables, functions, graph logic.
 
-Архитектура (почему так, а не через execute_unreal_python):
+Architecture (why it works this way instead of through execute_unreal_python):
 
-* Структура ассета (создание BP, компоненты, reparent) делается стандартным Python API UE —
-  работает без плагина, на любой версии UE5.
-* Всё, чего стандартный Python не умеет (ноды и связи Event Graph, удаление/переименование
-  переменных, параметры функций, диспетчеры, интерфейсы, подробный лог компиляции), делает
-  editor-плагин PixieBridge (папка ue_plugin/). У него ОДНА стабильная точка входа:
-  unreal.PixieBlueprintLibrary.execute(json) -> json. Разница между версиями движка спрятана
-  в C++ за #if, а протокол JSON одинаковый для всех версий.
-* Защита от галлюцинаций: плагин проверяет КАЖДОЕ имя (класс, функция, событие, пин,
-  переменная, макрос) по реальной рефлексии движка и при ошибке возвращает список реально
-  существующих вариантов. Правки графа — одна транзакция: если хоть одна операция пакета
-  не прошла, весь пакет откатывается и в Blueprint не остаётся «полу-логики».
+* Asset structure (creating a BP, components, reparent) is done with UE's standard Python API:
+  it works without the plugin, on any UE5 version.
+* Everything standard Python cannot do (Event Graph nodes and links, deleting/renaming
+  variables, function parameters, dispatchers, interfaces, a detailed compile log) is done
+  by the PixieBridge editor plugin (the ue_plugin/ folder). It has ONE stable entry point:
+  unreal.PixieBlueprintLibrary.execute(json) -> json. Differences between engine versions are hidden
+  in C++ behind #if, and the JSON protocol is the same for all versions.
+* Hallucination protection: the plugin checks EVERY name (class, function, event, pin,
+  variable, macro) against the engine's real reflection and on error returns the list of options that
+  actually exist. Graph edits are one transaction: if even one operation in the batch
+  fails, the whole batch is rolled back and no "half-logic" is left in the Blueprint.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ PLUGIN_MISSING = (
 )
 
 # ---------------------------------------------------------------------------
-# Скрипты, выполняемые ВНУТРИ Unreal (поверх PIXIE_COMMON_HELPERS из ue58_core)
+# Scripts that run INSIDE Unreal (on top of PIXIE_COMMON_HELPERS from ue58_core)
 # ---------------------------------------------------------------------------
 
 _BP_HELPERS = r'''
@@ -125,7 +125,7 @@ def _helpers() -> str:
     return _BP_HELPERS.replace("PLUGIN_MISSING_TEXT", json.dumps(PLUGIN_MISSING, ensure_ascii=False))
 
 
-# Универсальный вызов плагина: request_json -> plugin -> (опц.) сохранение ассета.
+# Generic plugin call: request_json -> plugin -> (optional) save the asset.
 PLUGIN_CALL_SCRIPT = r'''
 request = json.loads(request_json)
 data = _pixie_exec(request)
@@ -316,7 +316,7 @@ else:
     _output(result)
 '''
 
-# Без плагина: только то, что умеет стандартный BlueprintEditorLibrary.
+# Without the plugin: only what the standard BlueprintEditorLibrary can do.
 VARIABLES_FALLBACK_SCRIPT = r'''
 bp = _load_blueprint(blueprint_path)
 BEL = unreal.BlueprintEditorLibrary
@@ -406,18 +406,18 @@ else:
 '''
 
 # ---------------------------------------------------------------------------
-# Хост-сторона
+# Host side
 # ---------------------------------------------------------------------------
 
 
 def _run(script: str, _transact: bool = True, **kwargs: Any) -> str:
-    """Выполняет скрипт в UE и форматирует ответ (лимит больше, чем у общих инструментов).
+    """Runs a script in UE and formats the reply (with a higher limit than the general tools).
 
-    _transact=False — для вызовов плагина: плагин сам открывает отменяемую транзакцию
-    с заголовком undo_title, внешняя обёртка ему не нужна.
+    _transact=False is for plugin calls: the plugin opens its own undoable transaction
+    titled undo_title and does not need an outer wrapper.
     """
     prepared = _prepare_script(_helpers() + "\n" + script, kwargs)
-    # Решаем по самому скрипту: в общих хелперах есть save_asset, но вызываются они не всегда.
+    # Decide by the script itself: the shared helpers contain save_asset, but they are not always called.
     transact = _transact and not _needs_plain_run(script)
     try:
         data = get_bridge().run(prepared, transact=transact)
@@ -483,7 +483,7 @@ def _flag(args: dict, key: str) -> bool | None:
 
 
 def _json_value(raw: Any) -> Any:
-    """Строку от модели превращаем в JSON-значение: '5' -> 5, '[1,2,3]' -> list, 'true' -> True."""
+    """Turns a string from the model into a JSON value: '5' -> 5, '[1,2,3]' -> list, 'true' -> True."""
     if not isinstance(raw, str):
         return raw
     text = raw.strip()
@@ -510,7 +510,7 @@ def _split_top_level(text: str, sep: str = ",") -> list[str]:
 
 
 def _params(raw: Any) -> list[dict[str, str]] | None:
-    """'Damage:float, Target:object:Actor' или JSON [{"name","type"}] -> [{"name","type"}]."""
+    """'Damage:float, Target:object:Actor' or JSON [{"name","type"}] -> [{"name","type"}]."""
     if raw is None or raw == "":
         return None
     if isinstance(raw, list):
@@ -535,7 +535,7 @@ def _require_bp(args: dict) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# Инструменты
+# Tools
 # ---------------------------------------------------------------------------
 
 
@@ -688,7 +688,7 @@ def ue_bp_graph_edit(args: dict) -> str:
 
 
 def _install_plugin() -> str:
-    """Голосовой вариант кнопки «Установить плагин»: проект и версию движка берём у запущенного UE."""
+    """Voice version of the "Install plugin" button: the project and engine version come from the running UE."""
     import ue_versions
 
     status_text = _run(PLUGIN_STATUS_SCRIPT)
@@ -759,12 +759,12 @@ def run_tool(name: str, args: dict | None) -> str:
         return f"Неизвестный инструмент: {name}"
     try:
         return handler(dict(args or {}))
-    except Exception as exc:  # инструмент не должен ронять сессию Gemini
+    except Exception as exc:  # a tool must not crash the Gemini session
         return f"❌ {name}: внутренняя ошибка Pixie: {exc}"
 
 
 # ---------------------------------------------------------------------------
-# Описания инструментов для Gemini (enum-ы ограничивают модель реальными действиями)
+# Tool descriptions for Gemini (enums restrict the model to real actions)
 # ---------------------------------------------------------------------------
 
 

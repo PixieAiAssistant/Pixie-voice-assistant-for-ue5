@@ -5,27 +5,27 @@ import traceback
 import threading
 import queue
 
-# Версия приложения
+# App version
 APP_VERSION = "1.3.2"
 
 
 # =========================================================================
-# ГЛОБАЛЬНЫЙ ПЕРЕХВАТЧИК ИСКЛЮЧЕНИЙ
+# GLOBAL EXCEPTION HANDLER
 # =========================================================================
-# ВАЖНО: В собранном .exe (--windowed) консоль отсутствует, поэтому любой
-# необработанный Exception приводит к ПОЛНОСТЬЮ МОЛЧАЛИВОМУ завершению
-# процесса — пользователь видит только что окно исчезло, без единого
-# сообщения. Нижестоящие обработчики перехватывают ВСЕ типы ошибок:
-#   - sys.excepthook           — синхронные исключения верхнего уровня
-#   - asyncio callback         — исключения внутри asyncio-задач
-#   - threading.excepthook     — исключения в потоках (например, Tkinter)
-# и записывают их в pixie_debug.log + показывают MessageBox.
+# IMPORTANT: the built .exe (--windowed) has no console, so any
+# unhandled Exception ends the process COMPLETELY SILENTLY:
+# the user just sees the window disappear, without a single
+# message. The handlers below catch ALL kinds of errors:
+#   - sys.excepthook           — top-level synchronous exceptions
+#   - asyncio callback         — exceptions inside asyncio tasks
+#   - threading.excepthook     — exceptions in threads (for example, Tkinter)
+# and write them to pixie_debug.log + show a MessageBox.
 # =========================================================================
 
 def _get_base_dir() -> str:
-    """Определяет папку, где лежит .exe (или main.py при разработке).
-    Дублирует логику config_loader.get_base_dir() без импорта всего модуля,
-    чтобы обработчик ошибок работал даже при сбоях в самом config_loader."""
+    """Finds the folder with the .exe (or main.py during development).
+    Duplicates the logic of config_loader.get_base_dir() without importing the whole module,
+    so the error handler works even if config_loader itself fails."""
     if hasattr(sys, '_MEIPASS'):  # PyInstaller
         return os.path.dirname(os.path.abspath(sys.executable))
     if getattr(sys, "frozen", False) or "nuitka" in sys.modules or "__compiled__" in globals():
@@ -37,8 +37,8 @@ DEBUG_LOG = os.path.join(_get_base_dir(), "pixie_debug.log")
 
 
 def _write_debug_log(exc_type, exc_value, exc_tb, context: str = ""):
-    """Записывает полную информацию об исключении в pixie_debug.log.
-    Всегда дописывает в конец файла (append), чтобы сохранить историю ошибок."""
+    """Writes full exception information to pixie_debug.log.
+    Always appends to the end of the file, to keep the error history."""
     try:
         lines = [
             "\n" + "=" * 70,
@@ -58,8 +58,8 @@ def _write_debug_log(exc_type, exc_value, exc_tb, context: str = ""):
 
 
 def _ui_text(key: str, fallback: str, **kw) -> str:
-    """Текст на языке интерфейса из config.json. Если локализация ещё не
-    загружается (сбой на раннем старте) — английский fallback."""
+    """Text in the UI language from config.json. If localization cannot
+    load yet (a failure early at startup): English fallback."""
     try:
         from localization import _ as _loc, config_language
         text = _loc(key, config_language(), **kw)
@@ -69,7 +69,7 @@ def _ui_text(key: str, fallback: str, **kw) -> str:
 
 
 def _show_error_messagebox(title: str, message: str):
-    """Показывает MessageBox с ошибкой. Работает в любом режиме (console/windowed)."""
+    """Shows a MessageBox with the error. Works in any mode (console/windowed)."""
     try:
         ctypes.windll.user32.MessageBoxW(0, message, title, 0x10)  # MB_ICONERROR
     except Exception:
@@ -77,8 +77,8 @@ def _show_error_messagebox(title: str, message: str):
 
 
 def global_exception_handler(exc_type, exc_value, exc_tb, context: str = "global"):
-    """Единый обработчик исключений: логирует в pixie_debug.log + показывает MessageBox."""
-    # Пропускаем KeyboardInterrupt и SystemExit
+    """Single exception handler: logs to pixie_debug.log + shows a MessageBox."""
+    # Skip KeyboardInterrupt and SystemExit
     if exc_type in (KeyboardInterrupt, SystemExit):
         return
     _write_debug_log(exc_type, exc_value, exc_tb, context)
@@ -90,12 +90,12 @@ def global_exception_handler(exc_type, exc_value, exc_tb, context: str = "global
     )
 
 
-# --- Подключаем глобальный перехватчик ---
+# --- Install the global handler ---
 sys.excepthook = lambda t, v, tb: global_exception_handler(t, v, tb, "sys.excepthook")
 
 
 def _asyncio_exception_handler(loop, context):
-    """Обработчик для asyncio (ловит ошибки внутри корутин и задач)."""
+    """Handler for asyncio (catches errors inside coroutines and tasks)."""
     exc = context.get("exception")
     if exc:
         global_exception_handler(
@@ -109,7 +109,7 @@ def _asyncio_exception_handler(loop, context):
         )
 
 
-# --- threading.excepthook: ловит ошибки в фоновых потоках (например, в Tkinter) ---
+# --- threading.excepthook: catches errors in background threads (for example, in Tkinter) ---
 _original_threading_excepthook = threading.excepthook
 
 
@@ -126,12 +126,12 @@ threading.excepthook = _threading_exception_handler
 
 
 def _fatal_startup_error(exc: BaseException) -> None:
-    """Показывает ошибку запуска пользователю и пишет её в лог-файл рядом с .exe.
+    """Shows a startup error to the user and writes it to a log file next to the .exe.
 
-    Критично для собранного .exe: там используется --windows-console-mode=disable,
-    поэтому без этой обёртки любой сбой при старте (например, из-за отсутствующей
-    DLL, битого модуля после Nuitka-компиляции и т.п.) был бы абсолютно молчаливым —
-    окно просто не появляется, и пользователь не понимает, что случилось.
+    Critical for the built .exe: it uses --windows-console-mode=disable,
+    so without this wrapper any startup failure (for example, a missing
+    DLL, a broken module after Nuitka compilation, etc.) would be completely silent:
+    the window just never appears, and the user does not understand what happened.
     """
     _write_debug_log(type(exc), exc, exc.__traceback__, "fatal_startup_error")
     _show_error_messagebox(
@@ -160,17 +160,17 @@ try:
 except BaseException as _startup_import_exc:
     _fatal_startup_error(_startup_import_exc)
 
-# ---------- Nuitka/PyInstaller Windows совместимость ----------
+# ---------- Nuitka/PyInstaller Windows compatibility ----------
 
-# WindowsSelectorEventLoopPolicy нужен для стабильной работы asyncio-сокетов
-# после компиляции через Nuitka (ProactorEventLoop может вести себя иначе).
+# WindowsSelectorEventLoopPolicy is needed for stable asyncio sockets
+# after compiling with Nuitka (ProactorEventLoop may behave differently).
 if sys.platform == "win32":
     try:
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     except Exception:
         pass
 
-# --- Подключаем asyncio exception handler (ловит ошибки внутри корутин) ---
+# --- Install the asyncio exception handler (catches errors inside coroutines) ---
 try:
     loop = asyncio.get_event_loop_policy().get_event_loop()
     loop.set_exception_handler(_asyncio_exception_handler)
@@ -180,14 +180,14 @@ except Exception:
 from config_loader import load_config, resolve_live_model, BASE_DIR as CONFIG_BASE_DIR
 import licensing
 
-# ---------- Обработка протокола pixie://license/<KEY> из аргументов запуска ----------
-# Inno Setup регистрирует pixie:// с флагом "%1" в команде запуска — при клике
-# по ссылке из письма Windows передаёт её как sys.argv[1] уже запущенному/новому процессу.
+# ---------- Handling the pixie://license/<KEY> protocol from the launch arguments ----------
+# Inno Setup registers pixie:// with "%1" in the launch command: when a link
+# in the email is clicked, Windows passes it as sys.argv[1] to the running/new process.
 _pixie_uri_result = licensing.try_apply_from_argv(sys.argv)
 if _pixie_uri_result is not None:
     print(f"[Система]: Применение лицензии из ссылки pixie://... valid={_pixie_uri_result.valid} reason={_pixie_uri_result.reason}")
 
-# ---------- DPI-осведомлённость ----------
+# ---------- DPI awareness ----------
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
 except:
@@ -205,29 +205,29 @@ except ImportError:
     pyautogui_available = False
 
 # =========================================================================
-# ЭМУЛЯЦИЯ КЛАВИАТУРЫ ЧЕРЕЗ SendInput СО СКАН-КОДАМИ
+# KEYBOARD EMULATION VIA SendInput WITH SCAN CODES
 # =========================================================================
-# ПРОБЛЕМА: pyautogui.hotkey()/press() используют виртуальные коды клавиш
-# (VK — Virtual Key Codes), которые ЗАВИСЯТ от раскладки клавиатуры.
-# Если процесс запущен с русской раскладкой — VK_V (0x56) транслируется
-# в 'М', и Ctrl+V не срабатывает. Смена раскладки "на лету" не помогает,
-# так как input locale потока фиксируется при создании очереди сообщений
-# (окна CustomTkinter) и не обновляется при переключении системной раскладки.
+# PROBLEM: pyautogui.hotkey()/press() use virtual key codes
+# (VK, Virtual Key Codes), which DEPEND on the keyboard layout.
+# If the process was started with the Russian layout, VK_V (0x56) is translated
+# to 'М', and Ctrl+V does not fire. Switching the layout "on the fly" does not help,
+# because the thread's input locale is fixed when the message queue is created
+# (CustomTkinter windows) and is not updated when the system layout changes.
 #
-# РЕШЕНИЕ: используем SendInput с флагом KEYEVENTF_SCANCODE — скан-коды
-# соответствуют физическим позициям клавиш и НЕ ЗАВИСЯТ от раскладки.
+# SOLUTION: use SendInput with the KEYEVENTF_SCANCODE flag: scan codes
+# match physical key positions and do NOT DEPEND on the layout.
 # =========================================================================
 
 from ctypes import wintypes
 
-# Константы SendInput
+# SendInput constants
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYDOWN = 0x0000
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_SCANCODE = 0x0008
 KEYEVENTF_EXTENDEDKEY = 0x0001
 
-# Скан-коды клавиш (make) — физические позиции, не зависят от раскладки
+# Key scan codes (make): physical positions, independent of the layout
 SCANCODES = {
     'ctrl': 0x1D,
     'alt': 0x38,
@@ -313,7 +313,7 @@ SCANCODES = {
     '\\': 0x2B,
 }
 
-# Клавиши, требующие флага KEYEVENTF_EXTENDEDKEY (скан-код > 0x7F или extended)
+# Keys that need the KEYEVENTF_EXTENDEDKEY flag (scan code > 0x7F or extended)
 EXTENDED_KEYS = {'win', 'up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown', 'insert', 'delete'}
 
 
@@ -362,8 +362,8 @@ class _INPUT(ctypes.Structure):
 
 
 def _send_scancode(scancode: int, keyup: bool = False, extended: bool = False) -> None:
-    """Отправляет нажатие (keyup=False) или отпускание (keyup=True) клавиши
-    по физическому скан-коду через SendInput. Не зависит от раскладки."""
+    """Sends a key press (keyup=False) or release (keyup=True)
+    by physical scan code through SendInput. Independent of the layout."""
     flags = KEYEVENTF_SCANCODE
     if keyup:
         flags |= KEYEVENTF_KEYUP
@@ -382,14 +382,14 @@ def _send_scancode(scancode: int, keyup: bool = False, extended: bool = False) -
 
 
 def _send_key_combo(keys: list) -> None:
-    """Зажимает все клавиши из списка (по скан-кодам), затем отпускает
-    в обратном порядке. Пример: _send_key_combo(['ctrl', 'v']) — Ctrl+V."""
-    # Зажать все клавиши (прямой порядок)
+    """Holds down all keys from the list (by scan codes), then releases them
+    in reverse order. Example: _send_key_combo(['ctrl', 'v']) is Ctrl+V."""
+    # Press all keys (forward order)
     for key in keys:
         sc = SCANCODES.get(key.lower())
         if sc is not None:
             _send_scancode(sc, keyup=False, extended=key.lower() in EXTENDED_KEYS)
-    # Отпустить все клавиши (обратный порядок)
+    # Release all keys (reverse order)
     for key in reversed(keys):
         sc = SCANCODES.get(key.lower())
         if sc is not None:
@@ -397,15 +397,15 @@ def _send_key_combo(keys: list) -> None:
 
 
 def _send_key_combo_str(combo_str: str) -> None:
-    """Парсит строку вида 'ctrl+v' или 'win+d' и отправляет комбинацию
-    через _send_key_combo. Разделитель — '+'. Пробелы вокруг '+' игнорируются."""
+    """Parses a string like 'ctrl+v' or 'win+d' and sends the combination
+    through _send_key_combo. The separator is '+'. Spaces around '+' are ignored."""
     parts = [p.strip() for p in combo_str.split('+') if p.strip()]
     if parts:
         _send_key_combo(parts)
 
 
 def _send_single_key(key_name: str) -> None:
-    """Отправляет нажатие и отпускание одной клавиши по имени (из SCANCODES)."""
+    """Sends a press and release of a single key by name (from SCANCODES)."""
     sc = SCANCODES.get(key_name.lower())
     if sc is not None:
         extended = key_name.lower() in EXTENDED_KEYS
@@ -416,13 +416,13 @@ def _send_single_key(key_name: str) -> None:
 LOG_DIR = str(CONFIG_BASE_DIR)
 LOG_FILE = os.path.join(LOG_DIR, "pixie_agent.log")
 
-# Загружаем config.json один раз при старте (имя ассистента, голос, язык, пути, лицензия)
+# Load config.json once at startup (assistant name, voice, language, paths, license)
 APP_CONFIG = load_config()
 
-# ---------- Первый запуск: дружелюбный онбординг вместо ручного редактирования JSON ----------
-# Если пользователь ещё не прошёл настройку (или не указан API-ключ) — показываем
-# анимированный wizard (customtkinter): тема, API-ключ, имя/голос/характер, UE-проект, GDD.
-# Пользователю не нужно ни открывать консоль, ни редактировать config.json руками.
+# ---------- First run: friendly onboarding instead of editing JSON by hand ----------
+# If the user has not finished setup yet (or no API key is set), show
+# the animated wizard (customtkinter): theme, API key, name/voice/personality, UE project, GDD.
+# The user does not need to open a console or edit config.json by hand.
 if not APP_CONFIG.get("onboarding_complete") or not APP_CONFIG.get("gemini_api_key"):
     try:
         from onboarding import run_onboarding
@@ -430,12 +430,12 @@ if not APP_CONFIG.get("onboarding_complete") or not APP_CONFIG.get("gemini_api_k
     except BaseException as _onboarding_exc:
         _fatal_startup_error(_onboarding_exc)
 
-# ---------- Домашний экран (дашборд): показывается на каждом запуске ----------
-# Даёт кнопки Start / Settings / Get Pro без необходимости трогать консоль или файлы.
-# v1.2.8: если процесс запущен с флагом --agent (дочерний процесс агента,
-# запущенный кнопкой Start из дашборда), дашборд ПРОПУСКАЕТСЯ — агент сразу
-# переходит к основной логике (main()), а окно дашборда остаётся активным
-# в родительском процессе.
+# ---------- Home screen (dashboard): shown on every launch ----------
+# Provides Start / Settings / Get Pro buttons without touching the console or files.
+# v1.2.8: if the process was started with the --agent flag (the child agent process
+# launched by the Start button in the dashboard), the dashboard is SKIPPED: the agent goes
+# straight to the main logic (main()), and the dashboard window stays active
+# in the parent process.
 _is_agent_mode = any(arg == "--agent" for arg in sys.argv)
 if not _is_agent_mode:
     try:
@@ -450,7 +450,7 @@ else:
     _dashboard_action = "start"
     print("[Система]: Процесс-агент запущен (режим --agent). Дашборд пропущен.")
 
-# После онбординга/дашборда конфиг мог измениться (Settings) — перечитываем.
+# After onboarding/the dashboard the config may have changed (Settings): reload it.
 APP_CONFIG = load_config()
 ASSISTANT_NAME = APP_CONFIG.get("assistant_name", "Pixie")
 VOICE_NAME = APP_CONFIG.get("voice_name", "Aoede")
@@ -458,7 +458,7 @@ APP_LANGUAGE = APP_CONFIG.get("language", "en")
 try:
     from presets import UI_LANGUAGES as _UI_LANGUAGES
     APP_LANGUAGE_CODE = _UI_LANGUAGES.get(APP_LANGUAGE, {}).get("code", "en-US")
-    # speech_code=False: язык не поддерживается в speech_config Live API — задаём его только промптом.
+    # speech_code=False: the language is not supported in the Live API speech_config, so set it only through the prompt.
     APP_SPEECH_LANGUAGE_CODE = APP_LANGUAGE_CODE if _UI_LANGUAGES.get(APP_LANGUAGE, {}).get("speech_code", True) else None
     APP_LANGUAGE_LABEL = _UI_LANGUAGES.get(APP_LANGUAGE, {}).get("label", "English")
 except Exception:
@@ -466,22 +466,22 @@ except Exception:
     APP_SPEECH_LANGUAGE_CODE = "en-US"
     APP_LANGUAGE_LABEL = "English"
 if APP_CONFIG.get("gemini_api_key"):
-    # Строгая очистка API-ключа перед установкой в окружение
+    # Strict API key cleanup before putting it into the environment
     _raw_key = APP_CONFIG["gemini_api_key"]
     _clean_key = _raw_key.strip().split("\n")[0].strip()
     os.environ.setdefault("GEMINI_API_KEY", _clean_key)
 
-# ---------- ПРОКСИ: HTTP_PROXY / HTTPS_PROXY ----------
-# Gemini Live API использует websockets и google.genai.Client().
-# Если в системе заданы HTTP_PROXY/HTTPS_PROXY (например, через VPN-клиент
-# с TUN-интерфейсом или корпоративный прокси), библиотеки urllib3/httpx
-# и aiohttp должны их автоматически подхватить. Явно логируем для отладки.
+# ---------- PROXY: HTTP_PROXY / HTTPS_PROXY ----------
+# The Gemini Live API uses websockets and google.genai.Client().
+# If HTTP_PROXY/HTTPS_PROXY are set in the system (for example, by a VPN client
+# with a TUN interface or a corporate proxy), urllib3/httpx
+# and aiohttp should pick them up automatically. We log them explicitly for debugging.
 _proxy_http = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or ""
 _proxy_https = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or ""
 if _proxy_http or _proxy_https:
     print(f"[Система]: Обнаружен HTTP-прокси: HTTP={_proxy_http or '—'}, HTTPS={_proxy_https or '—'}")
-    # Для aiohttp (используется google-genai под капотом) также устанавливаем
-    # переменные в нижнем регистре, так как aiohttp смотрит на http_proxy/https_proxy
+    # For aiohttp (used by google-genai under the hood) also set
+    # the lowercase variables, since aiohttp looks at http_proxy/https_proxy
     if _proxy_http and not os.environ.get("http_proxy"):
         os.environ["http_proxy"] = _proxy_http
     if _proxy_https and not os.environ.get("https_proxy"):
@@ -492,7 +492,7 @@ else:
 
 
 def _load_env_file() -> None:
-    """Загружает GEMINI_API_KEY и др. из .env рядом с main.py (не перезаписывает os.environ)."""
+    """Loads GEMINI_API_KEY etc. from a .env next to main.py (does not overwrite os.environ)."""
     env_path = os.path.join(LOG_DIR, ".env")
     if not os.path.isfile(env_path):
         return
@@ -528,30 +528,30 @@ logger.addHandler(console_handler)
 
 logger.debug("Logger initialized. Log file: %s", LOG_FILE)
 
-# ---------- НАСТРОЙКИ ----------
+# ---------- SETTINGS ----------
 FORMAT = pyaudio.paInt16
 CHANNELS = 1
 INPUT_RATE = 48000
 OUTPUT_RATE = 48000
 INPUT_CHUNK = 3072
 OUTPUT_CHUNK = 1024
-MODEL_AUDIO_RATE = 24000  # Live API отдаёт PCM16 mono 24 кГц
+MODEL_AUDIO_RATE = 24000  # the Live API returns PCM16 mono 24 kHz
 
-# Защита от эха (half-duplex): пока Пикси говорит (и ECHO_TAIL_SECONDS после),
-# вместо микрофона отправляем тишину. Иначе микрофон слышит её голос из колонок,
-# серверный VAD принимает это за речь пользователя, прерывает ответ на полуслове
-# и модель начинает отвечать сама себе — бесконечный «флуд».
-# Минус: перебить Пикси голосом во время её ответа нельзя. В наушниках эха нет —
-# можно выключить через "echo_guard": false в config.json.
+# Echo protection (half-duplex): while Pixie is speaking (and for ECHO_TAIL_SECONDS after),
+# send silence instead of the microphone. Otherwise the microphone hears her voice from the speakers,
+# the server VAD takes it for the user's speech, interrupts the reply mid-word,
+# and the model starts answering itself: an endless "flood".
+# Downside: you cannot interrupt Pixie by voice while she is answering. With headphones there is no echo:
+# it can be turned off with "echo_guard": false in config.json.
 ECHO_GUARD = bool(APP_CONFIG.get("echo_guard", True))
 ECHO_TAIL_SECONDS = 0.5
 
-# Барж-ин («стоп» во время ответа): пока микрофон заглушён ECHO_GUARD, локально
-# следим за громкостью. Если голос пользователя заметно громче эха из колонок
-# (BARGE_RATIO × фон эха, но не тише BARGE_MIN_RMS) дольше BARGE_HOLD_SECONDS —
-# обрываем воспроизведение и отправляем в модель реальный звук, включая
-# BARGE_PREROLL_SECONDS до срабатывания (чтобы начало слова «стоп» не потерялось).
-# Чувствительность: "barge_in_sensitivity" в config.json — low/medium/high.
+# Barge-in ("stop" during a reply): while the microphone is muted by ECHO_GUARD, we watch
+# the volume locally. If the user's voice is noticeably louder than the echo from the speakers
+# (BARGE_RATIO × echo floor, but not quieter than BARGE_MIN_RMS) for longer than BARGE_HOLD_SECONDS,
+# we cut playback and send the real sound to the model, including
+# BARGE_PREROLL_SECONDS before the trigger (so the start of the word "stop" is not lost).
+# Sensitivity: "barge_in_sensitivity" in config.json: low/medium/high.
 BARGE_IN = ECHO_GUARD and bool(APP_CONFIG.get("barge_in", True))
 _BARGE_PRESETS = {"low": (3.5, 2500), "medium": (2.5, 1500), "high": (1.8, 900)}
 BARGE_RATIO, BARGE_MIN_RMS = _BARGE_PRESETS.get(
@@ -559,18 +559,18 @@ BARGE_RATIO, BARGE_MIN_RMS = _BARGE_PRESETS.get(
 )
 BARGE_HOLD_SECONDS = 0.2
 BARGE_PREROLL_SECONDS = 0.6
-BARGE_WARMUP_SECONDS = 0.4  # первые доли секунды ответа только меряем фон эха
+BARGE_WARMUP_SECONDS = 0.4  # during the first fractions of a second of a reply we only measure the echo floor
 
-# speaking_until — до какого момента звучит голос Пикси;
-# suppress — после барж-ина выбрасывать звук прерванного ответа, пока сервер
-#            не подтвердит прерывание (interrupted) или не закончит ход.
-# generating — сервер ещё присылает аудио текущего хода (до turn_complete);
-# flush — разово выбросить всё, что уже лежит в очереди воспроизведения.
+# speaking_until: until when Pixie's voice is playing;
+# suppress: after a barge-in, drop the audio of the interrupted reply until the server
+#           confirms the interruption (interrupted) or finishes the turn.
+# generating: the server is still sending audio for the current turn (until turn_complete);
+# flush: drop everything already in the playback queue, once.
 _PLAYBACK_STATE = {"speaking_until": 0.0, "suppress": False, "generating": False, "flush": False}
 
 
 def _pcm16_rms(chunk: bytes) -> float:
-    """RMS 16-битного PCM (mono, little-endian)."""
+    """RMS of 16-bit PCM (mono, little-endian)."""
     import array
     samples = array.array("h")
     samples.frombytes(chunk[: len(chunk) - (len(chunk) % 2)])
@@ -582,29 +582,29 @@ VIDEO_WIDTH = 1280
 VIDEO_HEIGHT = 720
 JPEG_QUALITY = 40
 
-# Сколько подряд "настоящих" ошибок соединения (не GoAway) допускается,
-# прежде чем агент сдастся и завершит процесс (тогда его должен поднять .bat).
+# How many "real" connection errors in a row (not GoAway) are allowed
+# before the agent gives up and exits the process (then the .bat should restart it).
 MAX_CONSECUTIVE_CONNECTION_ERRORS = 8
 
-# ---------- АУДИОУСТРОЙСТВА: автоопределение + отладка ----------
-# Проблема: SteelSeries Sonar подменяет дефолтные устройства ввода/вывода
-# Windows, и в собранном PyInstaller .exe pyaudio может открывать НЕ то
-# устройство (другой host API, MME вместо WASAPI) — в результате агент
-# "не слышит" и "его не слышно". Решение: явно перечисляем все устройства,
-# логируем их, выбираем лучшее (default ОС → WASAPI → остальные) и даём
-# возможность зафиксировать выбор в config.json (audio_input_device /
-# audio_output_device — числовые индексы из лога).
+# ---------- AUDIO DEVICES: auto-detection + debugging ----------
+# Problem: SteelSeries Sonar replaces the default Windows input/output
+# devices, and in the built PyInstaller .exe pyaudio may open the WRONG
+# device (a different host API, MME instead of WASAPI): as a result the agent
+# "cannot hear" and "cannot be heard". Solution: explicitly enumerate all devices,
+# log them, pick the best one (OS default → WASAPI → the rest) and allow
+# pinning the choice in config.json (audio_input_device /
+# audio_output_device: numeric indexes from the log).
 
 def _select_audio_devices(p_audio):
-    """Возвращает (input_index, output_index) — индексы устройств для открытия.
+    """Returns (input_index, output_index): the indexes of the devices to open.
 
-    - Заданные в config.json audio_input_device / audio_output_device (int)
-      имеют высший приоритет и НЕ переопределяются автоопределением.
-    - Если они не заданы/невалидны — автоопределение:
-        1) дефолтные устройства ОС (что выбрано в Windows Sound);
-        2) WASAPI-устройства с нужными каналами;
-        3) любые устройства с нужными каналами.
-    - Индексы валидны относительно host API pyaudio/PyAudio.
+    - audio_input_device / audio_output_device (int) set in config.json
+      have the highest priority and are NOT overridden by auto-detection.
+    - If they are not set/invalid: auto-detection:
+        1) the OS default devices (whatever is selected in Windows Sound);
+        2) WASAPI devices with the right channels;
+        3) any devices with the right channels.
+    - The indexes are valid for the pyaudio/PyAudio host API.
     """
     try:
         dev_count = p_audio.get_device_count()
@@ -632,7 +632,7 @@ def _select_audio_devices(p_audio):
         except Exception:
             pass
 
-    # --- 1. Явный выбор из config.json ---
+    # --- 1. Explicit choice from config.json ---
     input_index = APP_CONFIG.get("audio_input_device")
     output_index = APP_CONFIG.get("audio_output_device")
 
@@ -650,7 +650,7 @@ def _select_audio_devices(p_audio):
     if output_index is not None:
         logger.info("Устройство вывода из config.json: index=%d", output_index)
 
-    # --- 2. Автоопределение ---
+    # --- 2. Auto-detection ---
     if input_index is None or output_index is None:
         try:
             default_in_idx = p_audio.get_default_input_device_info()["index"]
@@ -661,7 +661,7 @@ def _select_audio_devices(p_audio):
         except Exception:
             default_out_idx = None
 
-        # Приоритет host API: WASAPI — лучший для виртуальных устройств Sonar
+        # Host API priority: WASAPI is best for Sonar virtual devices
         host_priority = {}
         try:
             for h in range(p_audio.get_host_api_count()):
@@ -681,7 +681,7 @@ def _select_audio_devices(p_audio):
             pass
 
         def _choose_candidates(want_input):
-            """Упорядоченный список индексов-кандидатов для входа/выхода."""
+            """Ordered list of candidate indexes for input/output."""
             candidates = []
             default_idx = default_in_idx if want_input else default_out_idx
             if default_idx is not None:
@@ -738,9 +738,9 @@ import win_apps
 
 PROTECTED_PATHS = ["windows", "system32", "program files", "boot", "recovery"]
 
-# Защитный слой терминала (раньше был только в промпте, а модель могла его нарушить или
-# выполнить команду, подсунутую текстом на экране). Обычные команды не затрагиваются:
-# блокируются только разрушительные действия над системой и дисками.
+# Terminal safety layer (it used to exist only in the prompt, and the model could break it or
+# run a command slipped in through text on the screen). Ordinary commands are not affected:
+# only destructive actions on the system and disks are blocked.
 _ALWAYS_BLOCKED = [
     (r"\bformat(\.com)?\s+[a-z]:", "форматирование диска"),
     (r"\bdiskpart\b", "diskpart"),
@@ -753,14 +753,14 @@ _ALWAYS_BLOCKED = [
     (r"\b(del|erase)\b.*\s/s\b.*\b[a-z]:\\(\*(\.\*)?)?\s*$", "удаление всех файлов диска"),
     (r"remove-item\b.*-recurse.*\b[a-z]:\\?\s*['\"]?\s*$", "удаление целого диска"),
 ]
-# Системные папки как ПУТИ (а не любое слово «windows» в имени файла пользователя).
+# System folders as PATHS (not just any "windows" word in a user's file name).
 _SYSTEM_PATHS = (r"([a-z]:\\windows\b|\\system32\b|\\syswow64\b|program files|programdata\\microsoft"
                  r"|[a-z]:\\boot\b|[a-z]:\\recovery\b|%windir%|%systemroot%|\$env:windir|\$env:systemroot)")
 _DESTRUCTIVE_VERBS = r"\b(del|erase|rd|rmdir|rm|remove-item|move|ren|rename|takeown|icacls|attrib|set-content|clear-content|out-file)\b"
 
 
 def terminal_block_reason(command: str) -> str | None:
-    """Причина, по которой команду нельзя выполнять, или None."""
+    """The reason the command must not be run, or None."""
     import re as _re
     text = " ".join(str(command or "").lower().split())
     for pattern, reason in _ALWAYS_BLOCKED:
@@ -780,7 +780,7 @@ def is_path_safe(path: str) -> bool:
     return True
 
 def minimize_our_console():
-    """Автоматически сворачивает окно этого терминала при старте."""
+    """Automatically minimizes this terminal's window at startup."""
     try:
         hwnd = ctypes.windll.kernel32.GetConsoleWindow()
         if hwnd:
@@ -788,9 +788,9 @@ def minimize_our_console():
     except:
         pass
 
-# ---------- ИНСТРУМЕНТЫ УПРАВЛЕНИЯ ОКНАМИ И ВВОДА ----------
+# ---------- WINDOW MANAGEMENT AND INPUT TOOLS ----------
 def focus_window(title_part: str) -> str:
-    """Активировать окно по части заголовка или имени программы — с проверкой, что фокус реально сменился."""
+    """Activate a window by part of its title or the program name, checking that focus actually changed."""
     try:
         return win_apps.focus(title_part)
     except Exception as e:
@@ -798,10 +798,10 @@ def focus_window(title_part: str) -> str:
 
 
 def type_text(text: str, window: str = "") -> str:
-    """Вставка текста через буфер обмена + Ctrl+V (скан-коды, не зависит от раскладки).
+    """Pastes text through the clipboard + Ctrl+V (scan codes, independent of the layout).
 
-    Перед вставкой проверяем, КУДА она попадёт: если активен рабочий стол, панель задач или сама
-    Pixie — текст ушёл бы в никуда, а модель решила бы, что всё напечатано."""
+    Before pasting we check WHERE it will land: if the desktop, the taskbar or Pixie itself
+    is active, the text would go nowhere, and the model would think it was all typed."""
     try:
         if window.strip():
             focused = win_apps.focus(window)
@@ -821,11 +821,11 @@ def type_text(text: str, window: str = "") -> str:
         return f"❌ Ошибка ввода текста: {str(e)}"
 
 def press_key(key: str) -> str:
-    """Нажатие клавиш через SendInput со скан-кодами (не зависит от раскладки).
-    Поддерживает: 'win+space', 'ctrl+v', 'enter', '`' (backtick), 'f', 'win+r' и т.д."""
+    """Presses keys through SendInput with scan codes (independent of the layout).
+    Supports: 'win+space', 'ctrl+v', 'enter', '`' (backtick), 'f', 'win+r', etc."""
     try:
         k = key.strip().lower()
-        # Смена раскладки: win+space
+        # Layout switch: win+space
         if k in ["`", "~", "тильда", "grave", "win+space", "win_space", "winspace"]:
             _send_key_combo(['win', 'space'])
             return "Клавиша: Win+Space (смена раскладки клавиатуры)"
@@ -839,7 +839,7 @@ def press_key(key: str) -> str:
     except Exception as e: return f"Ошибка: {str(e)}"
 
 def minimize_current_window() -> str:
-    """Свернуть активное окно через Alt+Space → N (скан-коды)."""
+    """Minimize the active window via Alt+Space → N (scan codes)."""
     try:
         _send_key_combo(['alt', 'space'])
         time.sleep(0.05)
@@ -848,23 +848,23 @@ def minimize_current_window() -> str:
     except Exception as e: return f"Ошибка: {str(e)}"
 
 def close_current_window() -> str:
-    """Закрыть активное переднее окно Windows через taskkill.
-    Alt+F4 НЕ используется — он может закрыть не то окно.
-    Работает через GetForegroundWindow + GetWindowThreadProcessId + taskkill /pid.
-    Защита: не даёт закрыть собственный процесс агента."""
+    """Close the active foreground Windows window through taskkill.
+    Alt+F4 is NOT used: it may close the wrong window.
+    Works through GetForegroundWindow + GetWindowThreadProcessId + taskkill /pid.
+    Protection: does not allow closing the agent's own process."""
     try:
         user32 = ctypes.windll.user32
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return "❌ Нет активного окна (GetForegroundWindow вернул 0)."
 
-        # Заголовок окна
+        # Window title
         length = user32.GetWindowTextLengthW(hwnd)
         buff = ctypes.create_unicode_buffer(length + 1)
         user32.GetWindowTextW(hwnd, buff, length + 1)
         title = buff.value or "(без заголовка)"
 
-        # PID процесса
+        # Process PID
         pid = ctypes.c_ulong()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         our_pid = os.getpid()
@@ -885,13 +885,13 @@ def close_current_window() -> str:
         return f"❌ close_current_window: {e}"
 
 def close_window_by_name(name: str) -> str:
-    """Закрыть окно/процесс по имени exe или части заголовка через taskkill.
-    НЕ требует фокуса — самый надёжный способ для голосового ассистента."""
+    """Close a window/process by exe name or part of its title through taskkill.
+    Does NOT need focus: the most reliable way for a voice assistant."""
     try:
         if not name.strip():
             return "❌ Укажи имя процесса или окна (например: notepad, notepad.exe, Блокнот)."
         nm = name.strip()
-        # 1) По имени образа процесса (notepad.exe / notepad)
+        # 1) By process image name (notepad.exe / notepad)
         exe = nm if nm.lower().endswith('.exe') else nm + '.exe'
         p1 = subprocess.run(
             f'taskkill /im "{exe}" /f',
@@ -902,7 +902,7 @@ def close_window_by_name(name: str) -> str:
         if p1.returncode == 0:
             return f"✅ Закрыто по процессу '{exe}': {o1[:200]}"
 
-        # 2) Если по exe не найдено — по точному заголовку окна
+        # 2) If nothing was found by exe: by the exact window title
         p2 = subprocess.run(
             f'taskkill /fi "WINDOWTITLE eq {nm}" /f',
             shell=True, capture_output=True, text=True,
@@ -912,7 +912,7 @@ def close_window_by_name(name: str) -> str:
         if p2.returncode == 0:
             return f"✅ Закрыто по заголовку '{nm}': {o2[:200]}"
 
-        # 3) Если и по заголовку пусто — попробуем по частичному совпадению заголовка
+        # 3) If the title gives nothing either: try a partial title match
         p3 = subprocess.run(
             f'taskkill /fi "WINDOWTITLE ge {nm}" /f',
             shell=True, capture_output=True, text=True,
@@ -926,7 +926,7 @@ def close_window_by_name(name: str) -> str:
         return f"❌ Ошибка закрытия: {e}"
 
 def show_desktop() -> str:
-    """Показать рабочий стол через Win+D (скан-коды)."""
+    """Show the desktop via Win+D (scan codes)."""
     try:
         _send_key_combo(['win', 'd'])
         return "Рабочий стол"
@@ -1001,8 +1001,8 @@ from ue_script_library import (
     get_recipes_manifest,
 )
 
-# Версия UE, выбранная на главном экране. От неё зависят справка по API, частые ошибки и
-# рецепты (ue_versions/<версия>/) — Pixie видит только API этой версии и не смешивает их.
+# UE version selected on the main screen. The API reference, common errors and
+# recipes (ue_versions/<version>/) depend on it: Pixie sees only this version's API and does not mix them.
 UE_VERSION = ue_versions.selected_version(APP_CONFIG)
 
 async def _ue(fn, *args, **kwargs):
@@ -1011,11 +1011,11 @@ async def _ue(fn, *args, **kwargs):
 def _run_ue_script(script_body: str) -> str:
     return get_bridge().run_and_format(script_body)
 
-# ---------- FREE/PRO: все UE-инструменты защищены licensing.requires_pro ----------
-# Windows-функции (focus_window, type_text, press_key, manage_file,
-# execute_terminal_command и т.д.) остаются в Free без ограничений.
-# Все ue_* инструменты (акторы, Blueprint, камера, execute_unreal_python)
-# доступны только при активной подписке Pixie Pro.
+# ---------- FREE/PRO: all UE tools are guarded by licensing.requires_pro ----------
+# Windows functions (focus_window, type_text, press_key, manage_file,
+# execute_terminal_command, etc.) stay in Free without limits.
+# All ue_* tools (actors, Blueprint, camera, execute_unreal_python)
+# are available only with an active Pixie Pro subscription.
 
 @licensing.requires_pro("UE actor tools")
 def ue_list_actors(query: str = "", class_filter: str = "", limit: int = 40) -> str:
@@ -1083,7 +1083,7 @@ def ue_select_or_focus(identifiers: str, focus=False) -> str:
 
 
 def ue_set_property_any(identifier: str, property_name: str, value: str, component_name: str = "", component_class: str = "") -> str:
-    """ue_set_property с компонентом по имени (бывший ue_set_component_property)."""
+    """ue_set_property with a component by name (formerly ue_set_component_property)."""
     if (component_name or "").strip():
         return ue_set_component_property(identifier, property_name, value, component_name, component_class)
     return ue_set_property(identifier, property_name, value, component_class)
@@ -1099,7 +1099,7 @@ def ue_get_selection() -> str:
 
 @licensing.requires_pro("execute_unreal_python")
 def _sync_execute_unreal(script_code: str) -> str:
-    # Код сверяется с реальным API движка перед запуском (ue_python_guard).
+    # The code is checked against the engine's real API before running (ue_python_guard).
     return ue_python_guard.run_guarded(script_code)
 
 
@@ -1263,7 +1263,7 @@ def execute_terminal_command(command: str) -> str:
         logger.error("Terminal error: %s", e)
         return f"❌ Ошибка: {str(e)}"
 
-# ---------- TOOLS (ПОЛНЫЕ ОПИСАНИЯ ДЛЯ ПРЕДОТВРАЩЕНИЯ СБОЕВ) ----------
+# ---------- TOOLS (FULL DESCRIPTIONS TO PREVENT FAILURES) ----------
 tools_list = [
     types.Tool(function_declarations=[
         types.FunctionDeclaration(
@@ -1754,9 +1754,9 @@ def _build_system_instruction() -> str:
     project_key = APP_CONFIG.get("project_type", DEFAULT_PROJECT_TYPE)
     project_prompt = PROJECT_TYPES.get(project_key, PROJECT_TYPES[DEFAULT_PROJECT_TYPE])["prompt"]
 
-    # === ИСПРАВЛЕНИЕ: читаем язык напрямую из APP_CONFIG (который перезагружен
-    # после дашборда/настроек), а не из модульных глобалов APP_LANGUAGE_CODE/LABEL,
-    # которые были установлены ДО того, как пользователь мог изменить язык в Settings.
+    # === FIX: read the language directly from APP_CONFIG (which is reloaded
+    # after the dashboard/settings), not from the module globals APP_LANGUAGE_CODE/LABEL,
+    # which were set BEFORE the user could change the language in Settings.
     _lang_key = APP_CONFIG.get("language", "en")
     _lang_info = _UI_LANGUAGES_BUILD.get(_lang_key, _UI_LANGUAGES_BUILD["en"])
     _lang_code = _lang_info.get("code", "en-US")
@@ -1908,7 +1908,7 @@ def _build_system_instruction() -> str:
 
 SYSTEM_INSTRUCTION = _build_system_instruction()
 
-# Стоп-слово: пользователь может оборвать ответ голосом (см. барж-ин в audio_input_loop).
+# Stop word: the user can cut off a reply by voice (see barge-in in audio_input_loop).
 SYSTEM_INSTRUCTION += (
     "\n\n--- STOP WORD ---\n"
     "If the user says a stop word — 'стоп', 'хватит', 'замолчи', 'тихо', 'stop', 'enough', 'shut up' "
@@ -1918,19 +1918,19 @@ SYSTEM_INSTRUCTION += (
     "by a new request in the same phrase, drop the old topic and just do the new request."
 )
 
-# ---------- ПОТОКИ ----------
+# ---------- THREADS ----------
 async def audio_input_loop(session, p_audio, stop_event, device_index=None):
-    """Поток записи микрофона и отправки аудио в Gemini Live API.
+    """Thread that records the microphone and sends audio to the Gemini Live API.
 
-    ВАЖНО: p_audio.open() (создание входного потока) обёрнут в try/except,
-    так как в собранном .exe может отсутствовать микрофон или порт аудио-
-    драйвера. Если входной поток не удалось открыть — функция просто
-    завершается без ошибки (агент продолжает работать, но без отправки
-    голоса пользователя).
+    IMPORTANT: p_audio.open() (creating the input stream) is wrapped in try/except,
+    because the built .exe may have no microphone or audio driver
+    port. If the input stream cannot be opened, the function simply
+    returns without an error (the agent keeps working, but without sending
+    the user's voice).
 
-    ИСПРАВЛЕНИЕ (SteelSeries Sonar): явно перебираем устройства ввода.
-    Сначала пробуем выбранный индекс, затем default (None), затем все
-    устройства с входными каналами — пока какое-нибудь не откроется.
+    FIX (SteelSeries Sonar): explicitly iterate over input devices.
+    First try the selected index, then default (None), then all
+    devices with input channels, until one of them opens.
     """
     input_stream = None
     candidates = []
@@ -1966,14 +1966,14 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
         for _msg in _open_error_msgs:
             print(f"[Аудио]: Не удалось открыть вход: {_msg}")
         logger.warning("Не удалось открыть ни одно устройство ввода. Причины: %s", _open_error_msgs)
-        return  # graceful exit — агент продолжает работу без голосового ввода
+        return  # graceful exit: the agent keeps working without voice input
 
     from collections import deque
     chunk_seconds = INPUT_CHUNK / INPUT_RATE
     preroll = deque(maxlen=max(1, int(BARGE_PREROLL_SECONDS / chunk_seconds)))
-    echo_floor = None      # фон эха (EMA RMS микрофона, пока Пикси говорит)
-    speaking_since = None  # когда начался текущий ответ (для прогрева)
-    loud_run = 0.0         # сколько секунд подряд микрофон громче порога
+    echo_floor = None      # echo floor (EMA of the microphone RMS while Pixie is speaking)
+    speaking_since = None  # when the current reply started (for warm-up)
+    loud_run = 0.0         # for how many seconds in a row the microphone has been above the threshold
 
     try:
         while not stop_event.is_set():
@@ -1982,8 +1982,8 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
                 downsampled_data = b''.join([data[i:i+2] for i in range(0, len(data), 6)])
                 now = time.monotonic()
                 if audio_control.mic_muted():
-                    # Микрофон выключен кнопкой / горячей клавишей / голосом: модель слышит
-                    # тишину (сессия жива, но ни один «чих» не дойдёт до Пикси).
+                    # Microphone turned off by the button / hotkey / voice: the model hears
+                    # silence (the session stays alive, but not a single "sneeze" reaches Pixie).
                     speaking_since, echo_floor, loud_run = None, None, 0.0
                     preroll.clear()
                     await session.send_realtime_input(
@@ -2009,13 +2009,13 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
                         echo_floor = 0.95 * echo_floor + 0.05 * rms
 
                     if loud_run >= BARGE_HOLD_SECONDS:
-                        # Пользователь перебивает: глушим Пикси и отдаём модели его голос.
+                        # The user interrupts: mute Pixie and give the model their voice.
                         logger.info("Барж-ин: rms=%.0f фон=%.0f — прерываю ответ", rms, echo_floor)
                         print("\n[Система]: Прерываю ответ — слушаю.")
                         _PLAYBACK_STATE["flush"] = True
-                        # Если сервер ещё генерирует прерванный ответ — его хвост
-                        # выбрасываем до interrupted/turn_complete. Если уже закончил,
-                        # следующий звук — это ответ на «стоп», его глушить нельзя.
+                        # If the server is still generating the interrupted reply, drop its tail
+                        # until interrupted/turn_complete. If it has already finished,
+                        # the next sound is the reply to "stop" and must not be muted.
                         _PLAYBACK_STATE["suppress"] = _PLAYBACK_STATE["generating"]
                         _PLAYBACK_STATE["speaking_until"] = 0.0
                         for buffered in list(preroll)[:-1]:
@@ -2026,8 +2026,8 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
                         speaking = False
 
                 if speaking:
-                    # Пикси говорит — шлём тишину той же длины, чтобы её голос
-                    # из колонок не вернулся в модель как «речь пользователя».
+                    # Pixie is speaking: send silence of the same length so her voice
+                    # from the speakers does not come back to the model as "user speech".
                     downsampled_data = bytes(len(downsampled_data))
                 await session.send_realtime_input(audio=types.Blob(data=downsampled_data, mime_type="audio/pcm;rate=16000"))
             except Exception as _audio_err:
@@ -2058,7 +2058,7 @@ async def video_input_loop(session, stop_event):
         _write_debug_log(type(_video_fatal), _video_fatal, _video_fatal.__traceback__, "video_input_loop_fatal")
 
 def pixie_audio_tool(action: str, value=None) -> str:
-    """Голосовое управление собственным микрофоном и громкостью Пикси."""
+    """Voice control of Pixie's own microphone and volume."""
     action = str(action or "status").strip().lower()
     hotkey = audio_control.hotkeys()["mute"].upper()
     if action == "mute_mic":
@@ -2092,13 +2092,13 @@ async def audio_playback_worker(queue, output_stream, stop_event):
                     queue.task_done()
                     continue
                 if _PLAYBACK_STATE["suppress"]:
-                    # Пользователь сказал «стоп» — хвост прерванного ответа не играем.
+                    # The user said "stop": do not play the tail of the interrupted reply.
                     queue.task_done()
                     continue
-                # Громкость Пикси (ползунок на панели / голосом) — прямо в звуке, мимо микшера Windows.
+                # Pixie's volume (panel slider / voice) is applied to the sound itself, bypassing the Windows mixer.
                 data = audio_control.apply_volume(data)
                 upsampled_data = b''.join([data[i:i+2] * 2 for i in range(0, len(data), 2)])
-                # Отмечаем, до какого момента из колонок звучит голос (для ECHO_GUARD).
+                # Record until when the voice is playing from the speakers (for ECHO_GUARD).
                 chunk_seconds = len(data) / 2 / MODEL_AUDIO_RATE
                 now = time.monotonic()
                 _PLAYBACK_STATE["speaking_until"] = (
@@ -2111,20 +2111,20 @@ async def audio_playback_worker(queue, output_stream, stop_event):
     except asyncio.CancelledError: pass
 
 async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state, device_index=None):
-    """Поток приёма аудио из Gemini Live API и воспроизведения через динамики.
+    """Thread that receives audio from the Gemini Live API and plays it through the speakers.
     
-    session_state — общий dict с main(), через который сообщаем наружу:
-      - session_state["handle"]: последний session_resumption handle (для быстрого reconnect)
-      - session_state["reconnect"]: True, если нужно переподключиться (GoAway или ошибка)
+    session_state: a dict shared with main(), used to report outward:
+      - session_state["handle"]: the latest session_resumption handle (for a fast reconnect)
+      - session_state["reconnect"]: True if a reconnect is needed (GoAway or an error)
       - session_state["reason"]: "go_away" | "error" | None
     
-    ВАЖНО: p_audio.open() (создание выходного потока) обёрнут в try/except,
-    так как в собранном .exe может отсутствовать звуковой выход или порт
-    аудио-драйвера. Если выходной поток не удалось открыть — сессия
-    продолжается без воспроизведения звука (инструменты и текст работают).
+    IMPORTANT: p_audio.open() (creating the output stream) is wrapped in try/except,
+    because the built .exe may have no sound output or audio driver
+    port. If the output stream cannot be opened, the session
+    continues without playing sound (tools and text work).
 
-    ИСПРАВЛЕНИЕ (SteelSeries Sonar): явно перебираем устройства вывода,
-    начиная с выбранного индекса, затем default, затем все выходные устройства.
+    FIX (SteelSeries Sonar): explicitly iterate over output devices,
+    starting with the selected index, then default, then all output devices.
     """
     output_stream = None
     candidates = []
@@ -2160,12 +2160,12 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
         for _msg in _open_error_msgs:
             print(f"[Аудио]: Не удалось открыть выход: {_msg}")
         logger.warning("Не удалось открыть ни одно устройство вывода. Причины: %s", _open_error_msgs)
-        # Продолжаем без звука: инструменты, текстовые ответы и микрофон работают,
-        # просто аудио-ответы модели не воспроизводятся (playback_task не запускаем,
-        # аудио-чанки отбрасываем ниже, чтобы очередь не росла бесконечно).
+        # Continue without sound: tools, text replies and the microphone work,
+        # the model's audio replies are just not played (playback_task is not started,
+        # audio chunks are dropped below so the queue does not grow forever).
         print("[Аудио]: Устройство вывода не найдено — работаю без звука (текстовые ответы в логе).")
 
-    # Новая сессия (в т.ч. после reconnect) — сбрасываем состояние воспроизведения.
+    # New session (including after a reconnect): reset the playback state.
     _PLAYBACK_STATE.update(speaking_until=0.0, suppress=False, generating=False, flush=False)
     playback_task = (
         asyncio.create_task(audio_playback_worker(audio_queue, output_stream, stop_event))
@@ -2178,14 +2178,14 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                 async for response in session.receive():
                     if stop_event.is_set(): break
 
-                    # --- Сохраняем handle для быстрого возобновления сессии ---
+                    # --- Save the handle for fast session resumption ---
                     if getattr(response, "session_resumption_update", None):
                         update = response.session_resumption_update
                         if update.resumable and update.new_handle:
                             session_state["handle"] = update.new_handle
                             logger.debug("Session resumption handle обновлён")
 
-                    # --- Сервер предупреждает о скором закрытии сессии ---
+                    # --- The server warns that the session will close soon ---
                     if getattr(response, "go_away", None):
                         time_left = getattr(response.go_away, "time_left", None)
                         logger.warning("Получен GoAway от Live API (time_left=%s) — упреждающий reconnect", time_left)
@@ -2195,9 +2195,9 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         stop_event.set()
                         break
 
-                    # Сервер прервал текущий ответ (пользователь заговорил) —
-                    # выбрасываем недоигранный звук, иначе старая фраза продолжит
-                    # звучать поверх новой.
+                    # The server interrupted the current reply (the user started talking):
+                    # drop the unplayed audio, otherwise the old phrase would keep
+                    # playing over the new one.
                     if response.server_content and getattr(response.server_content, "interrupted", False):
                         dropped = 0
                         while not audio_queue.empty():
@@ -2213,10 +2213,10 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         logger.info("Ответ прерван сервером, сброшено %d аудио-чанков", dropped)
 
                     if response.server_content and getattr(response.server_content, "turn_complete", False):
-                        # Ход модели закончен: хвост прерванного ответа больше не придёт.
+                        # The model's turn is over: no more tail of the interrupted reply will arrive.
                         _PLAYBACK_STATE["generating"] = False
                         _PLAYBACK_STATE["suppress"] = False
-                        # Следующая команда пользователя — новая группа для «отмени последнее».
+                        # The user's next command is a new group for "undo the last one".
                         journal.end_turn()
 
                     if response.server_content and response.server_content.model_turn:
@@ -2228,35 +2228,35 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                                 audio_queue.put_nowait(part.inline_data.data)
                     
                     if response.tool_call:
-                        # ВАЖНО (фикс бесконечного цикла tool_call):
-                        # Раньше на каждый вызов инструмента отправлялся
+                        # IMPORTANT (fix for the endless tool_call loop):
+                        # Previously every tool call was answered with
                         # session.send_client_content(turns=[Content(role="user", parts=[Part.from_function_response(...)])]).
-                        # Это НЕВЕРНО согласно протоколу Gemini Live API: client_content
-                        # добавляет сообщение как новый ход "пользователя" и не привязан
-                        # к конкретному tool_call.function_calls[i].id. С точки зрения
-                        # модели её открытый вызов функции так и остаётся "неотвеченным" —
-                        # сервер считает, что FunctionCall не завершён, и на следующем шаге
-                        # генерации повторно присылает тот же tool_call (спам каждые ~700мс-3с).
+                        # That is WRONG according to the Gemini Live API protocol: client_content
+                        # adds the message as a new "user" turn and is not tied
+                        # to a specific tool_call.function_calls[i].id. From the model's
+                        # point of view its open function call stays "unanswered":
+                        # the server considers the FunctionCall unfinished, and on the next
+                        # generation step sends the same tool_call again (spam every ~700 ms-3 s).
                         #
-                        # Правильный протокол: ответ на tool_call отправляется ИСКЛЮЧИТЕЛЬНО
-                        # через session.send_tool_response(function_responses=[...]), где
-                        # каждый FunctionResponse обязан содержать то же самое id, что было
-                        # в соответствующем call (response.tool_call.function_calls[i].id).
-                        # Именно id — единственный способ для сервера сопоставить ответ
-                        # конкретному открытому вызову и закрыть "висящий" ход, после чего
-                        # модель переключается на генерацию аудио-ответа.
+                        # The correct protocol: the reply to a tool_call is sent ONLY
+                        # through session.send_tool_response(function_responses=[...]), where
+                        # each FunctionResponse must carry the same id as
+                        # the corresponding call (response.tool_call.function_calls[i].id).
+                        # The id is the only way for the server to match the reply to
+                        # a specific open call and close the "hanging" turn, after which
+                        # the model switches to generating the audio reply.
                         #
-                        # Также один response.tool_call может содержать НЕСКОЛЬКО
-                        # function_calls одновременно — все ответы нужно отправить одним
-                        # батчем (список), а не по одному через client_content.
+                        # Also, one response.tool_call can contain SEVERAL
+                        # function_calls at once: all replies must be sent in one
+                        # batch (a list), not one at a time through client_content.
                         function_responses_batch = []
                         for call in response.tool_call.function_calls:
                             logger.info("Tool call received: id=%s name=%s args=%s", call.id, call.name, call.args)
                             print(f"\n[Инструмент]: {call.name}")
                             result = "?"
                             _args = dict(call.args or {})
-                            # Журнал действий: изменяющие инструменты получают заголовок отменяемой
-                            # транзакции «Pixie #N: …» (его читает ue_bridge через contextvar).
+                            # Action journal: modifying tools get an undoable transaction
+                            # title "Pixie #N: …" (ue_bridge reads it through a contextvar).
                             _dup = _recent_duplicate(call.name, _args)
                             _entry = journal.begin(call.name, _args) if _dup is None else None
                             UNDO_TITLE.set(_entry.title if _entry is not None else None)
@@ -2450,17 +2450,17 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                             if _dup is None:
                                 _remember_call(call.name, _args, str(result))
                             journal.finish(_entry, str(result))
-                            # События вне диалога (например, отмена кнопкой на панели) — модели вместе с ответом.
+                            # Events outside the dialog (for example, undo by the panel button) go to the model with the reply.
                             _notes = journal.take_notes()
                             if _notes:
                                 result = "\n".join(_notes) + "\n" + str(result)
                             print(f"[Результат]: {result}\n")
                             logger.info("Tool %s result: %s", call.name, result)
 
-                            # Копим ответ в батч — отправим ОДНИМ сообщением tool_response
-                            # после того, как обработаны ВСЕ function_calls этого tool_call
-                            # (сервер может присылать несколько вызовов за раз и ждёт ответ
-                            # на каждый, привязанный по id, прежде чем закрыть ход).
+                            # Accumulate the reply in a batch: send it as ONE tool_response message
+                            # after ALL function_calls of this tool_call are handled
+                            # (the server may send several calls at once and waits for a reply
+                            # to each, matched by id, before closing the turn).
                             function_responses_batch.append(
                                 types.FunctionResponse(
                                     id=call.id,
@@ -2469,12 +2469,12 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                                 )
                             )
 
-                        # --- Единственно верный способ ответить на tool_call в Live API ---
-                        # send_tool_response формирует WebSocket-сообщение {"tool_response": {...}}
-                        # (а НЕ {"client_content": {...}}, как было раньше). Именно тип сообщения
-                        # tool_response и совпадение id с исходным FunctionCall сообщают серверу,
-                        # что вызов закрыт — после этого модель продолжает ход и генерирует
-                        # аудио-ответ, вместо повторной отправки того же tool_call.
+                        # --- The only correct way to answer a tool_call in the Live API ---
+                        # send_tool_response builds the WebSocket message {"tool_response": {...}}
+                        # (and NOT {"client_content": {...}} as before). It is the tool_response
+                        # message type and the id matching the original FunctionCall that tell the server
+                        # the call is closed: after that the model continues its turn and generates
+                        # the audio reply instead of resending the same tool_call.
                         if function_responses_batch:
                             try:
                                 await session.send_tool_response(function_responses=function_responses_batch)
@@ -2506,11 +2506,11 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                 pass
 
 
-# ---------- Защита от двойных действий ----------
-# Live-модель иногда присылает тот же вызов второй раз через полсекунды (новым id) — в логах это
-# дважды «start firefox», два Блокнота, «Hello World» дважды. Повтор действия С ПОСЛЕДСТВИЯМИ
-# с теми же аргументами в течение нескольких секунд не выполняем, а возвращаем прошлый результат.
-# Чтение (ue_get_selection…) и press_key (стрелки вниз нажимают несколько раз подряд намеренно) не трогаем.
+# ---------- Protection against double actions ----------
+# The Live model sometimes sends the same call a second time half a second later (with a new id): in the logs that is
+# "start firefox" twice, two Notepads, "Hello World" twice. A repeat of an action WITH SIDE EFFECTS
+# with the same arguments within a few seconds is not run; the previous result is returned instead.
+# Reads (ue_get_selection…) and press_key (pressing the down arrow several times in a row is intentional) are left alone.
 _DEDUP_TOOLS = {
     "open_app", "open_url", "type_text", "execute_terminal_command", "manage_file", "window_control",
     "ue_spawn_actor", "ue_add_brush", "ue_duplicate_actor", "ue_delete_actor", "ue_undo", "ue_set_property",
@@ -2549,8 +2549,8 @@ AGENT_READY_FILE = CONFIG_BASE_DIR / "agent_ready.txt"
 
 
 def _write_ready_marker() -> None:
-    """Сообщает дашборду, что агент подключился к Gemini и слушает.
-    Дашборд показывает анимацию загрузки, пока этого файла нет (ждёт свой PID)."""
+    """Tells the dashboard that the agent has connected to Gemini and is listening.
+    The dashboard shows the loading animation until this file exists (it waits for its PID)."""
     try:
         AGENT_READY_FILE.write_text(str(os.getpid()), encoding="utf-8")
     except OSError:
@@ -2576,14 +2576,14 @@ async def main():
     print("="*50)
 
     minimize_our_console()
-    # Live-модели (gemini-3.1-flash-live-preview, gemini-3.8-live, gemini-4-live)
-    # доступны только через api_version="v1alpha": на v1beta (дефолт SDK)
-    # WebSocket Live API отвечает HTTP 404 для любой модели.
+    # Live models (gemini-3.1-flash-live-preview, gemini-3.8-live, gemini-4-live)
+    # are available only through api_version="v1alpha": on v1beta (the SDK default)
+    # the Live API WebSocket answers HTTP 404 for any model.
     client = genai.Client(http_options=types.HttpOptions(api_version="v1alpha"))
     p_audio = pyaudio.PyAudio()
     AUDIO_INPUT_DEVICE, AUDIO_OUTPUT_DEVICE = _select_audio_devices(p_audio)
-    # Плавающая панель (громкость, мут микрофона) и глобальные горячие клавиши.
-    # Ошибка в них не должна мешать голосовому агенту.
+    # Floating panel (volume, microphone mute) and global hotkeys.
+    # An error in them must not get in the way of the voice agent.
     try:
         import hotkeys
         hotkeys.start()
@@ -2599,7 +2599,7 @@ async def main():
         print(f"[Система]: Неизвестная модель Live в config.json ({APP_CONFIG.get('live_model')!r}) — используем {model_id}.")
     print(f"[Система]: Модель Gemini Live: {model_id}")
 
-    # GDD: короткий — целиком в промпт (как раньше), длинный — оглавление + инструмент gdd_search.
+    # GDD: a short one goes into the prompt whole (as before), a long one as a table of contents + the gdd_search tool.
     gdd_text_content = gdd.load([APP_CONFIG.get("gdd_path", "./gdd.pdf"), "Document (1).pdf", "gdd.pdf", "gdd.txt", "gdd.md"])
     if gdd_text_content and gdd.is_large():
         tools_list[0].function_declarations.append(_gdd_declaration())
@@ -2626,10 +2626,10 @@ async def main():
         if ue_ctx and not ue_ctx.startswith("❌"):
             dynamic_instruction += f"\n\n--- КОНТЕКСТ UE ПРИ СТАРТЕ ---\n{ue_ctx}"
             print("[Система]: Контекст UE загружен.")
-            # ---------- Version-guard ----------
-            # Справка и рецепты в промпте — для версии, выбранной на главном экране.
-            # Если запущенный редактор другой версии, API может не совпасть:
-            # предупреждаем в консоли и подсказываем модели, вместо тихой поломки сцены/Blueprint.
+            # ---------- Version guard ----------
+            # The reference and recipes in the prompt are for the version selected on the main screen.
+            # If the running editor is a different version, the API may not match:
+            # warn in the console and tell the model, instead of silently breaking the scene/Blueprint.
             try:
                 import re as _re
                 m = _re.search(r'"engine_version"\s*:\s*"([^"]+)"', ue_ctx)
@@ -2655,32 +2655,32 @@ async def main():
         pro_status = licensing.get_license_status()
         print(f"[Система]: Pixie Pro: {'активен ✅' if pro_status.valid else 'не активен (' + pro_status.reason + ')'}")
         if not pro_status.valid:
-            # Без этой строки модель раз за разом вызывает Pro-инструменты и получает отказ.
+            # Without this line the model keeps calling Pro tools and getting refused.
             dynamic_instruction += (
                 "\n\nPIXIE PRO IS NOT ACTIVE: Unreal Engine tools (ue_*, execute_unreal_python) will refuse. "
                 "Do not call them repeatedly: tell the user once that Unreal control needs Pixie Pro "
                 "(license key on the Pixie home screen), and help with everything else."
             )
 
-    # ---------- ЦИКЛ ПЕРЕПОДКЛЮЧЕНИЙ БЕЗ ПЕРЕЗАПУСКА ПРОЦЕССА ----------
-    # ИСПРАВЛЕНИЕ: раньше main() подключался к Live API ОДИН раз, и при любом сбое/GoAway
-    # (что происходит каждые ~10 минут — у сессии есть максимальная длительность)
-    # процесс завершался через sys.exit(0), и агента поднимал только внешний .bat-цикл.
-    # Это означало полный передозапуск python (заново парсили GDD PDF, переиндексировали
-    # библиотеку UE-скриптов, заново тянули контекст UE) — отсюда и заметное "зависание".
-    # Теперь переподключение происходит ВНУТРИ процесса с сохранённым session_resumption
-    # handle — быстро и без потери индекса/контекста. Процесс завершается только при
-    # серии настоящих ошибок соединения (не при штатных GoAway).
+    # ---------- RECONNECT LOOP WITHOUT RESTARTING THE PROCESS ----------
+    # FIX: main() used to connect to the Live API ONCE, and on any failure/GoAway
+    # (which happens every ~10 minutes: a session has a maximum duration)
+    # the process exited via sys.exit(0), and only the external .bat loop brought the agent back.
+    # That meant a full python restart (re-parsing the GDD PDF, re-indexing
+    # the UE script library, pulling the UE context again): hence the noticeable "freeze".
+    # Now the reconnect happens INSIDE the process with the saved session_resumption
+    # handle: fast and without losing the index/context. The process exits only on
+    # a series of real connection errors (not on regular GoAways).
     resumption_handle = None
     consecutive_errors = 0
     first_connect = True
-    journal.undo_handler = ue_undo.undo_last   # кнопка «Отменить» на панели и горячая клавиша
+    journal.undo_handler = ue_undo.undo_last   # the "Undo" button on the panel and the hotkey
 
     try:
         while True:
-            # Модель могли сменить в настройках — перечитываем перед каждым подключением.
-            # session_resumption handle привязан к модели, поэтому при смене модели
-            # начинаем новую сессию без handle.
+            # The model may have been changed in the settings: re-read it before each connection.
+            # The session_resumption handle is tied to the model, so when the model changes
+            # we start a new session without a handle.
             try:
                 _new_model = resolve_live_model(load_config().get("live_model"))
             except Exception:
@@ -2692,8 +2692,8 @@ async def main():
 
             session_instruction = dynamic_instruction
             if not first_connect and not resumption_handle:
-                # Контекст прежней сессии потерян (нет handle): напомним модели, что уже сделано,
-                # иначе она повторит команды или «отменит» руками то, что уже отменено.
+                # The previous session's context is lost (no handle): remind the model what has already been done,
+                # otherwise it will repeat commands or "undo" by hand what has already been undone.
                 recap = journal.summary()
                 if recap:
                     session_instruction += (
@@ -2713,10 +2713,10 @@ async def main():
                 ),
 
                 session_resumption=types.SessionResumptionConfig(handle=resumption_handle),
-                # Скользящее окно контекста. Без него длинный разговор с видео упирается в лимит
-                # контекста и сессия обрывается. Порог — серверный по умолчанию (около предела
-                # окна), так что короткие и средние разговоры модель видит целиком, как раньше;
-                # system instruction и описания инструментов окно никогда не обрезает.
+                # Sliding context window. Without it a long conversation with video hits the context
+                # limit and the session drops. The threshold is the server default (near the window
+                # limit), so the model sees short and medium conversations whole, as before;
+                # the window never trims the system instruction or the tool descriptions.
                 context_window_compression=types.ContextWindowCompressionConfig(
                     sliding_window=types.SlidingWindow(),
                 ),
@@ -2748,10 +2748,10 @@ async def main():
                 session_state["reconnect"] = True
                 session_state["reason"] = session_state.get("reason") or "error"
 
-                # === ИСПРАВЛЕНИЕ: Ошибка геолокации 1007 / отсутствие сети ===
-                # При ошибке "User location is not supported" (1007) или любой
-                # сетевой ошибке показываем пользователю явное MessageBox-предупреждение
-                # вместо молчаливого сворачивания в бесконечный reconnect-цикл.
+                # === FIX: geolocation error 1007 / no network ===
+                # On the "User location is not supported" (1007) error or any
+                # network error, show the user an explicit MessageBox warning
+                # instead of silently falling into an endless reconnect loop.
                 if any(phrase in error_str.lower() for phrase in [
                     "1007", "user location", "location is not supported", "geoblock",
                     "vpn", "blocked", "not supported for the api use",
@@ -2789,11 +2789,11 @@ async def main():
                 )
                 break
 
-            # === ИСПРАВЛЕНИЕ: Пауза перед переподключением ===
-            # При ошибках сети/геоблокировки необходимо дать время VPN-туннелю
-            # или DNS-серверу на восстановление. Без паузы reconnect уходит в
-            # бесконечный цикл с миллисекундными попытками, что нагружает процессор
-            # и не даёт сети стабилизироваться.
+            # === FIX: pause before reconnecting ===
+            # On network/geoblocking errors the VPN tunnel
+            # or DNS server needs time to recover. Without a pause the reconnect goes into
+            # an endless loop of millisecond attempts, which loads the CPU
+            # and does not let the network settle.
             if session_state.get("reason") == "error":
                 logger.info("Пауза 3 секунды перед переподключением (ошибка соединения)")
                 await asyncio.sleep(3.0)
@@ -2808,16 +2808,16 @@ async def main():
 # GENTLE / FORCE EXIT
 # =========================================================================
 def _graceful_exit(p_audio=None, loop=None) -> None:
-    """Гарантированное завершение процесса: закрывает PyAudio, отменяет
-    asyncio-задачи и принудительно гасит процесс через os._exit(0).
+    """Guaranteed process shutdown: closes PyAudio, cancels
+    asyncio tasks and forcibly kills the process via os._exit(0).
 
-    Вызывается при нажатии кнопки EXIT или закрытии окна (WM_DELETE_WINDOW).
-    Обеспечивает Zero Phantom Processes — в Диспетчере задач Windows
-    не остаётся ни одного фантомного процесса Python.
+    Called when the EXIT button is pressed or the window is closed (WM_DELETE_WINDOW).
+    Ensures Zero Phantom Processes: not a single phantom Python process
+    is left in Windows Task Manager.
     """
     logger.info("Graceful shutdown initiated...")
 
-    # 1. Закрываем PyAudio
+    # 1. Close PyAudio
     if p_audio is not None:
         try:
             p_audio.terminate()
@@ -2825,7 +2825,7 @@ def _graceful_exit(p_audio=None, loop=None) -> None:
         except Exception as exc:
             logger.debug("PyAudio terminate error: %s", exc)
 
-    # 2. Отменяем все asyncio задачи
+    # 2. Cancel all asyncio tasks
     if loop is not None and not loop.is_closed():
         try:
             for task in asyncio.all_tasks(loop):
@@ -2834,13 +2834,13 @@ def _graceful_exit(p_audio=None, loop=None) -> None:
         except Exception as exc:
             logger.debug("Task cancellation error: %s", exc)
 
-    # 3. Принудительно завершаем процесс
+    # 3. Forcibly end the process
     logger.info("Process exit with os._exit(0)")
     try:
         os._exit(0)
     except SystemExit:
         pass
-    # Финальный гарантированный выстрел
+    # Final guaranteed shot
     sys.exit(0)
 
 
@@ -2852,12 +2852,12 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except BaseException as _main_exc:
-        # ВАЖНО: собранный .exe запускается с --windowed (без консоли), поэтому
-        # необработанное исключение внутри main() (например, pyaudio не нашёл
-        # микрофон/динамики, ошибка сети при первом connect и т.п.) раньше приводило
-        # к ПОЛНОСТЬЮ МОЛЧАЛИВОМУ падению процесса: окно дашборда закрывалось,
-        # а никакого нового окна/сообщения не появлялось — пользователю казалось,
-        # что кнопка "Start" вообще ничего не делает. Показываем явную ошибку.
+        # IMPORTANT: the built .exe runs with --windowed (no console), so
+        # an unhandled exception inside main() (for example, pyaudio could not find
+        # a microphone/speakers, a network error on the first connect, etc.) used to cause
+        # a COMPLETELY SILENT crash of the process: the dashboard window closed,
+        # and no new window/message appeared, so it looked to the user
+        # as if the "Start" button did nothing at all. Show an explicit error.
         _fatal_startup_error(_main_exc)
 
 

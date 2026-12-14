@@ -1,6 +1,6 @@
 """
-Мост к Unreal Engine через Python Remote Execution.
-Переиспользует соединение и даёт готовые операции для поиска объектов и правки свойств.
+Bridge to Unreal Engine through Python Remote Execution.
+Reuses the connection and provides ready-made operations for finding objects and editing properties.
 """
 
 from __future__ import annotations
@@ -16,21 +16,21 @@ import remote_execution
 import ue_versions
 
 try:
-    # Хелперы под версию, выбранную на главном экране (ue_versions.HELPER_MODULES).
+    # Helpers for the version selected on the main screen (ue_versions.HELPER_MODULES).
     PIXIE_COMMON_HELPERS = ue_versions.common_helpers()
-except Exception:  # конфиг недоступен (тесты, первый запуск) — версия по умолчанию
+except Exception:  # config unavailable (tests, first run): use the default version
     from ue58_core import PIXIE_COMMON_HELPERS
 
 _DISCOVERY_WAIT = 0.8
 _OUTPUT_LIMIT = 8000
 
-# Заголовок отменяемой транзакции текущего действия Pixie («Pixie #12: новый актор»).
-# Ставит диспетчер инструментов в main.py; asyncio.to_thread копирует контекст, поэтому
-# заголовок виден в потоке инструмента и не виден другим потокам (панель, отмена).
+# Undoable transaction title for Pixie's current action ("Pixie #12: new actor").
+# Set by the tool dispatcher in main.py; asyncio.to_thread copies the context, so the
+# title is visible in the tool's thread and not visible to other threads (panel, undo).
 UNDO_TITLE: contextvars.ContextVar[str | None] = contextvars.ContextVar("pixie_undo_title", default=None)
 
-# Эти вызовы нельзя выполнять внутри транзакции редактора (загрузка/сохранение карты, PIE):
-# скрипт с ними выполняется как есть, без обёртки.
+# These calls cannot run inside an editor transaction (loading/saving a map, PIE):
+# a script with them runs as is, without the wrapper.
 _NO_TRANSACTION_MARKERS = (
     "load_level", "load_map", "new_level", "save_current_level", "save_all_dirty",
     "save_dirty_packages", "save_map",
@@ -38,10 +38,10 @@ _NO_TRANSACTION_MARKERS = (
     "quit_editor", "end_play_map",
 )
 
-# Обёртка: весь скрипт — одна транзакция редактора (один шаг Ctrl+Z). Если скрипт упал на середине,
-# плагин PixieBridge откатывает всё, что он успел изменить, и транзакция отменяется: в сцене не
-# остаётся половины изменений, а в истории Undo/Redo — записи о неудачном шаге.
-# Без плагина откатить нечем: изменения остаются и отменяются обычным Ctrl+Z.
+# Wrapper: the whole script is one editor transaction (one Ctrl+Z step). If the script fails midway,
+# the PixieBridge plugin rolls back everything it had changed, and the transaction is cancelled: the scene
+# is not left half-changed, and the Undo/Redo history gets no entry for the failed step.
+# Without the plugin there is nothing to roll back with: the changes stay and are undone with a normal Ctrl+Z.
 _TRANSACTION_WRAPPER = r'''
 __pixie_tx_failed = None
 __pixie_tx = unreal.ScopedEditorTransaction(__pixie_tx_title)
@@ -70,8 +70,8 @@ if __pixie_tx_failed is not None:
 
 
 def build_remote_script(script_body: str, transact: bool | None = None) -> str:
-    """Полный текст, который уходит в Unreal: хелперы + (при необходимости) отменяемая транзакция.
-    Тесты исполняют этот же текст внутри редактора, поэтому логика одна."""
+    """The full text sent to Unreal: helpers + (if needed) an undoable transaction.
+    The tests run this same text inside the editor, so the logic is shared."""
     title = UNDO_TITLE.get() if transact is not False else None
     if title and (transact or not _needs_plain_run(script_body)):
         script_body = _wrap_in_transaction(script_body, title)
@@ -103,11 +103,11 @@ def _norm_path(path: Any) -> str:
 
 
 def _pick_node(nodes: list[dict[str, Any]]) -> dict[str, Any]:
-    """Редактор, к которому подключаться, если открыто несколько.
+    """Which editor to connect to if several are open.
 
-    Раньше брался первый найденный — при двух открытых проектах Pixie могла править не тот.
-    Теперь выбираем редактор с проектом из настроек Pixie (ue_project_path), затем с выбранной
-    версией UE; если ничего не совпало — первый, как раньше.
+    It used to take the first one found, so with two projects open Pixie could edit the wrong one.
+    Now we pick the editor with the project from Pixie's settings (ue_project_path), then the one with the selected
+    UE version; if nothing matches, the first one, as before.
     """
     if len(nodes) <= 1:
         return nodes[0]
@@ -132,7 +132,7 @@ def _pick_node(nodes: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 class UEBridge:
-    """Потокобезопасный клиент Remote Execution с переиспользованием сессии."""
+    """Thread-safe Remote Execution client that reuses the session."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -183,8 +183,8 @@ class UEBridge:
             self._node_id = None
 
     def run(self, script_body: str, exec_mode: str | None = None, transact: bool | None = None) -> dict[str, Any]:
-        """transact: None — обернуть в транзакцию, если у действия есть заголовок отмены и в скрипте
-        нет загрузки/сохранения карты; True — обернуть при наличии заголовка; False — никогда."""
+        """transact: None wraps in a transaction if the action has an undo title and the script
+        does not load/save a map; True wraps whenever there is a title; False never wraps."""
         wrapped = build_remote_script(script_body, transact)
         with self._lock:
             remote, _ = self._ensure_connected()
@@ -192,26 +192,26 @@ class UEBridge:
             try:
                 data = remote.run_command(wrapped, unattended=True, exec_mode=mode)
             except Exception:
-                # РЕАЛЬНАЯ ошибка транспорта (сокет/протокол) — тут действительно
-                # нужно порвать и переоткрыть TCP-соединение.
+                # A REAL transport error (socket/protocol): here we really
+                # need to drop and reopen the TCP connection.
                 self.disconnect()
                 remote, _ = self._ensure_connected()
                 data = remote.run_command(wrapped, unattended=True, exec_mode=mode)
 
-            # ИСПРАВЛЕНО: раньше здесь было `if not data.get("success", False): self.disconnect()`.
-            # Это была ГЛАВНАЯ причина симптома "после ошибки текстурирования агент теряет
-            # возможность работать с UE, помогает только перезапуск":
-            # ЛЮБАЯ обычная ошибка Python-скрипта внутри UE (например AttributeError в
-            # execute_unreal_python) возвращается сервером как success=False, но TCP-канал
-            # при этом абсолютно исправен. Разрыв соединения на этот случай заставлял
-            # каждый следующий вызов заново: убить старый listen-socket на 127.0.0.1:6776,
-            # заново забиндить его и подождать (до 5с) UDP-дискавери ноды UE. Из-за таймингов
-            # Windows (TIME_WAIT/повторный bind) новые попытки могли не успевать законнектиться
-            # раньше следующего вызова инструмента — соединение "залипало" в плохом состоянии,
-            # и помогал только полный перезапуск процесса (который освобождает сокет через ОС).
-            # Теперь разрыв соединения происходит ТОЛЬКО при настоящей ошибке транспорта
-            # (см. except выше), а обычные ошибки скрипта в UE просто возвращаются как текст
-            # ошибки без разрушения рабочего соединения.
+            # FIXED: this used to be `if not data.get("success", False): self.disconnect()`.
+            # That was the MAIN cause of the symptom "after a texturing error the agent loses
+            # the ability to work with UE, only a restart helps":
+            # ANY ordinary Python script error inside UE (for example an AttributeError in
+            # execute_unreal_python) is returned by the server as success=False, while the TCP channel
+            # is perfectly fine. Dropping the connection in that case forced
+            # every following call to start over: kill the old listen socket on 127.0.0.1:6776,
+            # bind it again and wait (up to 5 s) for UDP discovery of the UE node. Because of Windows
+            # timings (TIME_WAIT/rebind), new attempts could fail to connect
+            # before the next tool call, the connection got "stuck" in a bad state,
+            # and only a full process restart helped (which frees the socket through the OS).
+            # Now the connection is dropped ONLY on a real transport error
+            # (see the except above), and ordinary script errors in UE are simply returned as error
+            # text without breaking a working connection.
             return data
 
     def run_and_format(self, script_body: str, exec_mode: str | None = None, transact: bool | None = None) -> str:
@@ -240,7 +240,7 @@ _bridge = UEBridge()
 
 
 def format_failure(data: dict[str, Any], limit: int = _OUTPUT_LIMIT) -> str:
-    """Текст ошибки скрипта: трейсбек + строки вывода Pixie (например, сообщение об откате)."""
+    """Script error text: traceback + Pixie's output lines (for example, a rollback message)."""
     err = str(data.get("result") or "").strip()
     out = _normalize_ue_output(data.get("output"))
     notes = [line for line in out.splitlines() if line.startswith("Pixie:")]
@@ -253,7 +253,7 @@ def format_failure(data: dict[str, Any], limit: int = _OUTPUT_LIMIT) -> str:
 
 
 def _normalize_ue_output(raw: Any) -> str:
-    """Извлекает текстовый вывод из ответа Remote Execution (list/dict/str)."""
+    """Extracts text output from a Remote Execution response (list/dict/str)."""
     if raw is None:
         return ""
     if isinstance(raw, list):
@@ -268,7 +268,7 @@ def _normalize_ue_output(raw: Any) -> str:
 
 
 def _payload_error_from_text(text: str) -> str | None:
-    """Возвращает текст ошибки, если JSON-ответ скрипта содержит поле error."""
+    """Returns the error text if the script's JSON response has an error field."""
     for candidate in (text, *text.splitlines()):
         candidate = candidate.strip()
         if not candidate.startswith("{"):
@@ -286,14 +286,14 @@ def get_bridge() -> UEBridge:
     return _bridge
 
 
-# ---------- БЕЗОПАСНАЯ ПОДСТАНОВКА АРГУМЕНТОВ ----------
-# Исправление корневого бага: вместо script.format(...) в main.py (который
-# падает с KeyError/SyntaxError на аргументах со скобками/кавычками),
-# подставляем значения как валидные Python-литералы через repr().
-# Это иммунно к содержимому аргументов (повторяет подход ue_tools._prepare_script).
+# ---------- SAFE ARGUMENT SUBSTITUTION ----------
+# Fix for the root bug: instead of script.format(...) in main.py (which
+# fails with KeyError/SyntaxError on arguments with braces/quotes),
+# we substitute values as valid Python literals via repr().
+# This is immune to argument contents (mirrors the ue_tools._prepare_script approach).
 
 def _py_literal(value: Any) -> str:
-    """Преобразует значение в валидный Python-литерал для вставки в UE-скрипт."""
+    """Converts a value into a valid Python literal for insertion into a UE script."""
     if value is None:
         return "None"
     if isinstance(value, bool):
@@ -312,14 +312,14 @@ def _py_literal(value: Any) -> str:
 
 
 def run_with_args(template: str, **bindings: Any) -> str:
-    """Подставляет именованные аргументы в шаблон БЕЗ .format().
+    """Substitutes named arguments into a template WITHOUT .format().
 
-    Шаблоны объявляют переменные с теми же именами, что и ключи bindings
-    (query, class_filter, identifiers, identifier, ...). Значения превращаются
-    в корректные Python-литералы, поэтому любой текст от модели
-    (с кавычками/скобками) не сломает синтаксис.
+    Templates declare variables with the same names as the bindings keys
+    (query, class_filter, identifiers, identifier, ...). Values are turned
+    into correct Python literals, so any text from the model
+    (with quotes/braces) cannot break the syntax.
 
-    Аналог _prepare_script() из ue_tools.py — унифицирует подход.
+    Counterpart of _prepare_script() in ue_tools.py, unifying the approach.
     """
     header_lines = []
     for name, value in bindings.items():
@@ -329,12 +329,12 @@ def run_with_args(template: str, **bindings: Any) -> str:
     return _bridge.run_and_format(script)
 
 
-# ---------- Встроенные скрипты для типовых задач ----------
-# ВАЖНО: шаблоны НЕ используют .format() для подстановки данных.
-# Значения переменных (query, class_filter, identifiers, identifier, ...)
-# задаются через run_with_args() как обычные Python-переменные.
-# Убрано экранирование {{ / }} и суффиксы !r — всё работает через
-# безопасные литералы из _py_literal().
+# ---------- Built-in scripts for common tasks ----------
+# IMPORTANT: templates do NOT use .format() for substituting data.
+# Variable values (query, class_filter, identifiers, identifier, ...)
+# are set through run_with_args() as ordinary Python variables.
+# The {{ / }} escaping and !r suffixes were removed: everything works through
+# safe literals from _py_literal().
 
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)

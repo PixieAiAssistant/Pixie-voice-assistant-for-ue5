@@ -1,9 +1,9 @@
-"""app_shell.py — стартовый экран Pixie (домашний дашборд).
+"""app_shell.py: Pixie's start screen (home dashboard).
 
-Показывается при каждом запуске (после разового онбординга). Даёт кнопки
-"Start", "Settings" (повторный запуск wizard'а в режиме редактирования) и
-"Get Pro" (переход на сайт с тарифами). Минималистичный, со скруглёнными
-углами, светлая/тёмная тема переключаются на лету.
+Shown on every launch (after the one-time onboarding). Provides the buttons
+"Start", "Settings" (rerunning the wizard in edit mode) and
+"Get Pro" (opens the pricing page on the website). Minimalist, with rounded
+corners; the light/dark theme switches on the fly.
 """
 
 from __future__ import annotations
@@ -22,29 +22,29 @@ import ui_theme as theme
 from config_loader import BASE_DIR, load_config, update_config
 from localization import _ as _loc, personality_label, project_label
 
-PRICING_URL = licensing.PRO_PURCHASE_URL  # единый URL покупки: сайт, раздел тарифов
+PRICING_URL = licensing.PRO_PURCHASE_URL  # single purchase URL: the website's pricing section
 WINDOW_SIZE = "540x640"
 
-# Маркер-аргумент: при запуске с этим флагом процесс является АГЕНТОМ
-# (запускается дашбордом как дочерний процесс и выполняет main()).
+# Marker argument: when started with this flag, the process is the AGENT
+# (launched by the dashboard as a child process; it runs main()).
 AGENT_ARG = "--agent"
 
-# Агент создаёт этот файл (пишет в него PID), когда подключился к Gemini (см. main._write_ready_marker).
+# The agent creates this file (writes its PID into it) once it has connected to Gemini (see main._write_ready_marker).
 AGENT_READY_FILE = BASE_DIR / "agent_ready.txt"
 LOADING_POLL_MS = 250
 LOADING_SLOW_SEC = 25
 
 
 def _is_agent_process() -> bool:
-    """True, если текущий процесс запущен как дочерний агент (--agent)."""
+    """True if the current process was started as the child agent (--agent)."""
     return AGENT_ARG in sys.argv
 
 
 def _agent_command() -> list[str]:
-    """Возвращает команду запуска дочернего процесса-агента.
+    """Returns the command that starts the child agent process.
 
-    В собранном .exe (PyInstaller --onedir) — это тот же исполняемый файл
-    с флагом --agent. В разработке (python main.py) — интерпретатор + main.py.
+    In the built .exe (PyInstaller --onedir) it is the same executable
+    with the --agent flag. In development (python main.py) it is the interpreter + main.py.
     """
     if getattr(sys, "frozen", False) or hasattr(sys, "_MEIPASS"):
         return [os.path.abspath(sys.executable), AGENT_ARG]
@@ -52,10 +52,10 @@ def _agent_command() -> list[str]:
 
 
 def _kill_agent_tree(pid: int) -> bool:
-    """Жёстко завершает процесс агента вместе со всеми дочерними процессами.
+    """Forcefully terminates the agent process together with all its child processes.
 
-    Использует taskkill /PID <pid> /T /F — наиболее надёжный способ на Windows:
-    убивает и сам процесс, и весь его дерево (аудио/видео потоки, subprocess'ы).
+    Uses taskkill /PID <pid> /T /F, the most reliable way on Windows:
+    it kills both the process and its whole tree (audio/video threads, subprocesses).
     """
     if not pid:
         return False
@@ -72,15 +72,15 @@ def _kill_agent_tree(pid: int) -> bool:
 
 
 def _kill_all_pixie_agents() -> bool:
-    """Убивает ВСЕ процессы Pixie-агента (Pixie.exe / python main.py --agent).
+    """Kills ALL Pixie agent processes (Pixie.exe / python main.py --agent).
 
-    Используется при закрытии окна (крестик), чтобы в диспетчере задач
-    не оставалось висящих процессов агента.
+    Used when the window is closed (the X) so that no hanging agent processes
+    are left in Task Manager.
     """
     killed_any = False
     try:
-        # Убиваем все Pixie.exe (кроме нашего процесса! taskkill /IM сам
-        # не тронет текущий процесс, только другие с тем же именем)
+        # Kill all Pixie.exe processes (except ours! taskkill /IM itself
+        # does not touch the current process, only others with the same name)
         proc = subprocess.run(
             ["taskkill", "/IM", "Pixie.exe", "/F"],
             capture_output=True, text=True,
@@ -93,8 +93,8 @@ def _kill_all_pixie_agents() -> bool:
         pass
 
     try:
-        # На случай запуска в режиме разработки (python main.py --agent) —
-        # ищем процессы python, у которых в командной строке есть --agent.
+        # In case of running in development mode (python main.py --agent):
+        # look for python processes whose command line contains --agent.
         out = subprocess.run(
             ["wmic", "process", "where", "name='python.exe'", "get", "ProcessId,CommandLine", "/format:csv"],
             capture_output=True, text=True,
@@ -124,7 +124,7 @@ class Dashboard(ctk.CTk):
         self._lang = self.data.get("language", "en")
         theme.apply_theme(self.data.get("theme", "light"))
 
-        # --- Состояние агента ---
+        # --- Agent state ---
         self._agent_proc: subprocess.Popen | None = None
         self._agent_pid: int | None = None
         self._loading: ctk.CTkFrame | None = None
@@ -145,7 +145,7 @@ class Dashboard(ctk.CTk):
         outer.pack(fill="both", expand=True, padx=26, pady=22)
         name = self.data.get("assistant_name", "Pixie")
 
-        # --- Шапка-остров: точка состояния (как на панели), имя, статус, тема ---
+        # --- Header island: status dot (as on the panel), name, status, theme ---
         head = theme.card(outer)
         head.pack(fill="x", pady=(0, 14))
         head_row = ctk.CTkFrame(head, fg_color="transparent")
@@ -170,7 +170,7 @@ class Dashboard(ctk.CTk):
         self.theme_switch.pack(side="right")
         self._refresh_theme_buttons()
 
-        # --- Остров статуса: тариф и профиль ассистента ---
+        # --- Status island: plan and assistant profile ---
         status_card = theme.card(outer)
         status_card.pack(fill="x", pady=(0, 14))
         pro_status = licensing.get_license_status()
@@ -195,7 +195,7 @@ class Dashboard(ctk.CTk):
 
         self._build_ue_card(outer)
 
-        # --- Главная кнопка Запуск/Остановка ---
+        # --- Main Start/Stop button ---
         self.start_stop_btn = theme.button(outer, _loc("start_btn", self._lang), "primary", height=50,
                                            command=self._on_start_stop)
         self.start_stop_btn.pack(fill="x", pady=(4, 10))
@@ -219,16 +219,16 @@ class Dashboard(ctk.CTk):
                      command=self._on_exit).pack(pady=(6, 0))
 
     # ------------------------------------------------------------------
-    # Unreal Engine: версия + плагин PixieBridge (Blueprint-логика)
+    # Unreal Engine: version + PixieBridge plugin (Blueprint logic)
     # ------------------------------------------------------------------
     def _build_ue_card(self, outer):
-        """Остров «Unreal Engine»: выбор версии и установка плагина одной кнопкой.
+        """The "Unreal Engine" island: version choice and one-click plugin install.
 
-        Версия определяет, какие справки/рецепты/плагин использует Pixie (ue_versions/<версия>).
-        Если версия ещё не выбрана — берём её из .uproject проекта, указанного в настройках.
+        The version decides which references/recipes/plugin Pixie uses (ue_versions/<version>).
+        If no version is chosen yet, take it from the .uproject of the project set in the settings.
         """
         if self.data.get("project_type") == "no_ue":
-            return  # пользователь работает без Unreal — карточка не нужна
+            return  # the user works without Unreal: no card needed
         card = theme.card(outer)
         card.pack(fill="x", pady=(0, 14))
 
@@ -240,7 +240,7 @@ class Dashboard(ctk.CTk):
         uproject = ue_versions.find_uproject(self.data.get("ue_project_path"))
         project_version = ue_versions.project_engine_version(uproject)
         if not self.data.get("ue_version") and project_version in versions:
-            # Автовыбор по проекту, один раз: дальше пользователь меняет сам.
+            # Auto-select from the project, once: after that the user changes it themselves.
             self.data = update_config(ue_version=project_version)
         self.ue_version_var = ctk.StringVar(value=ue_versions.selected_version(self.data))
         theme.option_menu(
@@ -328,17 +328,17 @@ class Dashboard(ctk.CTk):
         self._refresh_theme_buttons()
 
     def _refresh_theme_buttons(self):
-        """Выбранная тема подсвечена в переключателе-пилюле."""
+        """The selected theme is highlighted in the pill toggle."""
         selected = self.data.get("theme", "light")
         self.theme_switch.set(self._theme_labels.get(selected, self._theme_labels["light"]))
         if hasattr(self, "orb"):
-            self.orb.set_state(self.orb._state)   # перекрасить фон точки под тему
+            self.orb.set_state(self.orb._state)   # repaint the dot background for the theme
 
     # ------------------------------------------------------------------
-    # Управление агентом (Start/Stop)
+    # Agent control (Start/Stop)
     # ------------------------------------------------------------------
     def _refresh_agent_state(self):
-        """Обновляет кнопку и подпись в соответствии с состоянием агента."""
+        """Updates the button and the label according to the agent state."""
         running = self._is_agent_running()
         if running:
             self.start_stop_btn.configure(text=_loc("stop_btn", self._lang))
@@ -352,14 +352,14 @@ class Dashboard(ctk.CTk):
             self.orb.set_state("offline")
 
     def _is_agent_running(self) -> bool:
-        """Проверяет, жив ли дочерний процесс агента."""
+        """Checks whether the child agent process is alive."""
         if self._agent_proc is None:
             return False
         if self._agent_proc.poll() is None:
             return True
 
-        # Процесс завершился — проверяем PID (для случая, если процесс
-        # был убит снаружи, и _agent_proc уже устарел).
+        # The process has exited: check the PID (in case the process
+        # was killed from outside and _agent_proc is already stale).
         if self._agent_pid:
             try:
                 os.kill(self._agent_pid, 0)
@@ -372,14 +372,14 @@ class Dashboard(ctk.CTk):
         return False
 
     def _on_start_stop(self):
-        """Обработчик главной кнопки: Start ↔ Stop."""
+        """Main button handler: Start ↔ Stop."""
         if self._is_agent_running():
             self._stop_agent()
         else:
             self._start_agent()
 
     def _start_agent(self):
-        """Запускает агента как отдельный процесс (--agent), окно остаётся."""
+        """Starts the agent as a separate process (--agent); the window stays."""
         if self._is_agent_running():
             return
 
@@ -407,7 +407,7 @@ class Dashboard(ctk.CTk):
         self._poll_loading()
 
     def _stop_agent(self):
-        """Останавливает агента (оставляет приложение активным)."""
+        """Stops the agent (keeps the app running)."""
         self._hide_loading()
         if self._agent_pid:
             _kill_agent_tree(self._agent_pid)
@@ -416,15 +416,15 @@ class Dashboard(ctk.CTk):
         self._refresh_agent_state()
 
     def _poll_agent(self):
-        """Периодически (раз в 2с) проверяет, жив ли агент, и обновляет кнопку."""
+        """Periodically (every 2 s) checks whether the agent is alive and updates the button."""
         if not self._is_agent_running():
             self._refresh_agent_state()
             return
         self.after(2000, self._poll_agent)
 
     # ------------------------------------------------------------------
-    # Экран загрузки: агенту нужно 5–10 с (запуск процесса, импорт, подключение
-    # к Gemini Live). Пока он не написал AGENT_READY_FILE — крутим анимацию.
+    # Loading screen: the agent needs 5–10 s (process start, imports, connecting
+    # to Gemini Live). Until it has written AGENT_READY_FILE, play the animation.
     # ------------------------------------------------------------------
     def _show_loading(self):
         self._hide_loading()
@@ -462,9 +462,9 @@ class Dashboard(ctk.CTk):
             self._loading = None
 
     def _agent_is_ready(self) -> bool:
-        # Файл удаляется перед запуском, поэтому достаточно, что он появился после
-        # старта. PID не сравниваем: при запуске из исходников через venv на Windows
-        # python.exe — это перенаправитель, и PID агента отличается от Popen.pid.
+        # The file is deleted before launch, so it is enough that it appeared after
+        # the start. We do not compare the PID: when running from source through a venv on Windows,
+        # python.exe is a redirector, and the agent's PID differs from Popen.pid.
         try:
             return AGENT_READY_FILE.stat().st_mtime >= self._loading_wall_start - 1
         except OSError:
@@ -474,7 +474,7 @@ class Dashboard(ctk.CTk):
         if self._loading is None:
             return
         if not self._is_agent_running():
-            # Агент завершился, не успев подключиться (нет ключа, нет сети…).
+            # The agent exited before it could connect (no key, no network…).
             self._hide_loading()
             self._refresh_agent_state()
             self.subtitle_label.configure(text=_loc("agent_failed", self._lang))
@@ -501,7 +501,7 @@ class Dashboard(ctk.CTk):
     # Settings / Exit
     # ------------------------------------------------------------------
     def _on_settings(self):
-        # Если агент запущен — останавливаем перед настройками
+        # If the agent is running, stop it before opening the settings
         if self._is_agent_running():
             self._stop_agent()
         self.destroy()
@@ -510,15 +510,15 @@ class Dashboard(ctk.CTk):
             run_onboarding(edit_mode=True)
         except Exception:
             pass
-        # После настроек снова показываем дашборд (рекурсивно, через run_dashboard).
+        # After the settings, show the dashboard again (recursively, through run_dashboard).
         self.action = "settings_done"
 
     def _on_exit(self):
-        """Закрытие через крестик: убиваем ВСЕ процессы агента и выходим."""
-        # Жёстко убиваем все процессы Pixie-агента (включая дерево дочерних)
+        """Closing with the X: kill ALL agent processes and exit."""
+        # Forcefully kill all Pixie agent processes (including their child tree)
         _kill_all_pixie_agents()
 
-        # Если агент запущен этим дашбордом — дополнительно добиваем его PID
+        # If the agent was started by this dashboard, also finish off its PID
         if self._agent_pid:
             _kill_agent_tree(self._agent_pid)
             self._agent_proc = None
@@ -529,10 +529,10 @@ class Dashboard(ctk.CTk):
 
 
 def run_dashboard() -> str:
-    """Показывает домашний экран. Возвращает 'start' или 'exit'.
+    """Shows the home screen. Returns 'start' or 'exit'.
 
-    Если пользователь открыл Settings — после закрытия wizard'а дашборд
-    показывается снова (без перезапуска процесса).
+    If the user opened Settings, the dashboard is shown again after the wizard closes
+    (without restarting the process).
     """
     while True:
         dash = Dashboard()
@@ -543,10 +543,10 @@ def run_dashboard() -> str:
 
 
 def run_agent_from_dashboard() -> None:
-    """Точка входа для дочернего процесса-агента (запуск с --agent).
+    """Entry point for the child agent process (started with --agent).
 
-    Вызывается из main.py, когда процесс запущен с флагом --agent:
-    пропускает дашборд и сразу выполняет основную логику агента.
+    Called from main.py when the process was started with the --agent flag:
+    skips the dashboard and runs the agent's main logic right away.
     """
     from main import main as agent_main
     agent_main()

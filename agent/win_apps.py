@@ -260,8 +260,8 @@ def match_apps(query: str, apps: list[dict] | None = None) -> list[tuple[float, 
                 else:
                     score = difflib.SequenceMatcher(None, q, n).ratio() * 0.9
                 best = max(best, score)
-        # Системные программы называются по-русски («Блокнот»), а модель часто зовёт их по-английски
-        # («notepad»): идентификатор приложения/путь к exe содержит английское имя.
+        # System programs have localized names («Блокнот» in Russian Windows), but the model often calls them
+        # by English names ("notepad"): the app ID / exe path contains the English name.
         for piece in re.split(r"[\\/!_.\s]+", app.get("app_id", "") or app.get("target", "")):
             piece = _norm(piece)
             if len(piece) >= 4 and piece not in ("microsoft", "windows", "program", "files", "app", "exe", "lnk"):
@@ -338,7 +338,7 @@ def open_url(url: str) -> str:
         url = "https://" + url
     if not re.match(r"^https?://", url, re.I):
         return "❌ Открываю только адреса http:// и https://."
-    # Пробелы и кириллица в запросе (youtube.com/results?search_query=котики смешные) — кодируем.
+    # Spaces and non-ASCII text in the query (youtube.com/results?search_query=котики смешные): encode them.
     url = urllib.parse.quote(url.strip(), safe=":/?&=#%+@,;~!$'()*[]")
     try:
         os.startfile(url)  # noqa: S606 — default browser, new tab

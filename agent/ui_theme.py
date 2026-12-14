@@ -1,7 +1,7 @@
-"""ui_theme.py — общая палитра и настройка тем (светлая/тёмная) для CTk-окон Pixie.
+"""ui_theme.py: shared palette and theme setup (light/dark) for Pixie's CTk windows.
 
-Используется онбордингом (onboarding.py) и стартовым дашбордом (app_shell.py),
-чтобы оба экрана выглядели как единый современный минималистичный продукт.
+Used by onboarding (onboarding.py) and the start dashboard (app_shell.py)
+so both screens look like one modern minimalist product.
 """
 
 from __future__ import annotations
@@ -10,10 +10,10 @@ import tkinter as tk
 
 import customtkinter as ctk
 
-# Стиль окон повторяет панель управления (control_pill.py): тёмный HUD в духе macOS,
-# «острова» с тонкой рамкой, кнопки-пилюли, индиго-акцент, точка состояния.
-RADIUS = 18                 # карточки-острова
-PILL = 100                  # кнопки/поля: CTk сам ограничивает радиус половиной высоты -> пилюля
+# The window style mirrors the control panel (control_pill.py): a dark macOS-style HUD,
+# "islands" with a thin border, pill buttons, an indigo accent, a status dot.
+RADIUS = 18                 # island cards
+PILL = 100                  # buttons/fields: CTk caps the radius at half the height itself -> a pill
 FONT_TITLE = ("Segoe UI Semibold", 26)
 FONT_SUBTITLE = ("Segoe UI", 14)
 FONT_LABEL = ("Segoe UI Semibold", 13)
@@ -21,9 +21,9 @@ FONT_BODY = ("Segoe UI", 12)
 FONT_SMALL = ("Segoe UI", 11)
 FONT_BUTTON = ("Segoe UI Semibold", 13)
 
-ACCENT = ("#5856d6", "#4846be")          # индиго, как кнопка «Отменить» на панели
+ACCENT = ("#5856d6", "#4846be")          # indigo, like the "Undo" button on the panel
 ACCENT_HOVER = ("#4a48c4", "#5856d6")
-ACCENT_2 = ("#5856d6", "#a78bfa")        # ссылки
+ACCENT_2 = ("#5856d6", "#a78bfa")        # links
 COLOR_SUCCESS = ("#1f9d45", "#30d158")
 COLOR_DANGER = ("#e0352b", "#ff453a")
 COLOR_DANGER_HOVER = ("#c42b22", "#ff6259")
@@ -32,20 +32,20 @@ COLOR_OFFLINE = "#8e8e93"
 COLOR_SPEAKING = "#a78bfa"
 
 
-# (light, dark) — кортежи-цвета для CTk, которые автоматически переключаются
-# при вызове ctk.set_appearance_mode(...), без пересборки окна.
+# (light, dark): color tuples for CTk that switch automatically
+# when ctk.set_appearance_mode(...) is called, without rebuilding the window.
 COLOR_BG = ("#ececf0", "#121214")
-COLOR_CARD = ("#ffffff", "#1c1c1f")      # фон панели Pixie
+COLOR_CARD = ("#ffffff", "#1c1c1f")      # Pixie panel background
 COLOR_TEXT = ("#1c1c1e", "#ebebf0")
 COLOR_TEXT_DIM = ("#6e6e73", "#a0a0a6")
 COLOR_BORDER = ("#d1d1d6", "#424248")
 COLOR_ENTRY = ("#f2f2f5", "#2c2c30")
-COLOR_CONTROL = ("#e5e5ea", "#36363b")   # кнопки панели
+COLOR_CONTROL = ("#e5e5ea", "#36363b")   # panel buttons
 COLOR_CONTROL_HOVER = ("#d8d8de", "#48484e")
 
 
 def _install_ctk_theme() -> None:
-    """Палитра панели для ВСЕХ виджетов CustomTkinter (кнопки, поля, списки, флажки…)."""
+    """Panel palette for ALL CustomTkinter widgets (buttons, fields, lists, checkboxes…)."""
     ctk.set_default_color_theme("blue")
     t = ctk.ThemeManager.theme
     L = lambda pair: list(pair)  # noqa: E731
@@ -88,17 +88,17 @@ def _install_ctk_theme() -> None:
 
 
 def apply_theme(theme: str) -> None:
-    """theme: 'light' | 'dark'. Переключает CTk-режим на лету."""
+    """theme: 'light' | 'dark'. Switches the CTk mode on the fly."""
     ctk.set_appearance_mode("light" if theme == "light" else "dark")
     _install_ctk_theme()
 
 
 # ---------------------------------------------------------------------------
-# Строительные блоки в стиле панели
+# Panel-style building blocks
 # ---------------------------------------------------------------------------
 
 def card(master, **kwargs) -> ctk.CTkFrame:
-    """Остров: тёмная карточка с тонкой рамкой и крупным скруглением, как панель Pixie."""
+    """Island: a dark card with a thin border and large rounding, like the Pixie panel."""
     kwargs.setdefault("fg_color", COLOR_CARD)
     kwargs.setdefault("corner_radius", RADIUS)
     kwargs.setdefault("border_width", 1)
@@ -107,7 +107,7 @@ def card(master, **kwargs) -> ctk.CTkFrame:
 
 
 def button(master, text: str = "", kind: str = "primary", height: int = 40, **kwargs) -> ctk.CTkButton:
-    """Кнопка-пилюля. kind: primary (индиго) | secondary (как кнопки панели) | ghost | danger | link."""
+    """Pill button. kind: primary (indigo) | secondary (like the panel buttons) | ghost | danger | link."""
     styles = {
         "primary": dict(fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#ffffff"),
         "secondary": dict(fg_color=COLOR_CONTROL, hover_color=COLOR_CONTROL_HOVER, text_color=COLOR_TEXT),
@@ -131,7 +131,7 @@ def restyle_button(btn: ctk.CTkButton, kind: str) -> None:
 
 
 def option_menu(master, **kwargs) -> ctk.CTkOptionMenu:
-    """Выпадающий список в стиле кнопок панели (цвета берутся из темы)."""
+    """Drop-down in the style of the panel buttons (colors come from the theme)."""
     for key in ("fg_color", "button_color", "button_hover_color", "corner_radius"):
         kwargs.pop(key, None)
     kwargs.setdefault("height", 34)
@@ -142,21 +142,21 @@ def option_menu(master, **kwargs) -> ctk.CTkOptionMenu:
 
 
 def segmented(master, values: list[str], command=None, **kwargs) -> ctk.CTkSegmentedButton:
-    """Переключатель-пилюля (тема, режимы)."""
+    """Pill toggle (theme, modes)."""
     kwargs.setdefault("height", 32)
     kwargs.setdefault("font", FONT_BODY)
     return ctk.CTkSegmentedButton(master, values=values, command=command, corner_radius=PILL, **kwargs)
 
 
 def section_title(master, text: str) -> ctk.CTkLabel:
-    """Заголовок острова: мелкий, приглушённый, как «Последние действия» на панели."""
+    """Island heading: small and muted, like "Recent actions" on the panel."""
     return ctk.CTkLabel(master, text=text, font=FONT_LABEL, text_color=COLOR_TEXT_DIM, anchor="w")
 
 
 class StatusOrb(tk.Canvas):
-    """Точка состояния с мягким свечением — та же, что слева на панели Pixie.
+    """Status dot with a soft glow: the same one as on the left of the Pixie panel.
 
-    state: offline (серая) | starting (индиго, пульсирует) | online (зелёная, дышит) | error (красная).
+    state: offline (gray) | starting (indigo, pulsing) | online (green, breathing) | error (red).
     """
 
     COLORS = {"offline": COLOR_OFFLINE, "starting": "#5856d6", "online": COLOR_ONLINE, "error": "#ff453a"}
@@ -224,7 +224,7 @@ def toggle_theme(current: str) -> str:
 
 
 def _clipboard_labels() -> tuple:
-    """Подписи контекстного меню на языке интерфейса."""
+    """Context menu labels in the UI language."""
     try:
         from config_loader import load_config
         lang = load_config().get("language", "en")
@@ -238,19 +238,19 @@ def _clipboard_labels() -> tuple:
 
 
 def enable_paste(entry: ctk.CTkEntry) -> None:
-    """Включает вставку/копирование/выделение-всё в поле ввода CTkEntry.
+    """Enables paste/copy/select-all in a CTkEntry input field.
 
-    Зачем это нужно: CTkEntry — обёртка над обычным tk.Entry, и в некоторых
-    сборках/раскладках клавиатуры сочетание Ctrl+V может не долетать до
-    внутреннего виджета (нет активного бинда). Никто не станет вводить
-    API-ключ вручную посимвольно — вставка через буфер обмена ОБЯЗАНА
-    работать всегда. Дублируем поддержку двумя способами:
-      1. Явные бинды Ctrl+V/C/X/A на внутренний tk.Entry (._entry) —
-         работают независимо от раскладки, т.к. используют физические
-         сочетания, а не текстовые keysym.
-      2. Контекстное меню по правому клику (Cut/Copy/Paste/Select All) —
-         универсальный fallback, если сочетания клавиш всё равно не сработали
-         (например, из-за глобального перехвата хоткеев на некоторых системах).
+    Why this is needed: CTkEntry wraps a plain tk.Entry, and in some
+    builds/keyboard layouts Ctrl+V may not reach the
+    inner widget (no active binding). Nobody will type an
+    API key by hand character by character: pasting from the clipboard MUST
+    always work. We add support in two ways:
+      1. Explicit Ctrl+V/C/X/A bindings on the inner tk.Entry (._entry):
+         they work regardless of the layout because they use physical
+         key combinations, not text keysyms.
+      2. A right-click context menu (Cut/Copy/Paste/Select All):
+         a universal fallback if the shortcuts still do not work
+         (for example, because of global hotkey hooks on some systems).
     """
     target = getattr(entry, "_entry", entry)
 
@@ -274,12 +274,12 @@ def enable_paste(entry: ctk.CTkEntry) -> None:
         target.icursor("end")
         return "break"
 
-    # Ctrl+V/C/X/A по ФИЗИЧЕСКОЙ клавише (keycode = виртуальный код Windows), а не по символу:
-    # в русской раскладке Tk получает keysym «м»/«с»/«ч»/«ф», и бинды <Control-v> молча не срабатывают.
+    # Ctrl+V/C/X/A by PHYSICAL key (keycode = Windows virtual key code), not by character:
+    # with the Russian layout Tk gets the keysyms «м»/«с»/«ч»/«ф», and <Control-v> bindings silently do not fire.
     actions = {86: _paste, 67: _copy, 88: _cut, 65: _select_all, 45: None}  # 45 = Insert
 
     def _ctrl_key(event):
-        if event.keycode == 45:  # Ctrl+Insert — копировать
+        if event.keycode == 45:  # Ctrl+Insert: copy
             return _copy()
         handler = actions.get(event.keycode)
         return handler() if handler else None
@@ -310,7 +310,7 @@ def _hex_to_rgb(color: str) -> tuple[int, int, int]:
 
 
 def _blend(c1: str, c2: str, t: float) -> str:
-    """Смешивает два #rrggbb цвета: t=0 → c1, t=1 → c2."""
+    """Blends two #rrggbb colors: t=0 → c1, t=1 → c2."""
     r1, g1, b1 = _hex_to_rgb(c1)
     r2, g2, b2 = _hex_to_rgb(c2)
     return "#%02x%02x%02x" % (
@@ -319,17 +319,17 @@ def _blend(c1: str, c2: str, t: float) -> str:
 
 
 def current_color(pair) -> str:
-    """Цвет (light, dark) для текущего режима CTk — для обычных tk-виджетов."""
+    """The (light, dark) color for the current CTk mode, for plain tk widgets."""
     if isinstance(pair, str):
         return pair
     return pair[1] if ctk.get_appearance_mode() == "Dark" else pair[0]
 
 
 class LoadingSpinner(tk.Canvas):
-    """Анимация загрузки: лучики по кругу, по которым бежит волна яркости.
+    """Loading animation: rays in a circle with a wave of brightness running over them.
 
-    Рисуется на обычном tk.Canvas (без картинок), поэтому не требует ассетов
-    и одинаково выглядит в светлой и тёмной теме.
+    Drawn on a plain tk.Canvas (no images), so it needs no assets
+    and looks the same in the light and dark themes.
     """
 
     RAYS = 12
@@ -368,7 +368,7 @@ class LoadingSpinner(tk.Canvas):
         accent = current_color(ACCENT)
         dim = _blend(self._bg, accent, 0.18)
         for i, ray in enumerate(self._rays):
-            # Голова волны — самый яркий луч, хвост плавно гаснет.
+            # Head of the wave is the brightest ray, the tail fades out smoothly.
             age = (self._step - i) % self.RAYS
             t = max(0.0, 1.0 - age / (self.RAYS * 0.75))
             self.itemconfigure(ray, fill=_blend(dim, accent, t))
