@@ -1,231 +1,193 @@
-# 🧚 Pixie — AI Voice Assistant for Unreal Engine 5.8 & Windows
+<div align="center">
 
-[![License](https://img.shields.io/badge/License-Proprietary-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%2010-blue)](https://www.microsoft.com/windows)
-[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.8-8A2BE2)](https://www.unrealengine.com/)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-green)](https://www.python.org/)
-[![Gemini](https://img.shields.io/badge/API-Gemini%20Live-FFD700)](https://deepmind.google/technologies/gemini/)
+<img src="site/assets/pixie-ai-icon.png" width="96" alt="Pixie" />
 
-**Pixie** is a voice‑first AI assistant for game developers using **Unreal Engine 5.8**.  
-It understands natural language, speaks back, and can **control Unreal Engine**, **automate Windows tasks**, and **write Python scripts** on the fly — all through voice commands.
+# Pixie: a voice assistant for Unreal Engine 5
 
----
+**Talk to Unreal Engine the way you'd talk to a teammate.**
+Pixie hears you, answers out loud, and works inside the editor: actors, Blueprints, materials, input, camera, levels.
+Every change it makes can be undone.
 
-## 🎥 Demo  
-> *Coming soon – video walkthrough*
+[![Release](https://img.shields.io/github/v/release/PixieAiAssistant/Pixie-voice-assistant-for-ue5?label=release&color=5856d6)](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest)
+[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)](#requirements)
+[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.8-1c1c1f)](#unreal-engine-setup)
+[![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
+[![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
----
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-132)
 
-## ✨ Features
+<img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, dark and light theme" />
 
-### 🎮 Unreal Engine 5.8 (via Python Remote Execution)
-
-| Category | Tools |
-|----------|-------|
-| **Project Context** | `ue_get_project_context` – project name, map, GameMode, DefaultPawn, Content folder |
-| **Level Navigation** | `ue_load_level`, `ue_save_level`, `ue_open_asset` – open any asset |
-| **Search & Find** | `ue_list_actors` / `ue_find_actors` – locate actors on the level; `ue_list_assets` / `ue_find_assets` – find assets in Content Browser |
-| **Inspection** | `ue_get_actor_info` (transform + properties), `ue_list_actor_components`, `ue_inspect_properties` (read property values) |
-| **Actor Management** | `ue_spawn_actor`, `ue_delete_actor`, `ue_duplicate_actor`, `ue_teleport_actor`, `ue_set_actor_label`, `ue_attach_actor` |
-| **Properties & Components** | `ue_set_property` (modify actor/component properties), `ue_set_component_property`, `ue_set_blueprint_property` |
-| **Blueprint** | `ue_get_blueprint_info` (SCS components + Class Defaults), `ue_compile_blueprint` – compile Blueprint classes |
-| **Camera Setup** | `ue_configure_camera` – first_person / third_person / fix_horizon / custom (SpringArm + Camera) |
-| **Play In Editor** | `ue_play_in_editor` / `ue_stop_play_in_editor` |
-| **Console Commands** | `ue_run_console` – safe console commands (dangerous ones filtered) |
-| **Arbitrary Python** | `execute_unreal_python` – run any Python snippet inside UE 5.8 |
-| **Script Library** | `ue_library_search` / `ue_library_load_snippet` – search and load ready‑to‑use Python recipes |
-
-### 🖥️ Full Windows Control
-
-- **Window focus** – switch to any app by partial title
-- **Text input** – paste text into the active window (via clipboard)
-- **Key combinations** – Win+R, Ctrl+Shift+Esc, Win+Space (change language), etc.
-- **Window management** – minimise, close active window (gracefully or via taskkill), close by process name
-- **File operations** – create, read, write, list files
-- **Terminal** – execute cmd commands (fast with output, or GUI apps without blocking)
-
-### 🎤 Voice Interface
-
-- Uses **Gemini Live API** (real‑time streaming)
-- Microphone input → voice → AI → voice response + actions
-- Optional screen recording (0.2 FPS) for visual context
-- Customisable voice and language (`config.json`)
+</div>
 
 ---
 
-## 🧠 Architecture
+## What Pixie does
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    Pixie Agent (main.py)                     │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌─────────────┐ │
-│  │ Gemini   │  │ UE       │  │ Windows  │  │ Script      │ │
-│  │ Live API │  │ Bridge   │  │ Tools    │  │ Library     │ │
-│  └──────────┘  └──────────┘  └──────────┘  └─────────────┘ │
-└─────────────────────────────────────────────────────────────┘
-         │              │              │              │
-         ▼              ▼              ▼              ▼
-┌─────────────┐  ┌─────────────┐  ┌──────────┐  ┌─────────────┐
-│ Google      │  │ Unreal      │  │ Windows  │  │ UE 5.8      │
-│ Gemini      │  │ Engine 5.8  │  │ OS API   │  │ Python      │
-│ (Live)      │  │ (Remote Exec)│  │ (ctypes) │  │ Recipes     │
-└─────────────┘  └─────────────┘  └──────────┘  └─────────────┘
-```
+You say *"put a point light above the table and make it warmer"*, and Pixie does it in the open editor. It looks up the actor, spawns the light, sets the colour, and tells you what changed. If you don't like the result, say *"undo that"* or press **Undo** on the panel.
 
-### Core Modules
+| | |
+|---|---|
+| 🎙 **Voice first** | Real-time conversation over Gemini Live. Pixie speaks back, and you can interrupt it at any time. |
+| 🎮 **Works inside UE 5.8** | Actors, components, properties, levels, Play In Editor, camera rigs, console, editor Python. |
+| 🧩 **Edits Blueprint graphs** | Creates nodes and wires them, adds variables and functions, compiles, and reads the compiler log. All of this runs through the PixieBridge editor plugin. |
+| 🎨 **Materials and Enhanced Input** | Builds material graphs and Material Instances, creates Input Actions and Mapping Contexts, binds keys. |
+| ↩️ **Undo for every action** | Each change is one step in the editor's own undo history. Undo it by voice, from the panel, or with Ctrl+Z. |
+| 🛡 **Guard rails** | Names are checked against the engine and close matches are suggested for typos. Graph edits are atomic, so a batch either applies in full or not at all. Dangerous Python and shell commands are blocked. |
+| 🖥 **Windows helper** | Switches windows, types text, presses shortcuts, manages files, runs safe terminal commands. |
+| 📄 **Knows your game** | Attach your design document (PDF or TXT). Pixie reads it and searches it when needed. |
+| 🌍 **8 languages** | English, Русский, Українська, Español, 中文, हिन्दी, Français, Deutsch. |
 
-| File | Purpose |
-|------|---------|
-| `main.py` | Entry point, Gemini Live API, Windows tools, UE tool registration |
-| `ue_bridge.py` | Bridge to UE via Remote Execution, safe argument handling, built‑in scripts |
-| `ue_tools.py` | Extended UE tools: project, assets, Blueprint, camera, spawn/delete |
-| `ue58_core.py` | Python helpers for UE 5.8 (common functions, components, camera, compilation) |
-| `ue_script_library.py` | Local library of UE Python scripts (indexing, search, snippets) |
-| `licensing.py` | License system (RSA + AES‑GCM), Free/Pro restrictions |
-| `config_loader.py` | Loads `config.json`, Nuitka‑compatible |
-| `gen_keys.py` | Generates RSA keys for signing licenses |
-| `issue_license.py` | Issues license keys |
-| `agent/server/license_server.py` | VPS server for online license verification |
+## The floating panel
 
----
+A small always-on-top panel shows what Pixie is doing without getting in your way. It never takes keyboard focus from Unreal.
 
-## 🚀 Quick Start
+<p align="center">
+  <img src="docs/images/panel-recent.png" width="316" alt="Panel with the last action and an Undo button" />
+  &nbsp;&nbsp;
+  <img src="docs/images/panel-history.png" width="316" alt="Panel with the recent actions list" />
+</p>
+
+* **Status dot:** green while listening, violet while speaking, red when the mic is muted.
+* **Last action** with a one-click **Undo** chip. Several changes from one request are undone together.
+* **Recent actions:** click the dot to see the history.
+* Mic mute, speaker volume and output device controls.
+* Global hotkeys: **Ctrl+Alt+M** mutes the mic, **Ctrl+Alt+P** shows or hides the panel. You can change both from the panel's right-click menu.
+
+The main window, settings and first-run wizard use the same look: dark rounded "islands", pill buttons and an indigo accent, plus a light theme.
+
+<p align="center">
+  <img src="docs/images/app-onboarding.png" width="520" alt="First-run wizard" />
+  &nbsp;
+  <img src="docs/images/app-settings.png" width="300" alt="Settings" />
+</p>
+
+## Install
+
+1. Download **[PixieSetup.exe](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe)** and run it. A portable `.zip` is attached to every [release](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) as well.
+2. The first-run wizard asks for:
+   * the interface language and theme;
+   * a **Gemini API key**, which is free from [Google AI Studio](https://aistudio.google.com/app/apikey);
+   * the assistant's name, voice and personality;
+   * your Unreal project folder (optional) and a design document (optional).
+3. Press **Start Pixie** and talk.
+
+You don't need to edit any files. Everything is saved from the app, and you can change it later in **Settings**.
+
+### Unreal Engine setup
+
+1. In the editor, open **Edit → Project Settings → Plugins → Python** and enable **Remote Execution**. Then restart the editor.
+2. In Pixie's main window, pick your engine version on the **Unreal Engine** card and press **Install plugin**. This copies **PixieBridge** into your project's `Plugins` folder; you need it for Blueprint graphs, Enhanced Input nodes and undo history. Without the plugin, Pixie still handles actors, assets, properties and simple Blueprint changes. If you ask for something that needs the plugin, it tells you.
 
 ### Requirements
 
-- Windows 11 (or 10, 64‑bit)
-- Python 3.11+
-- Unreal Engine 5.8 (with Python Remote Execution enabled)
-- Google Gemini API key (Gemini Live API)
+* Windows 10 or 11, 64-bit
+* A microphone and speakers or headphones
+* Unreal Engine **5.8**; support for other versions is planned
+* A Google Gemini API key
 
-### Installation
+## Free and Pro
 
-```bash
+| | Free | Pro |
+|---|:---:|:---:|
+| Voice conversation, 8 languages | ✅ | ✅ |
+| Windows helper (windows, keys, text, files, terminal) | ✅ | ✅ |
+| Floating panel, hotkeys, audio devices | ✅ | ✅ |
+| Unreal Engine: actors, Blueprints, materials, input, camera, levels | | ✅ |
+| Undo for editor changes | | ✅ |
+
+Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Paste the key in **Settings → Pixie Pro license** and press **Activate**. The license is tied to your PC and works offline once activated.
+
+## Things to try
+
+> "What's in this level?"
+> "Spawn a point light above the table, intensity 5000, warm colour."
+> "Open BP_Door and on BeginPlay print 'Door ready'."
+> "Make the door open when the player presses E." *(Enhanced Input action, key mapping and graph wiring)*
+> "Create a material M_Wall with a red base colour and roughness 0.8, then an instance of it."
+> "Set the player camera to third person, arm length 400."
+> "Undo the last thing you did."
+> "What does the design doc say about enemy health?"
+
+## What's new in 1.3.2
+
+* **New look:** the whole app now matches the floating panel. That includes the dashboard, the first-run wizard, the settings and the loading screen. A light theme is included.
+* **Undo for everything:** every editor change Pixie makes is one undo step. Undo it from the panel, by voice or with Ctrl+Z, and see the history of recent actions on the panel.
+* **Materials:** create materials and instances, read and edit material graphs.
+* **Enhanced Input:** create Input Actions and Mapping Contexts, bind keys, and add Enhanced Input event nodes to Blueprints.
+* **Fewer, clearer tools:** overlapping tools were merged, so the model makes fewer wrong picks.
+* **Long sessions:** context compression keeps long voice sessions going. A short recap is restored after a reconnect.
+* **Large design documents:** documents that are too long to keep in the prompt are searched on demand.
+* **Safety:** editor Python is checked before it runs, and dangerous terminal commands are blocked.
+* **Fixes:** actor rotation and attachment changes now land in the undo history. Rotation values are no longer swapped between axes.
+
+The full list is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
+
+## How it works
+
+```
+ you ──voice──▶ Gemini Live ──tool call──▶ Pixie agent ──Python Remote Execution──▶ Unreal Editor
+  ▲                                            │                                     │
+  └────────────voice + panel status────────────┘◀──────result, undo entry────────────┘ PixieBridge (C++)
+```
+
+* **Agent** (`agent/`, Python): the Gemini Live session, the tool set, the action journal and undo, the panel and windows.
+* **Unreal side:** editor Python helpers in `agent/ue58_core.py`, plus the **PixieBridge** C++ editor plugin in `ue_plugin/PixieBridge`. The plugin adds what the Python API can't do: graph nodes and pins, variables, functions, interfaces, compile logs and the undo history.
+* **Version knowledge** (`agent/ue_versions/<version>/`): a cheat sheet, known errors and tested recipes for each engine version. Pixie reads these before writing editor code.
+
+| Area | Files |
+|---|---|
+| Voice session and tools | `agent/main.py` |
+| Unreal bridge and helpers | `agent/ue_bridge.py`, `agent/ue_tools.py`, `agent/ue58_core.py`, `agent/ue_versions.py` |
+| Blueprints, materials, input | `agent/ue_blueprint_tools.py`, `agent/ue_material_tools.py`, `agent/ue_input_tools.py` |
+| Undo and action history | `agent/action_journal.py`, `agent/ue_undo.py` |
+| Safety | `agent/ue_python_guard.py` |
+| Panel and app UI | `agent/control_pill.py`, `agent/app_shell.py`, `agent/onboarding.py`, `agent/ui_theme.py` |
+| Editor plugin | `ue_plugin/PixieBridge` ([details](ue_plugin/README.md)) |
+
+## Run from source
+
+```powershell
 git clone https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5.git
-cd Pixie-voice-assistant-for-ue5
-pip install -r agent/requirements.txt
+cd Pixie-voice-assistant-for-ue5\agent
+pip install -r requirements.txt
+python main.py
 ```
 
-### Configuration
+Python 3.11 is required. The installer is built by GitHub Actions (`.github/workflows/build.yml`) when a `v*.*.*` tag is pushed.
 
-1. **Get Gemini API key**: [Google AI Studio](https://aistudio.google.com/app/apikey)
-2. **Edit `agent/config.json`**:
+To build the plugin for your engine:
 
-   ```json
-   {
-     "gemini_api_key": "YOUR_API_KEY",
-     "language": "en",
-     "assistant_name": "Pixie",
-     "voice_name": "Aoede",
-     "ue_engine_path": "E:\\UE_5.8",
-     "ue_project_path": "C:\\MyProject"
-   }
-   ```
-3. **Enable Python Remote Execution** in UE 5.8:
-   `Edit` → `Project Settings` → `Plugins` → `Python` → check `Enable Remote Execution`
-4. **Run**:
-   ```bash
-   cd agent
-   python main.py
-   ```
-
----
-
-## 🎯 Example Commands
-
-### "Create a patrolling bot"
-
-Pixie will automatically:
-- Create a Blueprint class `BP_Enemy` (inherits from Character)
-- Add components: SkeletalMesh, CapsuleCollision, AI Perception
-- Set up Class Defaults (speed, health)
-- Create a Blackboard with keys (`TargetActor`, `PatrolPoint`)
-- Build a Behavior Tree (Patrol → Detect → Chase)
-- Create an AI Controller
-- Place the bot on the level
-
-### "Configure camera to third‑person"
-
-```python
-ue_configure_camera(target="BP_Player", mode="third_person", 
-                    apply_to="both", arm_length="400")
+```powershell
+.\ue_plugin\build_plugin.ps1 -EngineDir "C:\Program Files\Epic Games\UE_5.8"
 ```
 
-### "Find all StaticMeshActors and disable shadows"
+## Tests
 
-```python
-# Automatically searches and bulk‑updates bCastShadow property
+The plugin and the editor tools are tested inside a real Unreal Editor: a commandlet suite, plus a live suite that runs every tool in a headless editor and checks undo after each one. See [ue_plugin/TESTING.md](ue_plugin/TESTING.md).
+
+```powershell
+.\ue_plugin\Tests\run_tests.ps1 -EngineDir "C:\Program Files\Epic Games\UE_5.8" -Live
 ```
 
----
+## Known limits
 
-## 📋 System Requirements
+* Unreal Engine 5.8 only for now; older versions are on the roadmap.
+* Pixie can't click the mouse in other apps. It works with the keyboard and with Python inside the editor.
+* Changing C++ code still needs a normal rebuild.
+* The screen stream is slow (about one frame every five seconds). Pixie uses it as context and doesn't rely on it to check its own results.
 
-- **OS**: Windows 11 / 10 (x64)
-- **Python**: 3.11 or higher
-- **Unreal Engine**: 5.8 (with Python Remote Execution)
-- **API**: Google Gemini Live API
-- **Dependencies**: google-genai, pyaudio, mss, Pillow, pypdf, pyperclip, pyautogui, cryptography
+## Roadmap
 
----
+- [ ] Unreal Engine 5.7, 5.6, 5.5
+- [ ] More AI providers: OpenAI, Anthropic, local models
+- [ ] Sequencer and cinematics
+- [ ] Niagara effects
+- [ ] UMG / UI widgets
+- [ ] Gameplay Ability System
 
-## 🔒 Licensing
+## License
 
-Pixie uses a two‑tier model:
+Proprietary. See [LICENSE](LICENSE). Questions and feedback are welcome via [Issues](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/issues).
 
-- **Free**: Windows tools (window focus, text input, keys, files, terminal)
-- **Pro**: All Unreal Engine tools (actors, Blueprint, camera, script library)
-
-License verification is done locally (RSA signature + machine‑id) with optional online revocation check.
-
----
-
-## ⚠️ Known Limitations
-
-- ❌ Cannot edit Blueprint Event Graphs (Branch, Cast To, Delay nodes) – UE Python API limitation
-- ❌ Cannot simulate mouse clicks – keyboard and Python inside UE only
-- ❌ Video stream has 5‑10s latency (0.2 FPS)
-- ❌ Dangerous console commands (open, changelevel, quit) are filtered
-- ❌ C++ compilation requires UBT rebuild (1‑5 minutes per iteration)
-
----
-
-## 🗺️ Roadmap
-
-- [ ] **Support for Unreal Engine 5.7, 5.6, 5.5, 5.4** (backward compatibility)
-- [ ] **Support for multiple AI APIs** – OpenAI (GPT‑4o), Anthropic (Claude), local LLMs (Ollama) – **without subscription lock‑in** (choose your own provider)
-- [ ] Sequencer / Level Sequence – create cinematic cutscenes
-- [ ] Niagara VFX – particle system creation & editing
-- [ ] UMG / UI – build HUD and menus
-- [ ] Gameplay Ability System – abilities, effects, cooldowns
-- [ ] Geometry Script – procedural geometry generation
-- [ ] Control Rig – procedural animation
-- [ ] SmartObjects – AI interaction system
-- [ ] MassEntity / ECS – large crowds of agents
-
----
-
-## 🤝 Contributing
-
-Pull requests are welcome! Please ensure your code:
-- Follows the existing style
-- Does not break backward compatibility
-- Adds tests for new features
-
----
-
-## 📄 License
-
-Proprietary – see [LICENSE](LICENSE) for details.
-
----
-
-## 🙏 Acknowledgements
-
-- [Google Gemini](https://deepmind.google/technologies/gemini/) – for the real‑time API
-- [Unreal Engine](https://www.unrealengine.com/) – for the best game engine
-- [python-remote-execution](https://github.com/EpicGames/UnrealEngine/tree/ue5-main/Engine/Plugins/PythonRemoteExecution) – for the Remote Execution protocol
-
----
-
-*Made with ❤️ for game developers everywhere.*
+<div align="center"><sub>Made for game developers who would rather talk than click.</sub></div>

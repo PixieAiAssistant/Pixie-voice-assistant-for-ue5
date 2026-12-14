@@ -49,7 +49,7 @@ from presets import (
 )
 from localization import _ as _loc, personality_desc, personality_label, project_label, translate_reason
 
-WINDOW_SIZE = "760x560"
+WINDOW_SIZE = "800x620"
 SETTINGS_WINDOW_SIZE = "640x720"
 
 
@@ -59,6 +59,9 @@ SETTINGS_WINDOW_SIZE = "640x720"
 
 def _paste_entry(master, **kwargs) -> ctk.CTkEntry:
     """CTkEntry с гарантированно рабочей вставкой/копированием (Ctrl+V/C/X, ПКМ-меню)."""
+    kwargs["corner_radius"] = theme.PILL
+    kwargs.setdefault("height", 36)
+    kwargs.setdefault("font", theme.FONT_BODY)
     entry = ctk.CTkEntry(master, **kwargs)
     theme.enable_paste(entry)
     return entry
@@ -120,7 +123,7 @@ class _StepFrame(ctk.CTkFrame):
         if subtitle:
             ctk.CTkLabel(
                 self, text=subtitle, font=theme.FONT_SUBTITLE, text_color=theme.COLOR_TEXT_DIM,
-                wraplength=680, justify="left",
+                wraplength=620, justify="left",
             ).pack(anchor="w", pady=(0, 20))
         self.body = ctk.CTkFrame(self, fg_color="transparent")
         self.body.pack(fill="both", expand=True)
@@ -149,7 +152,7 @@ class LanguageStep(_StepFrame):
         self._labels = [info["label"] for info in UI_LANGUAGES.values()]
         self._label_to_key = {info["label"]: key for key, info in UI_LANGUAGES.items()}
         self.lang_var = ctk.StringVar(value=UI_LANGUAGES[lang]["label"])
-        ctk.CTkOptionMenu(
+        theme.option_menu(
             self.body, values=self._labels, variable=self.lang_var, width=320,
             fg_color=theme.ACCENT, button_color=theme.ACCENT_HOVER, button_hover_color=theme.ACCENT_HOVER,
             command=self._picked,
@@ -173,17 +176,12 @@ class WelcomeStep(_StepFrame):
             row, text=_loc("theme_picker_label", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
         ).pack(side="left", padx=(0, 16))
         self.theme_var = ctk.StringVar(value=data.get("theme", "dark"))
-
-        self.dark_btn = ctk.CTkButton(
-            row, text=_loc("dark_btn", lang), width=110, corner_radius=theme.RADIUS,
-            command=lambda: self._pick("dark"),
+        self._theme_labels = {"dark": _loc("dark_btn", lang), "light": _loc("light_btn", lang)}
+        self.theme_switch = theme.segmented(
+            row, values=list(self._theme_labels.values()), width=220,
+            command=lambda label: self._pick(next(k for k, v in self._theme_labels.items() if v == label)),
         )
-        self.dark_btn.pack(side="left", padx=6)
-        self.light_btn = ctk.CTkButton(
-            row, text=_loc("light_btn", lang), width=110, corner_radius=theme.RADIUS,
-            command=lambda: self._pick("light"),
-        )
-        self.light_btn.pack(side="left", padx=6)
+        self.theme_switch.pack(side="left")
         self._refresh_buttons()
 
     def _pick(self, val: str):
@@ -192,21 +190,8 @@ class WelcomeStep(_StepFrame):
         self._refresh_buttons()
 
     def _refresh_buttons(self):
-        """Явно подсвечивает выбранную тему — заливка+обводка у активной кнопки,
-        прозрачная кнопка с рамкой у неактивной. Без этого обе кнопки выглядели
-        одинаково и было не видно, какая тема выбрана сейчас."""
-        selected = self.theme_var.get()
-        for btn, key in ((self.dark_btn, "dark"), (self.light_btn, "light")):
-            if key == selected:
-                btn.configure(
-                    fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
-                    text_color="#ffffff", border_width=2, border_color=theme.ACCENT,
-                )
-            else:
-                btn.configure(
-                    fg_color="transparent", hover_color=theme.COLOR_ENTRY,
-                    text_color=theme.COLOR_TEXT, border_width=1, border_color=theme.COLOR_BORDER,
-                )
+        """Выбранная тема подсвечена в переключателе-пилюле."""
+        self.theme_switch.set(self._theme_labels.get(self.theme_var.get(), self._theme_labels["dark"]))
 
     def save(self, data: dict) -> None:
         data["theme"] = self.theme_var.get()
@@ -232,7 +217,7 @@ class ApiKeyStep(_StepFrame):
         if current_provider not in AI_PROVIDERS:
             current_provider = DEFAULT_PROVIDER
         self.provider_var = ctk.StringVar(value=_provider_label(current_provider, lang))
-        menu = ctk.CTkOptionMenu(provider_col, values=list(self._provider_map), variable=self.provider_var, width=260)
+        menu = theme.option_menu(provider_col, values=list(self._provider_map), variable=self.provider_var, width=260)
         menu.pack(anchor="w", pady=(4, 0))
 
         ctk.CTkLabel(
@@ -240,7 +225,7 @@ class ApiKeyStep(_StepFrame):
             font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
         ).pack(anchor="w")
         self.live_model_var = ctk.StringVar(value=resolve_live_model(data.get("live_model")))
-        ctk.CTkOptionMenu(
+        theme.option_menu(
             model_col, values=list(LIVE_MODELS), variable=self.live_model_var, width=260,
         ).pack(anchor="w", pady=(4, 0))
 
@@ -267,7 +252,7 @@ class ApiKeyStep(_StepFrame):
         ).pack(anchor="w", pady=(0, 16))
 
         help_url = AI_PROVIDERS[DEFAULT_PROVIDER]["key_help_url"]
-        info_card = ctk.CTkFrame(self.body, fg_color=theme.COLOR_CARD, corner_radius=theme.RADIUS)
+        info_card = theme.card(self.body)
         info_card.pack(anchor="w", fill="x", pady=(4, 0))
         ctk.CTkLabel(
             info_card, text=f"ℹ  {_loc('key_help_text', lang)}", font=theme.FONT_BODY,
@@ -275,7 +260,7 @@ class ApiKeyStep(_StepFrame):
         ).pack(anchor="w", padx=16, pady=(12, 4))
         ctk.CTkButton(
             info_card, text=_loc("open_ai_studio", lang), fg_color="transparent",
-            text_color=theme.ACCENT_2, hover_color=theme.COLOR_ENTRY, anchor="w",
+            text_color=theme.ACCENT_2, hover_color=theme.COLOR_CONTROL, anchor="w",
             command=lambda: webbrowser.open(help_url),
         ).pack(anchor="w", padx=8, pady=(0, 10))
 
@@ -309,7 +294,7 @@ class IdentityStep(_StepFrame):
 
         ctk.CTkLabel(left, text=_loc("voice_label_onboard", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT).pack(anchor="w")
         self.voice_var = ctk.StringVar(value=data.get("voice_name", GEMINI_VOICES[0]))
-        ctk.CTkOptionMenu(left, values=GEMINI_VOICES, variable=self.voice_var, width=280).pack(anchor="w", pady=(4, 16))
+        theme.option_menu(left, values=GEMINI_VOICES, variable=self.voice_var, width=280).pack(anchor="w", pady=(4, 16))
 
         ctk.CTkLabel(
             left, text=_loc("personality_label_onboard", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
@@ -319,7 +304,7 @@ class IdentityStep(_StepFrame):
         if current_personality not in PERSONALITY_PRESETS:
             current_personality = DEFAULT_PERSONALITY
         self.personality_var = ctk.StringVar(value=personality_label(current_personality, lang))
-        ctk.CTkOptionMenu(left, values=list(self._personality_map), variable=self.personality_var, width=280).pack(
+        theme.option_menu(left, values=list(self._personality_map), variable=self.personality_var, width=280).pack(
             anchor="w", pady=(4, 4)
         )
         self.personality_desc = ctk.CTkLabel(
@@ -374,13 +359,13 @@ class UnrealSetupStep(_StepFrame):
         self.path_entry.pack(side="left")
         self.path_entry.insert(0, data.get("ue_project_path", ""))
         ctk.CTkButton(
-            path_row, text=_loc("browse_btn", lang), width=90, corner_radius=theme.RADIUS,
-            fg_color="transparent", border_width=1, border_color=theme.COLOR_BORDER,
-            text_color=theme.COLOR_TEXT, hover_color=theme.COLOR_ENTRY,
+            path_row, text=_loc("browse_btn", lang), width=90, corner_radius=theme.PILL,
+            fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER,
+            text_color=theme.COLOR_TEXT,
             command=self._browse_folder,
         ).pack(side="left", padx=(8, 0))
 
-        info_card = ctk.CTkFrame(self.body, fg_color=theme.COLOR_CARD, corner_radius=theme.RADIUS)
+        info_card = theme.card(self.body)
         info_card.pack(anchor="w", fill="x", pady=(16, 16))
         ctk.CTkLabel(
             info_card, text=_loc("ue_help_text", lang),
@@ -399,9 +384,9 @@ class UnrealSetupStep(_StepFrame):
         )
         self.gdd_label.pack(side="left")
         ctk.CTkButton(
-            gdd_row, text=_loc("gdd_upload_btn", lang), width=90, corner_radius=theme.RADIUS,
-            fg_color="transparent", border_width=1, border_color=theme.COLOR_BORDER,
-            text_color=theme.COLOR_TEXT, hover_color=theme.COLOR_ENTRY,
+            gdd_row, text=_loc("gdd_upload_btn", lang), width=90, corner_radius=theme.PILL,
+            fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER,
+            text_color=theme.COLOR_TEXT,
             command=self._browse_gdd,
         ).pack(side="left", padx=(12, 0))
 
@@ -466,7 +451,7 @@ class SummaryStep(_StepFrame):
     def __init__(self, master, data: dict):
         lang = _lang_of(data)
         super().__init__(master, _loc("summary_title", lang), _loc("summary_subtitle", lang))
-        card = ctk.CTkFrame(self.body, fg_color=theme.COLOR_CARD, corner_radius=theme.RADIUS)
+        card = theme.card(self.body)
         card.pack(fill="both", expand=True)
         rows = [
             (_loc("language_row", lang), UI_LANGUAGES[lang]["label"]),
@@ -498,7 +483,7 @@ class OnboardingWizard(ctk.CTk):
         self.data = load_config()
         self.title(_loc("wizard_title", _lang_of(self.data)))
         self.geometry(WINDOW_SIZE)
-        self.minsize(720, 520)
+        self.minsize(760, 580)
         self.resizable(True, True)
 
         theme.apply_theme(self.data.get("theme", "dark"))
@@ -511,24 +496,26 @@ class OnboardingWizard(ctk.CTk):
         outer = ctk.CTkFrame(self, fg_color="transparent")
         outer.pack(fill="both", expand=True, padx=36, pady=28)
 
-        self.progress = ctk.CTkProgressBar(outer, height=6, corner_radius=3, progress_color=theme.ACCENT)
+        self.progress = ctk.CTkProgressBar(outer, height=6, corner_radius=3)
         self.progress.pack(fill="x", pady=(0, 24))
 
-        self.content_area = ctk.CTkFrame(outer, fg_color="transparent")
-        self.content_area.pack(fill="both", expand=True)
+        island = theme.card(outer)
+        island.pack(fill="both", expand=True)
+        self.content_area = ctk.CTkFrame(island, fg_color="transparent")
+        self.content_area.pack(fill="both", expand=True, padx=26, pady=22)
 
         nav = ctk.CTkFrame(outer, fg_color="transparent")
         nav.pack(fill="x", pady=(20, 0))
         self.back_btn = ctk.CTkButton(
-            nav, text="", width=110, corner_radius=theme.RADIUS, fg_color="transparent",
-            border_width=1, border_color=theme.COLOR_BORDER, text_color=theme.COLOR_TEXT,
-            hover_color=theme.COLOR_ENTRY, command=self._go_back,
+            nav, text="", width=110, corner_radius=theme.PILL, fg_color=theme.COLOR_CONTROL,
+            text_color=theme.COLOR_TEXT,
+            hover_color=theme.COLOR_CONTROL_HOVER, command=self._go_back,
         )
         self.back_btn.pack(side="left")
         self.error_label = ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL, text_color="#f87171")
         self.error_label.pack(side="left", padx=16)
         self.next_btn = ctk.CTkButton(
-            nav, text="", width=140, corner_radius=theme.RADIUS, fg_color=theme.ACCENT,
+            nav, text="", width=140, corner_radius=theme.PILL, fg_color=theme.ACCENT,
             hover_color=theme.ACCENT_HOVER, command=self._go_next,
         )
         self.next_btn.pack(side="right")
@@ -643,31 +630,35 @@ class QuickSettingsWindow(ctk.CTk):
         scroll = ctk.CTkScrollableFrame(outer, fg_color="transparent")
         scroll.pack(fill="both", expand=True)
 
+        # Каждая группа настроек — отдельный остров, как всплывашки панели Pixie.
         self._build_field_license(scroll)
-        self._build_field_language(scroll)
-        self._build_field_theme(scroll)
-        self._build_field_provider_and_key(scroll)
-        self._build_field_identity(scroll)
-        self._build_field_project(scroll)
-        self._build_field_ue(scroll)
-        self._build_field_gdd(scroll)
+        interface = self._island(scroll)
+        self._build_field_language(interface)
+        self._build_field_theme(interface)
+        self._build_field_provider_and_key(self._island(scroll))
+        identity = self._island(scroll)
+        self._build_field_identity(identity)
+        self._build_field_project(identity)
+        unreal = self._island(scroll)
+        self._build_field_ue(unreal)
+        self._build_field_gdd(unreal)
         # Импорт get_audio_device_list из audio_utils (а не из main, чтобы избежать циклического импорта)
         # Функция создаёт собственный PyAudio внутри и гарантированно его закрывает.
         from audio_utils import get_audio_device_list as _gadl
         self._get_audio_device_list = _gadl
-        self._build_field_audio(scroll)
+        self._build_field_audio(self._island(scroll))
 
         nav = ctk.CTkFrame(outer, fg_color="transparent")
         nav.pack(fill="x", pady=(16, 0))
         ctk.CTkButton(
-            nav, text=L("close_btn"), width=110, corner_radius=theme.RADIUS, fg_color="transparent",
-            border_width=1, border_color=theme.COLOR_BORDER, text_color=theme.COLOR_TEXT,
-            hover_color=theme.COLOR_ENTRY, command=self._on_close,
+            nav, text=L("close_btn"), width=110, corner_radius=theme.PILL, fg_color=theme.COLOR_CONTROL,
+            text_color=theme.COLOR_TEXT,
+            hover_color=theme.COLOR_CONTROL_HOVER, command=self._on_close,
         ).pack(side="left")
         self.status_label = ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL, text_color="#34d399")
         self.status_label.pack(side="left", padx=16)
         ctk.CTkButton(
-            nav, text=L("save_btn"), width=140, corner_radius=theme.RADIUS, fg_color=theme.ACCENT,
+            nav, text=L("save_btn"), width=140, corner_radius=theme.PILL, fg_color=theme.ACCENT,
             hover_color=theme.ACCENT_HOVER, command=self._save,
         ).pack(side="right")
 
@@ -678,16 +669,24 @@ class QuickSettingsWindow(ctk.CTk):
 
     # --- Секции полей ---
 
+    def _island(self, master) -> ctk.CTkFrame:
+        """Карточка-остров для группы настроек; возвращает внутреннюю область с отступами."""
+        card = theme.card(master)
+        card.pack(fill="x", pady=(0, 12), padx=(0, 6))
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="x", padx=16, pady=(4, 14))
+        return inner
+
     def _section_label(self, master, text: str, first: bool = False):
         ctk.CTkLabel(master, text=text, font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT).pack(
-            anchor="w", pady=(0 if first else 14, 4)
+            anchor="w", pady=(0 if first else 12, 4)
         )
 
     def _build_field_license(self, master):
         """Секция активации Pixie Pro — карточка вверху: статус + поле ключа."""
         L = self._t
-        card = ctk.CTkFrame(master, fg_color=theme.COLOR_CARD, corner_radius=theme.RADIUS)
-        card.pack(fill="x", pady=(0, 4))
+        card = theme.card(master)
+        card.pack(fill="x", pady=(0, 12), padx=(0, 6))
         inner = ctk.CTkFrame(card, fg_color="transparent")
         inner.pack(fill="x", padx=16, pady=14)
         self._section_label(inner, L("license_section"), first=True)
@@ -717,7 +716,7 @@ class QuickSettingsWindow(ctk.CTk):
             self.license_entry.insert(0, self.data["license_key"])
 
         self._activate_btn = ctk.CTkButton(
-            lic_row, text=L("activate_btn"), width=110, corner_radius=theme.RADIUS,
+            lic_row, text=L("activate_btn"), width=110, corner_radius=theme.PILL,
             fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
             command=self._on_activate_license,
         )
@@ -726,7 +725,7 @@ class QuickSettingsWindow(ctk.CTk):
 
         ctk.CTkButton(
             inner, text=L("get_license_link"), fg_color="transparent",
-            text_color=theme.ACCENT_2, hover_color=theme.COLOR_ENTRY, anchor="w",
+            text_color=theme.ACCENT_2, hover_color=theme.COLOR_CONTROL, anchor="w",
             command=lambda: webbrowser.open(licensing.PRO_PURCHASE_URL),
         ).pack(anchor="w", pady=(4, 0))
 
@@ -803,19 +802,19 @@ class QuickSettingsWindow(ctk.CTk):
         labels = [info["label"] for info in UI_LANGUAGES.values()]
         self._lang_label_to_key = {info["label"]: key for key, info in UI_LANGUAGES.items()}
         self.lang_var = ctk.StringVar(value=UI_LANGUAGES[self._lang]["label"])
-        ctk.CTkOptionMenu(master, values=labels, variable=self.lang_var, width=320).pack(anchor="w")
+        theme.option_menu(master, values=labels, variable=self.lang_var, width=320).pack(anchor="w")
 
     def _build_field_theme(self, master):
         self._section_label(master, self._t("theme_label"))
         row = ctk.CTkFrame(master, fg_color="transparent")
         row.pack(anchor="w")
         self.theme_var = ctk.StringVar(value=self.data.get("theme", "dark"))
-        self.dark_btn = ctk.CTkButton(row, text=self._t("dark_btn"), width=110, corner_radius=theme.RADIUS,
-                                       command=lambda: self._pick_theme("dark"))
-        self.dark_btn.pack(side="left", padx=(0, 6))
-        self.light_btn = ctk.CTkButton(row, text=self._t("light_btn"), width=110, corner_radius=theme.RADIUS,
-                                        command=lambda: self._pick_theme("light"))
-        self.light_btn.pack(side="left")
+        self._theme_labels = {"dark": self._t("dark_btn"), "light": self._t("light_btn")}
+        self.theme_switch = theme.segmented(
+            row, values=list(self._theme_labels.values()), width=220,
+            command=lambda label: self._pick_theme(next(k for k, v in self._theme_labels.items() if v == label)),
+        )
+        self.theme_switch.pack(side="left")
         self._refresh_theme_buttons()
 
     def _pick_theme(self, val: str):
@@ -824,14 +823,7 @@ class QuickSettingsWindow(ctk.CTk):
         self._refresh_theme_buttons()
 
     def _refresh_theme_buttons(self):
-        selected = self.theme_var.get()
-        for btn, key in ((self.dark_btn, "dark"), (self.light_btn, "light")):
-            if key == selected:
-                btn.configure(fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
-                              text_color="#ffffff", border_width=2, border_color=theme.ACCENT)
-            else:
-                btn.configure(fg_color="transparent", hover_color=theme.COLOR_ENTRY,
-                              text_color=theme.COLOR_TEXT, border_width=1, border_color=theme.COLOR_BORDER)
+        self.theme_switch.set(self._theme_labels.get(self.theme_var.get(), self._theme_labels["dark"]))
 
     def _build_field_provider_and_key(self, master):
         L = self._t
@@ -841,13 +833,13 @@ class QuickSettingsWindow(ctk.CTk):
         if current_provider not in AI_PROVIDERS:
             current_provider = DEFAULT_PROVIDER
         self.provider_var = ctk.StringVar(value=_provider_label(current_provider, self._lang))
-        ctk.CTkOptionMenu(
+        theme.option_menu(
             master, values=list(self._provider_label_to_key), variable=self.provider_var, width=320,
         ).pack(anchor="w")
 
         self._section_label(master, L("live_model_label"))
         self.live_model_var = ctk.StringVar(value=resolve_live_model(self.data.get("live_model")))
-        ctk.CTkOptionMenu(master, values=list(LIVE_MODELS), variable=self.live_model_var, width=320).pack(anchor="w")
+        theme.option_menu(master, values=list(LIVE_MODELS), variable=self.live_model_var, width=320).pack(anchor="w")
 
         self._section_label(master, L("api_key_label"))
         key_row = ctk.CTkFrame(master, fg_color="transparent")
@@ -871,7 +863,7 @@ class QuickSettingsWindow(ctk.CTk):
 
         self._section_label(master, L("voice_label"))
         self.voice_var = ctk.StringVar(value=self.data.get("voice_name", GEMINI_VOICES[0]))
-        ctk.CTkOptionMenu(master, values=GEMINI_VOICES, variable=self.voice_var, width=320).pack(anchor="w")
+        theme.option_menu(master, values=GEMINI_VOICES, variable=self.voice_var, width=320).pack(anchor="w")
 
         self._section_label(master, L("personality_label"))
         self._personality_label_to_key = _personality_options(self._lang)
@@ -879,7 +871,7 @@ class QuickSettingsWindow(ctk.CTk):
         if current_personality not in PERSONALITY_PRESETS:
             current_personality = DEFAULT_PERSONALITY
         self.personality_var = ctk.StringVar(value=personality_label(current_personality, self._lang))
-        ctk.CTkOptionMenu(
+        theme.option_menu(
             master, values=list(self._personality_label_to_key),
             variable=self.personality_var, width=320,
         ).pack(anchor="w")
@@ -891,7 +883,7 @@ class QuickSettingsWindow(ctk.CTk):
         if current_project not in PROJECT_TYPES:
             current_project = DEFAULT_PROJECT_TYPE
         self.project_var = ctk.StringVar(value=project_label(current_project, self._lang))
-        ctk.CTkOptionMenu(
+        theme.option_menu(
             master, values=list(self._project_label_to_key),
             variable=self.project_var, width=320,
         ).pack(anchor="w")
@@ -904,9 +896,9 @@ class QuickSettingsWindow(ctk.CTk):
         self.path_entry.pack(side="left")
         self.path_entry.insert(0, self.data.get("ue_project_path", ""))
         ctk.CTkButton(
-            row, text=self._t("browse_btn"), width=90, corner_radius=theme.RADIUS,
-            fg_color="transparent", border_width=1, border_color=theme.COLOR_BORDER,
-            text_color=theme.COLOR_TEXT, hover_color=theme.COLOR_ENTRY,
+            row, text=self._t("browse_btn"), width=90, corner_radius=theme.PILL,
+            fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER,
+            text_color=theme.COLOR_TEXT,
             command=self._browse_folder,
         ).pack(side="left", padx=(8, 0))
 
@@ -927,9 +919,9 @@ class QuickSettingsWindow(ctk.CTk):
         )
         self.gdd_label.pack(side="left")
         ctk.CTkButton(
-            row, text=self._t("gdd_upload_btn"), width=90, corner_radius=theme.RADIUS,
-            fg_color="transparent", border_width=1, border_color=theme.COLOR_BORDER,
-            text_color=theme.COLOR_TEXT, hover_color=theme.COLOR_ENTRY,
+            row, text=self._t("gdd_upload_btn"), width=90, corner_radius=theme.PILL,
+            fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER,
+            text_color=theme.COLOR_TEXT,
             command=self._browse_gdd,
         ).pack(side="left", padx=(12, 0))
 
@@ -1003,7 +995,7 @@ class QuickSettingsWindow(ctk.CTk):
                     break
 
         self.audio_input_var = ctk.StringVar(value=current_input_display)
-        ctk.CTkOptionMenu(
+        theme.option_menu(
             master, values=mic_items, variable=self.audio_input_var, width=420,
             fg_color=theme.ACCENT, button_color=theme.ACCENT_HOVER, button_hover_color=theme.ACCENT_HOVER,
         ).pack(anchor="w", pady=(0, 16))
@@ -1036,7 +1028,7 @@ class QuickSettingsWindow(ctk.CTk):
                     break
 
         self.audio_output_var = ctk.StringVar(value=current_output_display)
-        ctk.CTkOptionMenu(
+        theme.option_menu(
             master, values=spk_items, variable=self.audio_output_var, width=420,
             fg_color=theme.ACCENT, button_color=theme.ACCENT_HOVER, button_hover_color=theme.ACCENT_HOVER,
         ).pack(anchor="w", pady=(0, 16))

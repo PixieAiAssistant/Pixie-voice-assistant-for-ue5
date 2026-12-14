@@ -23,7 +23,7 @@ from config_loader import BASE_DIR, load_config, update_config
 from localization import _ as _loc, personality_label, project_label
 
 PRICING_URL = licensing.PRO_PURCHASE_URL  # единый URL покупки: сайт, раздел тарифов
-WINDOW_SIZE = "560x760"
+WINDOW_SIZE = "540x640"
 
 # Маркер-аргумент: при запуске с этим флагом процесс является АГЕНТОМ
 # (запускается дашбордом как дочерний процесс и выполняет main()).
@@ -133,7 +133,7 @@ class Dashboard(ctk.CTk):
 
         self.title(_loc("window_title", self._lang, name=self.data.get("assistant_name", "Pixie")))
         self.geometry(WINDOW_SIZE)
-        self.minsize(480, 680)
+        self.minsize(480, 640)
         self.configure(fg_color=theme.COLOR_BG)
         self.protocol("WM_DELETE_WINDOW", self._on_exit)
 
@@ -142,45 +142,47 @@ class Dashboard(ctk.CTk):
 
     def _build_ui(self):
         outer = ctk.CTkFrame(self, fg_color="transparent")
-        outer.pack(fill="both", expand=True, padx=32, pady=28)
+        outer.pack(fill="both", expand=True, padx=26, pady=22)
+        name = self.data.get("assistant_name", "Pixie")
 
-        top_row = ctk.CTkFrame(outer, fg_color="transparent")
-        top_row.pack(fill="x")
-        theme_row = ctk.CTkFrame(top_row, fg_color="transparent")
-        theme_row.pack(side="right")
-        self.dark_btn = ctk.CTkButton(
-            theme_row, text=_loc("dark_btn", self._lang), width=90, height=30, corner_radius=theme.RADIUS,
-            command=lambda: self._on_theme_pick("dark"),
+        # --- Шапка-остров: точка состояния (как на панели), имя, статус, тема ---
+        head = theme.card(outer)
+        head.pack(fill="x", pady=(0, 14))
+        head_row = ctk.CTkFrame(head, fg_color="transparent")
+        head_row.pack(fill="x", padx=16, pady=14)
+        self.orb = theme.StatusOrb(head_row, size=34)
+        self.orb.pack(side="left", padx=(0, 10))
+        titles = ctk.CTkFrame(head_row, fg_color="transparent")
+        titles.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(titles, text=name, font=theme.FONT_TITLE, text_color=theme.COLOR_TEXT,
+                     anchor="w", height=30).pack(anchor="w")
+        self.subtitle_label = ctk.CTkLabel(
+            titles, text=_loc("subtitle_ready", self._lang), font=theme.FONT_BODY,
+            text_color=theme.COLOR_TEXT_DIM, anchor="w", justify="left", wraplength=280,
         )
-        self.dark_btn.pack(side="left", padx=(0, 6))
-        self.light_btn = ctk.CTkButton(
-            theme_row, text=_loc("light_btn", self._lang), width=90, height=30, corner_radius=theme.RADIUS,
-            command=lambda: self._on_theme_pick("light"),
+        self.subtitle_label.pack(anchor="w")
+        self._theme_labels = {"dark": _loc("dark_btn", self._lang), "light": _loc("light_btn", self._lang)}
+        self.theme_switch = theme.segmented(
+            head_row, values=list(self._theme_labels.values()), width=150,
+            command=lambda label: self._on_theme_pick(
+                next(k for k, v in self._theme_labels.items() if v == label)),
         )
-        self.light_btn.pack(side="left")
+        self.theme_switch.pack(side="right")
         self._refresh_theme_buttons()
 
-        # --- Заголовок / логотип ---
-        ctk.CTkLabel(
-            outer, text=self.data.get("assistant_name", "Pixie"), font=theme.FONT_TITLE,
-            text_color=theme.COLOR_TEXT,
-        ).pack(pady=(24, 0))
-        self.subtitle_label = ctk.CTkLabel(
-            outer, text=_loc("subtitle_ready", self._lang), font=theme.FONT_SUBTITLE,
-            text_color=theme.COLOR_TEXT_DIM,
-        )
-        self.subtitle_label.pack(pady=(4, 24))
-
-        # --- Карточка статуса ---
-        status_card = ctk.CTkFrame(outer, fg_color=theme.COLOR_CARD, corner_radius=theme.RADIUS)
-        status_card.pack(fill="x", pady=(0, 24))
+        # --- Остров статуса: тариф и профиль ассистента ---
+        status_card = theme.card(outer)
+        status_card.pack(fill="x", pady=(0, 14))
         pro_status = licensing.get_license_status()
         is_pro = getattr(pro_status, "valid", False)
-        badge_text = _loc("pro_active", self._lang) if is_pro else _loc("free_plan", self._lang)
-        badge_color = theme.ACCENT if is_pro else theme.COLOR_TEXT_DIM
-        ctk.CTkLabel(status_card, text=badge_text, font=theme.FONT_LABEL, text_color=badge_color).pack(
-            anchor="w", padx=18, pady=(14, 2)
-        )
+        badge_row = ctk.CTkFrame(status_card, fg_color="transparent")
+        badge_row.pack(fill="x", padx=16, pady=(14, 6))
+        ctk.CTkLabel(
+            badge_row, text=_loc("pro_active", self._lang) if is_pro else _loc("free_plan", self._lang),
+            font=theme.FONT_LABEL, corner_radius=12, height=26,
+            fg_color=theme.ACCENT if is_pro else theme.COLOR_CONTROL,
+            text_color="#ffffff" if is_pro else theme.COLOR_TEXT,
+        ).pack(side="left", ipadx=8)
         details = _loc("details_line", self._lang,
             voice=self.data.get('voice_name', 'Aoede'),
             personality=personality_label(self.data.get("personality", ""), self._lang),
@@ -188,65 +190,51 @@ class Dashboard(ctk.CTk):
         )
         ctk.CTkLabel(
             status_card, text=details, font=theme.FONT_BODY, text_color=theme.COLOR_TEXT_DIM,
-            justify="left",
-        ).pack(anchor="w", padx=18, pady=(0, 14))
+            justify="left", anchor="w", wraplength=460,
+        ).pack(anchor="w", padx=16, pady=(0, 14))
 
         self._build_ue_card(outer)
 
-        # --- Основная кнопка Запуск/Остановка ---
-        self.start_stop_btn = ctk.CTkButton(
-            outer, text=_loc("start_btn", self._lang), height=52, font=theme.FONT_LABEL,
-            corner_radius=theme.RADIUS, fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
-            command=self._on_start_stop,
-        )
-        self.start_stop_btn.pack(fill="x", pady=(0, 12))
+        # --- Главная кнопка Запуск/Остановка ---
+        self.start_stop_btn = theme.button(outer, _loc("start_btn", self._lang), "primary", height=50,
+                                           command=self._on_start_stop)
+        self.start_stop_btn.pack(fill="x", pady=(4, 10))
 
-        ctk.CTkButton(
-            outer, text=_loc("settings_btn", self._lang), height=44, font=theme.FONT_BODY,
-            corner_radius=theme.RADIUS, fg_color="transparent", border_width=1,
-            border_color=theme.COLOR_BORDER, text_color=theme.COLOR_TEXT, hover_color=theme.COLOR_ENTRY,
-            command=self._on_settings,
-        ).pack(fill="x", pady=(0, 12))
-
-        pro_btn_text = _loc("manage_sub", self._lang) if is_pro else _loc("get_pro", self._lang)
-        ctk.CTkButton(
-            outer, text=pro_btn_text, height=44, font=theme.FONT_BODY,
-            corner_radius=theme.RADIUS, fg_color="transparent", border_width=1,
-            border_color=theme.ACCENT, text_color=theme.ACCENT, hover_color=theme.COLOR_ENTRY,
-            command=lambda: webbrowser.open(PRICING_URL),
-        ).pack(fill="x", pady=(0, 12))
+        row = ctk.CTkFrame(outer, fg_color="transparent")
+        row.pack(fill="x", pady=(0, 8))
+        row.grid_columnconfigure((0, 1), weight=1, uniform="half")
+        theme.button(row, _loc("settings_btn", self._lang), "secondary", command=self._on_settings).grid(
+            row=0, column=0, sticky="ew", padx=(0, 5))
+        pro_btn = theme.button(row, _loc("manage_sub", self._lang) if is_pro else _loc("get_pro", self._lang),
+                               "secondary", text_color=theme.ACCENT_2, command=lambda: webbrowser.open(PRICING_URL))
+        pro_btn.grid(row=0, column=1, sticky="ew", padx=(5, 0))
 
         if not is_pro:
             ctk.CTkLabel(
-                outer,
-                text=_loc("pro_hint", self._lang),
+                outer, text=_loc("pro_hint", self._lang),
                 font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, wraplength=460, justify="center",
-            ).pack(pady=(0, 12))
+            ).pack(pady=(4, 6))
 
-        ctk.CTkButton(
-            outer, text=_loc("exit_btn", self._lang), height=36, font=theme.FONT_SMALL,
-            corner_radius=theme.RADIUS, fg_color="transparent", text_color=theme.COLOR_TEXT_DIM,
-            hover_color=theme.COLOR_ENTRY, command=self._on_exit,
-        ).pack(fill="x", pady=(8, 0))
+        theme.button(outer, _loc("exit_btn", self._lang), "ghost", height=32, font=theme.FONT_SMALL,
+                     command=self._on_exit).pack(pady=(6, 0))
 
     # ------------------------------------------------------------------
     # Unreal Engine: версия + плагин PixieBridge (Blueprint-логика)
     # ------------------------------------------------------------------
     def _build_ue_card(self, outer):
-        """Карточка «Unreal Engine»: выбор версии и установка плагина одной кнопкой.
+        """Остров «Unreal Engine»: выбор версии и установка плагина одной кнопкой.
 
         Версия определяет, какие справки/рецепты/плагин использует Pixie (ue_versions/<версия>).
         Если версия ещё не выбрана — берём её из .uproject проекта, указанного в настройках.
         """
         if self.data.get("project_type") == "no_ue":
             return  # пользователь работает без Unreal — карточка не нужна
-        card = ctk.CTkFrame(outer, fg_color=theme.COLOR_CARD, corner_radius=theme.RADIUS)
-        card.pack(fill="x", pady=(0, 24))
+        card = theme.card(outer)
+        card.pack(fill="x", pady=(0, 14))
 
         row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x", padx=18, pady=(14, 4))
-        ctk.CTkLabel(row, text=_loc("ue_card_title", self._lang), font=theme.FONT_LABEL,
-                     text_color=theme.COLOR_TEXT).pack(side="left")
+        row.pack(fill="x", padx=16, pady=(12, 2))
+        theme.section_title(row, _loc("ue_card_title", self._lang)).pack(side="left")
 
         versions = ue_versions.available_versions()
         uproject = ue_versions.find_uproject(self.data.get("ue_project_path"))
@@ -255,9 +243,8 @@ class Dashboard(ctk.CTk):
             # Автовыбор по проекту, один раз: дальше пользователь меняет сам.
             self.data = update_config(ue_version=project_version)
         self.ue_version_var = ctk.StringVar(value=ue_versions.selected_version(self.data))
-        ctk.CTkOptionMenu(
-            row, values=[f"UE {v}" for v in versions], width=120, corner_radius=theme.RADIUS,
-            fg_color=theme.ACCENT, button_color=theme.ACCENT, button_hover_color=theme.ACCENT_HOVER,
+        theme.option_menu(
+            row, values=[f"UE {v}" for v in versions], width=110,
             variable=ctk.StringVar(value=f"UE {self.ue_version_var.get()}"),
             command=self._on_ue_version_pick,
         ).pack(side="right")
@@ -268,14 +255,9 @@ class Dashboard(ctk.CTk):
             card, text="", font=theme.FONT_BODY, text_color=theme.COLOR_TEXT_DIM,
             justify="left", anchor="w", wraplength=460,
         )
-        self.ue_status_label.pack(fill="x", padx=18, pady=(4, 4))
-        self.ue_install_btn = ctk.CTkButton(
-            card, text=_loc("ue_install_btn", self._lang), height=36, font=theme.FONT_BODY,
-            corner_radius=theme.RADIUS, fg_color="transparent", border_width=1,
-            border_color=theme.ACCENT, text_color=theme.ACCENT, hover_color=theme.COLOR_ENTRY,
-            command=self._on_install_plugin,
-        )
-        self._ue_bottom_pad = ctk.CTkFrame(card, fg_color="transparent", height=10)
+        self.ue_status_label.pack(fill="x", padx=16, pady=(4, 4))
+        self.ue_install_btn = theme.button(card, _loc("ue_install_btn", self._lang), "primary", height=34,
+                                           command=self._on_install_plugin)
         self._refresh_ue_card()
 
     def _on_ue_version_pick(self, label: str):
@@ -320,13 +302,13 @@ class Dashboard(ctk.CTk):
         self.ue_status_label.configure(text="\n".join(lines), text_color=color)
 
         self.ue_install_btn.pack_forget()
-        self._ue_bottom_pad.pack_forget()
         if state.can_install:
             key = "ue_install_btn" if state.code == "not_installed" else "ue_update_btn"
             self.ue_install_btn.configure(text=_loc(key, self._lang), state="normal")
-            self.ue_install_btn.pack(fill="x", padx=18, pady=(4, 14))
+            self.ue_status_label.pack_configure(pady=(4, 4))
+            self.ue_install_btn.pack(fill="x", padx=16, pady=(4, 14))
         else:
-            self._ue_bottom_pad.pack(fill="x")
+            self.ue_status_label.pack_configure(pady=(4, 14))
 
     def _on_install_plugin(self):
         self.ue_install_btn.configure(state="disabled")
@@ -346,21 +328,11 @@ class Dashboard(ctk.CTk):
         self._refresh_theme_buttons()
 
     def _refresh_theme_buttons(self):
-        """Подсвечивает активную тему заливкой+обводкой, вторая кнопка — прозрачная
-        с рамкой. Раньше был обычный CTkSwitch без чёткой индикации выбранного
-        состояния — по просьбе сделано явным и презентабельным, как в онбординге."""
+        """Выбранная тема подсвечена в переключателе-пилюле."""
         selected = self.data.get("theme", "dark")
-        for btn, key in ((self.dark_btn, "dark"), (self.light_btn, "light")):
-            if key == selected:
-                btn.configure(
-                    fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
-                    text_color="#ffffff", border_width=2, border_color=theme.ACCENT,
-                )
-            else:
-                btn.configure(
-                    fg_color="transparent", hover_color=theme.COLOR_ENTRY,
-                    text_color=theme.COLOR_TEXT, border_width=1, border_color=theme.COLOR_BORDER,
-                )
+        self.theme_switch.set(self._theme_labels.get(selected, self._theme_labels["dark"]))
+        if hasattr(self, "orb"):
+            self.orb.set_state(self.orb._state)   # перекрасить фон точки под тему
 
     # ------------------------------------------------------------------
     # Управление агентом (Start/Stop)
@@ -369,17 +341,15 @@ class Dashboard(ctk.CTk):
         """Обновляет кнопку и подпись в соответствии с состоянием агента."""
         running = self._is_agent_running()
         if running:
-            self.start_stop_btn.configure(
-                text=_loc("stop_btn", self._lang),
-                fg_color="#e74c3c", hover_color="#c0392b",
-            )
+            self.start_stop_btn.configure(text=_loc("stop_btn", self._lang))
+            theme.restyle_button(self.start_stop_btn, "danger")
             self.subtitle_label.configure(text=_loc("agent_running", self._lang))
+            self.orb.set_state("starting" if self._loading is not None else "online")
         else:
-            self.start_stop_btn.configure(
-                text=_loc("start_btn", self._lang),
-                fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
-            )
+            self.start_stop_btn.configure(text=_loc("start_btn", self._lang))
+            theme.restyle_button(self.start_stop_btn, "primary")
             self.subtitle_label.configure(text=_loc("subtitle_ready", self._lang))
+            self.orb.set_state("offline")
 
     def _is_agent_running(self) -> bool:
         """Проверяет, жив ли дочерний процесс агента."""
@@ -433,6 +403,7 @@ class Dashboard(ctk.CTk):
 
         self._refresh_agent_state()
         self._show_loading()
+        self.orb.set_state("starting")
         self._poll_loading()
 
     def _stop_agent(self):
@@ -461,26 +432,24 @@ class Dashboard(ctk.CTk):
         self._loading_wall_start = time.time()
         overlay = ctk.CTkFrame(self, fg_color=theme.COLOR_BG, corner_radius=0)
         overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
-        box = ctk.CTkFrame(overlay, fg_color="transparent")
+        box = theme.card(overlay)
         box.place(relx=0.5, rely=0.45, anchor="center")
-        self._spinner = theme.LoadingSpinner(box, size=130)
-        self._spinner.pack(pady=(0, 22))
+        self._spinner = theme.LoadingSpinner(box, size=110)
+        self._spinner.configure(bg=theme.current_color(theme.COLOR_CARD))
+        self._spinner._bg = theme.current_color(theme.COLOR_CARD)
+        self._spinner.pack(padx=60, pady=(34, 18))
         self._spinner.start()
         ctk.CTkLabel(
             box, text=_loc("loading_title", self._lang, name=self.data.get("assistant_name", "Pixie")),
             font=theme.FONT_TITLE, text_color=theme.COLOR_TEXT,
-        ).pack()
+        ).pack(padx=30)
         self._loading_step = ctk.CTkLabel(
             box, text=_loc("loading_step1", self._lang), font=theme.FONT_SUBTITLE,
             text_color=theme.COLOR_TEXT_DIM, wraplength=420, justify="center",
         )
-        self._loading_step.pack(pady=(8, 24))
-        ctk.CTkButton(
-            box, text=_loc("stop_btn", self._lang), width=200, height=36, font=theme.FONT_SMALL,
-            corner_radius=theme.RADIUS, fg_color="transparent", border_width=1,
-            border_color=theme.COLOR_BORDER, text_color=theme.COLOR_TEXT_DIM, hover_color=theme.COLOR_ENTRY,
-            command=self._stop_agent,
-        ).pack()
+        self._loading_step.pack(padx=30, pady=(8, 20))
+        theme.button(box, _loc("stop_btn", self._lang), "secondary", width=180, height=34,
+                     command=self._stop_agent).pack(pady=(0, 26))
         self._loading = overlay
 
     def _hide_loading(self):
@@ -509,6 +478,7 @@ class Dashboard(ctk.CTk):
             self._hide_loading()
             self._refresh_agent_state()
             self.subtitle_label.configure(text=_loc("agent_failed", self._lang))
+            self.orb.set_state("error")
             return
         if self._agent_is_ready():
             self._hide_loading()
