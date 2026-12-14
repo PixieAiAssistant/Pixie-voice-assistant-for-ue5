@@ -206,7 +206,7 @@ def build_index(force: bool = False) -> str:
         same_version = (data.get("engine_version") == cfg["engine_version"]
                         and data.get("recipes_dir") == cfg["recipes_dir"])
         if age < 7 * 86400 and same_version:
-            return f"✅ Индекс UE {cfg['engine_version']} актуален ({data.get('count', 0)} записей)."
+            return f"✅ UE {cfg['engine_version']} index is up to date ({data.get('count', 0)} entries)."
 
     entries: list[dict] = []
     seen: set[str] = set()
@@ -249,7 +249,7 @@ def build_index(force: bool = False) -> str:
     with open(_INDEX_PATH, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
-    return f"✅ Индекс UE {cfg['engine_version']} построен: {len(entries)} скриптов/recipes."
+    return f"✅ UE {cfg['engine_version']} index built: {len(entries)} scripts/recipes."
 
 
 def _load_index() -> dict:
@@ -261,7 +261,7 @@ def _load_index() -> dict:
 
 def search_library(query: str, limit: int = 6) -> str:
     if not query.strip():
-        return "❌ Укажи query для поиска (например: camera, blueprint, sequencer)."
+        return "❌ Give a search query (for example: camera, blueprint, sequencer)."
     build_index()
     data = _load_index()
     scored = []
@@ -272,7 +272,7 @@ def search_library(query: str, limit: int = 6) -> str:
     scored.sort(key=lambda x: (-x[0], x[1]["title"]))
     results = [e for _, e in scored[: max(1, min(limit, 10))]]
     if not results:
-        return f"❌ Ничего не найдено по запросу '{query}'. Попробуй: camera, asset, blueprint, subobject, toolset."
+        return f"❌ Nothing found for '{query}'. Try: camera, asset, blueprint, subobject, toolset."
     compact = [{
         "id": r["path"],
         "title": r["title"],
@@ -281,12 +281,12 @@ def search_library(query: str, limit: int = 6) -> str:
         "tags": r.get("tags", [])[:6],
         "apis": r.get("apis", [])[:8],
     } for r in results]
-    return f"✅ Найдено {len(compact)}:\n{json.dumps(compact, ensure_ascii=False, indent=2)}"
+    return f"✅ Found {len(compact)}:\n{json.dumps(compact, ensure_ascii=False, indent=2)}"
 
 
 def load_snippet(script_id: str, max_chars: int | None = None) -> str:
     if not script_id.strip():
-        return "❌ Укажи script_id из ue_library_search."
+        return "❌ Give a script_id from ue_library_search."
     cfg = _load_config()
     max_chars = max_chars or int(cfg.get("max_snippet_chars", 3500))
 
@@ -305,15 +305,15 @@ def load_snippet(script_id: str, max_chars: int | None = None) -> str:
         if match and match.exists():
             path = match
         else:
-            return f"❌ Файл не найден: {script_id}"
+            return f"❌ File not found: {script_id}"
 
     try:
         text = path.read_text(encoding="utf-8", errors="ignore")
     except OSError as exc:
-        return f"❌ Не удалось прочитать: {exc}"
+        return f"❌ Could not read: {exc}"
 
     if len(text) > max_chars:
-        text = text[:max_chars] + f"\n\n… (обрезано, всего {len(text)} символов)"
+        text = text[:max_chars] + f"\n\n… (truncated, {len(text)} characters in total)"
     return f"✅ Snippet `{path.name}`:\n```python\n{text}\n```"
 
 
@@ -323,7 +323,7 @@ def get_recipes_manifest() -> str:
     recipes_dir = Path(cfg["recipes_dir"])
     if not recipes_dir.exists():
         return ""
-    lines = [f"ЛОКАЛЬНЫЕ UE {cfg['engine_version']} RECIPES (полный текст через ue_library_load_snippet):"]
+    lines = [f"LOCAL UE {cfg['engine_version']} RECIPES (full text via ue_library_load_snippet):"]
     for p in sorted(recipes_dir.glob("*")):
         if p.suffix.lower() not in (".py", ".md"):
             continue
@@ -333,7 +333,7 @@ def get_recipes_manifest() -> str:
         except OSError:
             pass
         lines.append(f"- {p.name}: {summary or p.stem}")
-    lines.append(f"Примеры движка UE {cfg['engine_version']} — только через ue_library_search + ue_library_load_snippet.")
+    lines.append(f"UE {cfg['engine_version']} engine examples: only via ue_library_search + ue_library_load_snippet.")
     return "\n".join(lines)
 
 

@@ -6,7 +6,7 @@ import threading
 import queue
 
 # App version
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.3.3"
 
 
 # =========================================================================
@@ -42,10 +42,10 @@ def _write_debug_log(exc_type, exc_value, exc_tb, context: str = ""):
     try:
         lines = [
             "\n" + "=" * 70,
-            f"ВРЕМЯ: {__import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-            f"КОНТЕКСТ: {context}",
-            f"ТИП: {exc_type.__name__ if exc_type else 'Unknown'}",
-            f"ЗНАЧЕНИЕ: {exc_value}",
+            f"TIME: {__import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            f"CONTEXT: {context}",
+            f"TYPE: {exc_type.__name__ if exc_type else 'Unknown'}",
+            f"VALUE: {exc_value}",
             "TRACEBACK:",
         ]
         if exc_tb:
@@ -135,9 +135,9 @@ def _fatal_startup_error(exc: BaseException) -> None:
     """
     _write_debug_log(type(exc), exc, exc.__traceback__, "fatal_startup_error")
     _show_error_messagebox(
-        "Pixie — ошибка запуска",
-        f"Pixie не смогла запуститься:\n\n{type(exc).__name__}: {exc}\n\n"
-        f"Подробности записаны в файл:\n{DEBUG_LOG}",
+        "Pixie — startup error",
+        f"Pixie could not start:\n\n{type(exc).__name__}: {exc}\n\n"
+        f"Details were written to:\n{DEBUG_LOG}",
     )
     sys.exit(1)
 
@@ -185,7 +185,7 @@ import licensing
 # in the email is clicked, Windows passes it as sys.argv[1] to the running/new process.
 _pixie_uri_result = licensing.try_apply_from_argv(sys.argv)
 if _pixie_uri_result is not None:
-    print(f"[Система]: Применение лицензии из ссылки pixie://... valid={_pixie_uri_result.valid} reason={_pixie_uri_result.reason}")
+    print(f"[System]: Applying the license from a pixie://... link valid={_pixie_uri_result.valid} reason={_pixie_uri_result.reason}")
 
 # ---------- DPI awareness ----------
 try:
@@ -448,7 +448,7 @@ if not _is_agent_mode:
         sys.exit(0)
 else:
     _dashboard_action = "start"
-    print("[Система]: Процесс-агент запущен (режим --agent). Дашборд пропущен.")
+    print("[System]: Agent process started (--agent mode). Dashboard skipped.")
 
 # After onboarding/the dashboard the config may have changed (Settings): reload it.
 APP_CONFIG = load_config()
@@ -479,7 +479,7 @@ if APP_CONFIG.get("gemini_api_key"):
 _proxy_http = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or ""
 _proxy_https = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or ""
 if _proxy_http or _proxy_https:
-    print(f"[Система]: Обнаружен HTTP-прокси: HTTP={_proxy_http or '—'}, HTTPS={_proxy_https or '—'}")
+    print(f"[System]: HTTP proxy found: HTTP={_proxy_http or '—'}, HTTPS={_proxy_https or '—'}")
     # For aiohttp (used by google-genai under the hood) also set
     # the lowercase variables, since aiohttp looks at http_proxy/https_proxy
     if _proxy_http and not os.environ.get("http_proxy"):
@@ -487,7 +487,7 @@ if _proxy_http or _proxy_https:
     if _proxy_https and not os.environ.get("https_proxy"):
         os.environ["https_proxy"] = _proxy_https
 else:
-    print("[Система]: HTTP-прокси не обнаружен (работаем напрямую)")
+    print("[System]: No HTTP proxy found (connecting directly)")
 
 
 
@@ -508,7 +508,7 @@ def _load_env_file() -> None:
                 if key and key not in os.environ:
                     os.environ[key] = value
     except OSError as exc:
-        print(f"[Система]: Не удалось прочитать .env: {exc}")
+        print(f"[System]: Could not read .env: {exc}")
 
 
 _load_env_file()
@@ -609,23 +609,23 @@ def _select_audio_devices(p_audio):
     try:
         dev_count = p_audio.get_device_count()
     except Exception as e:
-        logger.error("Не удалось получить число аудиоустройств: %s", e)
+        logger.error("Could not get the number of audio devices: %s", e)
         return None, None
 
-    logger.debug("Доступно аудиоустройств: %d", dev_count)
+    logger.debug("Audio devices available: %d", dev_count)
     devices = []
     for i in range(dev_count):
         try:
             info = p_audio.get_device_info_by_index(i)
             devices.append((i, info))
             logger.debug(
-                "Аудиоустройство %d: name='%s' hostApi=%d inCh=%d outCh=%d sr=%s",
+                "Audio device %d: name='%s' hostApi=%d inCh=%d outCh=%d sr=%s",
                 i, fix_device_name(info.get("name", "?")), info.get("hostApi", -1),
                 info.get("maxInputChannels", 0), info.get("maxOutputChannels", 0),
                 info.get("defaultSampleRate", 0),
             )
             print(
-                f"[Аудио]: {i}: {fix_device_name(info.get('name', '?'))} "
+                f"[Audio]: {i}: {fix_device_name(info.get('name', '?'))} "
                 f"(in={info.get('maxInputChannels', 0)}, out={info.get('maxOutputChannels', 0)}, "
                 f"sr={info.get('defaultSampleRate', 0)})"
             )
@@ -638,17 +638,17 @@ def _select_audio_devices(p_audio):
 
     if not (isinstance(input_index, int) and 0 <= input_index < dev_count):
         if input_index is not None:
-            logger.warning("audio_input_device из config.json невалиден (%r) — игнорирую", input_index)
+            logger.warning("audio_input_device in config.json is invalid (%r): ignoring it", input_index)
         input_index = None
     if not (isinstance(output_index, int) and 0 <= output_index < dev_count):
         if output_index is not None:
-            logger.warning("audio_output_device из config.json невалиден (%r) — игнорирую", output_index)
+            logger.warning("audio_output_device in config.json is invalid (%r): ignoring it", output_index)
         output_index = None
 
     if input_index is not None:
-        logger.info("Устройство ввода из config.json: index=%d", input_index)
+        logger.info("Input device from config.json: index=%d", input_index)
     if output_index is not None:
-        logger.info("Устройство вывода из config.json: index=%d", output_index)
+        logger.info("Output device from config.json: index=%d", output_index)
 
     # --- 2. Auto-detection ---
     if input_index is None or output_index is None:
@@ -716,7 +716,7 @@ def _select_audio_devices(p_audio):
                     _dev_name = fix_device_name(p_audio.get_device_info_by_index(input_index).get("name", "?"))
                 except Exception:
                     pass
-                logger.info("Автовыбор входа: index=%d (%s)", input_index, _dev_name)
+                logger.info("Auto-selected input: index=%d (%s)", input_index, _dev_name)
 
         if output_index is None:
             out_candidates = _choose_candidates(False)
@@ -727,9 +727,9 @@ def _select_audio_devices(p_audio):
                     _dev_name = fix_device_name(p_audio.get_device_info_by_index(output_index).get("name", "?"))
                 except Exception:
                     pass
-                logger.info("Автовыбор выхода: index=%d (%s)", output_index, _dev_name)
+                logger.info("Auto-selected output: index=%d (%s)", output_index, _dev_name)
 
-    print(f"[Аудио]: Вход: index={input_index}, Выход: index={output_index}")
+    print(f"[Audio]: Input: index={input_index}, Output: index={output_index}")
     return input_index, output_index
 
 
@@ -742,16 +742,16 @@ PROTECTED_PATHS = ["windows", "system32", "program files", "boot", "recovery"]
 # run a command slipped in through text on the screen). Ordinary commands are not affected:
 # only destructive actions on the system and disks are blocked.
 _ALWAYS_BLOCKED = [
-    (r"\bformat(\.com)?\s+[a-z]:", "форматирование диска"),
+    (r"\bformat(\.com)?\s+[a-z]:", "disk formatting"),
     (r"\bdiskpart\b", "diskpart"),
-    (r"\bbcdedit\b", "загрузчик Windows"),
-    (r"\bvssadmin\b.*\bdelete\b", "удаление теневых копий"),
-    (r"\bwbadmin\b.*\bdelete\b", "удаление резервных копий"),
-    (r"\bcipher\b.*\s/w", "затирание диска"),
-    (r"\breg(\.exe)?\s+delete\s+hk(lm|ey_local_machine)", "удаление веток реестра HKLM"),
-    (r"\b(rd|rmdir)\b.*\s/s\b.*\b[a-z]:\\?\s*$", "удаление целого диска"),
-    (r"\b(del|erase)\b.*\s/s\b.*\b[a-z]:\\(\*(\.\*)?)?\s*$", "удаление всех файлов диска"),
-    (r"remove-item\b.*-recurse.*\b[a-z]:\\?\s*['\"]?\s*$", "удаление целого диска"),
+    (r"\bbcdedit\b", "Windows boot loader"),
+    (r"\bvssadmin\b.*\bdelete\b", "deleting shadow copies"),
+    (r"\bwbadmin\b.*\bdelete\b", "deleting backups"),
+    (r"\bcipher\b.*\s/w", "wiping a disk"),
+    (r"\breg(\.exe)?\s+delete\s+hk(lm|ey_local_machine)", "deleting HKLM registry keys"),
+    (r"\b(rd|rmdir)\b.*\s/s\b.*\b[a-z]:\\?\s*$", "deleting a whole disk"),
+    (r"\b(del|erase)\b.*\s/s\b.*\b[a-z]:\\(\*(\.\*)?)?\s*$", "deleting every file on a disk"),
+    (r"remove-item\b.*-recurse.*\b[a-z]:\\?\s*['\"]?\s*$", "deleting a whole disk"),
 ]
 # System folders as PATHS (not just any "windows" word in a user's file name).
 _SYSTEM_PATHS = (r"([a-z]:\\windows\b|\\system32\b|\\syswow64\b|program files|programdata\\microsoft"
@@ -769,7 +769,7 @@ def terminal_block_reason(command: str) -> str | None:
     if _re.search(_DESTRUCTIVE_VERBS, text):
         m = _re.search(_SYSTEM_PATHS, text)
         if m:
-            return f"изменение системной папки ({m.group(0)})"
+            return f"changing a system folder ({m.group(0)})"
     return None
 
 def is_path_safe(path: str) -> bool:
@@ -794,7 +794,7 @@ def focus_window(title_part: str) -> str:
     try:
         return win_apps.focus(title_part)
     except Exception as e:
-        return f"❌ Ошибка фокусировки окна: {e}"
+        return f"❌ Window focus error: {e}"
 
 
 def type_text(text: str, window: str = "") -> str:
@@ -810,15 +810,15 @@ def type_text(text: str, window: str = "") -> str:
             time.sleep(0.15)
         fg = win_apps.foreground_info()
         if not fg["hwnd"] or fg["shell"] or fg["ours"]:
-            return ("❌ Нет активного окна для ввода (на переднем плане рабочий стол или панель задач). "
-                    "Укажи window=<название окна> или сначала открой программу через open_app.")
+            return ("❌ No active window to type into (the desktop or the taskbar is in front). "
+                    "Give window=<window title> or open the program with open_app first.")
         pyperclip.copy(text)
         time.sleep(0.05)
         _send_key_combo(['ctrl', 'v'])
         time.sleep(0.05)
-        return f"✅ Текст вставлен в окно «{fg['title']}»: {text[:50]}"
+        return f"✅ Text typed into the window «{fg['title']}»: {text[:50]}"
     except Exception as e:
-        return f"❌ Ошибка ввода текста: {str(e)}"
+        return f"❌ Typing error: {str(e)}"
 
 def press_key(key: str) -> str:
     """Presses keys through SendInput with scan codes (independent of the layout).
@@ -828,15 +828,15 @@ def press_key(key: str) -> str:
         # Layout switch: win+space
         if k in ["`", "~", "тильда", "grave", "win+space", "win_space", "winspace"]:
             _send_key_combo(['win', 'space'])
-            return "Клавиша: Win+Space (смена раскладки клавиатуры)"
+            return "Key: Win+Space (switch keyboard layout)"
         
         if '+' in key:
             _send_key_combo_str(key)
         else:
             _send_single_key(key)
         time.sleep(0.05)
-        return f"Клавиша: {key}"
-    except Exception as e: return f"Ошибка: {str(e)}"
+        return f"Key: {key}"
+    except Exception as e: return f"Error: {str(e)}"
 
 def minimize_current_window() -> str:
     """Minimize the active window via Alt+Space → N (scan codes)."""
@@ -844,8 +844,8 @@ def minimize_current_window() -> str:
         _send_key_combo(['alt', 'space'])
         time.sleep(0.05)
         _send_single_key('n')
-        return "Свёрнуто"
-    except Exception as e: return f"Ошибка: {str(e)}"
+        return "Minimized"
+    except Exception as e: return f"Error: {str(e)}"
 
 def close_current_window() -> str:
     """Close the active foreground Windows window through taskkill.
@@ -856,13 +856,13 @@ def close_current_window() -> str:
         user32 = ctypes.windll.user32
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
-            return "❌ Нет активного окна (GetForegroundWindow вернул 0)."
+            return "❌ No active window (GetForegroundWindow returned 0)."
 
         # Window title
         length = user32.GetWindowTextLengthW(hwnd)
         buff = ctypes.create_unicode_buffer(length + 1)
         user32.GetWindowTextW(hwnd, buff, length + 1)
-        title = buff.value or "(без заголовка)"
+        title = buff.value or "(untitled)"
 
         # Process PID
         pid = ctypes.c_ulong()
@@ -870,7 +870,7 @@ def close_current_window() -> str:
         our_pid = os.getpid()
 
         if pid.value == our_pid:
-            return "❌ Это консоль самого агента — не буду закрывать."
+            return "❌ This is the agent's own console: I will not close it."
 
         proc = subprocess.run(
             f'taskkill /pid {pid.value} /f',
@@ -879,8 +879,8 @@ def close_current_window() -> str:
         )
         out = (proc.stdout or proc.stderr or '').strip()
         if proc.returncode == 0:
-            return f"✅ Закрыто окно '{title}' (PID {pid.value})"
-        return f"❌ Ошибка закрытия '{title}' (PID {pid.value}): {out[:200]}"
+            return f"✅ Closed the window '{title}' (PID {pid.value})"
+        return f"❌ Could not close '{title}' (PID {pid.value}): {out[:200]}"
     except Exception as e:
         return f"❌ close_current_window: {e}"
 
@@ -889,7 +889,7 @@ def close_window_by_name(name: str) -> str:
     Does NOT need focus: the most reliable way for a voice assistant."""
     try:
         if not name.strip():
-            return "❌ Укажи имя процесса или окна (например: notepad, notepad.exe, Блокнот)."
+            return "❌ Give a process or window name (e.g. notepad, notepad.exe, Блокнот)."
         nm = name.strip()
         # 1) By process image name (notepad.exe / notepad)
         exe = nm if nm.lower().endswith('.exe') else nm + '.exe'
@@ -900,7 +900,7 @@ def close_window_by_name(name: str) -> str:
         )
         o1 = (p1.stdout or p1.stderr or '').strip()
         if p1.returncode == 0:
-            return f"✅ Закрыто по процессу '{exe}': {o1[:200]}"
+            return f"✅ Closed by process '{exe}': {o1[:200]}"
 
         # 2) If nothing was found by exe: by the exact window title
         p2 = subprocess.run(
@@ -910,7 +910,7 @@ def close_window_by_name(name: str) -> str:
         )
         o2 = (p2.stdout or p2.stderr or '').strip()
         if p2.returncode == 0:
-            return f"✅ Закрыто по заголовку '{nm}': {o2[:200]}"
+            return f"✅ Closed by title '{nm}': {o2[:200]}"
 
         # 3) If the title gives nothing either: try a partial title match
         p3 = subprocess.run(
@@ -920,17 +920,17 @@ def close_window_by_name(name: str) -> str:
         )
         o3 = (p3.stdout or p3.stderr or '').strip()
         if p3.returncode == 0:
-            return f"✅ Закрыто по части заголовка '{nm}': {o3[:200]}"
-        return f"❌ Окно/процесс '{nm}' не найдено. /im: {o1[:120]} | /fi: {o2[:120]}"
+            return f"✅ Closed by part of the title '{nm}': {o3[:200]}"
+        return f"❌ Window/process '{nm}' not found. /im: {o1[:120]} | /fi: {o2[:120]}"
     except Exception as e:
-        return f"❌ Ошибка закрытия: {e}"
+        return f"❌ Close error: {e}"
 
 def show_desktop() -> str:
     """Show the desktop via Win+D (scan codes)."""
     try:
         _send_key_combo(['win', 'd'])
-        return "Рабочий стол"
-    except Exception as e: return f"Ошибка: {str(e)}"
+        return "Desktop"
+    except Exception as e: return f"Error: {str(e)}"
 
 def window_control(action: str, name: str = "") -> str:
     action = (action or "").strip().lower()
@@ -939,7 +939,7 @@ def window_control(action: str, name: str = "") -> str:
     if action == "close_active":
         return close_current_window()
     if action == "close_by_name":
-        return close_window_by_name(name) if name.strip() else "❌ Для close_by_name укажи name (notepad, chrome…)."
+        return close_window_by_name(name) if name.strip() else "❌ For close_by_name give name (notepad, chrome…)."
     if action == "show_desktop":
         return show_desktop()
     return "❌ action: minimize | close_active | close_by_name | show_desktop"
@@ -1032,7 +1032,7 @@ def ue_list_actors(query: str = "", class_filter: str = "", limit: int = 40) -> 
 @licensing.requires_pro("UE actor tools")
 def ue_find_actors(name_part: str = "", label_part: str = "", class_part: str = "") -> str:
     if not any([name_part.strip(), label_part.strip(), class_part.strip()]):
-        return "❌ Укажи хотя бы один фильтр: name_part, label_part или class_part."
+        return "❌ Give at least one filter: name_part, label_part or class_part."
     return run_with_args(
         FIND_ACTORS_SCRIPT,
         name_part=name_part.strip(),
@@ -1043,7 +1043,7 @@ def ue_find_actors(name_part: str = "", label_part: str = "", class_part: str = 
 @licensing.requires_pro("UE actor tools")
 def ue_get_actor_info(identifier: str, properties: str = "") -> str:
     if not identifier.strip():
-        return "❌ Укажи имя или label актора."
+        return "❌ Give the actor name or label."
     prop_list = [p.strip() for p in properties.split(",") if p.strip()] if properties else COMMON_ACTOR_PROPERTIES
     return run_with_args(
         GET_ACTOR_INFO_SCRIPT,
@@ -1055,20 +1055,20 @@ def ue_get_actor_info(identifier: str, properties: str = "") -> str:
 def ue_select_actors(identifiers: str) -> str:
     ids = [x.strip() for x in identifiers.split(",") if x.strip()]
     if not ids:
-        return "❌ Передай имена или labels через запятую."
+        return "❌ Pass names or labels separated by commas."
     return run_with_args(SELECT_ACTORS_SCRIPT, identifiers=ids)
 
 @licensing.requires_pro("UE actor tools")
 def ue_focus_actors(identifiers: str) -> str:
     ids = [x.strip() for x in identifiers.split(",") if x.strip()]
     if not ids:
-        return "❌ Передай имена или labels через запятую."
+        return "❌ Pass names or labels separated by commas."
     return run_with_args(FOCUS_ACTORS_SCRIPT, identifiers=ids)
 
 @licensing.requires_pro("UE actor tools")
 def ue_set_property(identifier: str, property_name: str, value: str, component_class: str = "") -> str:
     if not identifier.strip() or not property_name.strip():
-        return "❌ Нужны identifier и property_name."
+        return "❌ identifier and property_name are required."
     return run_with_args(
         SET_PROPERTY_SCRIPT,
         identifier=identifier.strip(),
@@ -1213,28 +1213,28 @@ async def ue_library_reindex_async() -> str:
     return await _ue(build_index, True)
 
 def manage_file(action: str, path: str, content: str = "") -> str:
-    if not is_path_safe(path): return "Безопасность: доступ к системным папкам запрещён."
+    if not is_path_safe(path): return "Security: access to system folders is denied."
     try:
         if action == "write":
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as f: f.write(content)
-            return f"Записано: {path}"
+            return f"Written: {path}"
         elif action == "read":
-            if not os.path.exists(path): return "Нет файла."
+            if not os.path.exists(path): return "No such file."
             with open(path, "r", encoding="utf-8") as f: return f.read()
         elif action == "list":
-            if not os.path.exists(path): return "Нет папки."
+            if not os.path.exists(path): return "No such folder."
             return "\n".join(os.listdir(path))
         return "?"
-    except Exception as e: return f"Ошибка: {str(e)}"
+    except Exception as e: return f"Error: {str(e)}"
 
 def execute_terminal_command(command: str) -> str:
     logger.info("Terminal command: %s", command)
     reason = terminal_block_reason(command)
     if reason:
         logger.warning("Terminal command blocked (%s): %s", reason, command)
-        return (f"❌ Безопасность: команда заблокирована Pixie ({reason}). Не пытайся обойти запрет другой командой — "
-                "скажи пользователю, что такое он делает сам, вручную.")
+        return (f"❌ Security: the command was blocked by Pixie ({reason}). Do not try to get around it with another command: "
+                "tell the user this is something they do themselves, by hand.")
     try:
         proc = subprocess.Popen(
             command,
@@ -1250,18 +1250,18 @@ def execute_terminal_command(command: str) -> str:
             out, _ = proc.communicate(timeout=3)
         except subprocess.TimeoutExpired:
             logger.info("Process (PID %d) still running after 3s — keeping alive", proc.pid)
-            return f"✅ Запущено (PID: {proc.pid})"
+            return f"✅ Started (PID: {proc.pid})"
 
         out = (out or "").strip()
         if len(out) > 4000:
-            out = out[:4000] + "\n… (вывод обрезан до 4000 символов)"
+            out = out[:4000] + "\n… (output truncated to 4000 characters)"
 
-        msg = f"✅ Код возврата {proc.returncode}:\n{out}" if out else f"✅ Код возврата {proc.returncode} (без вывода)"
+        msg = f"✅ Exit code {proc.returncode}:\n{out}" if out else f"✅ Exit code {proc.returncode} (no output)"
         logger.info("Terminal result (rc=%s): %s", proc.returncode, (out or "")[:200])
         return msg
     except Exception as e:
         logger.error("Terminal error: %s", e)
-        return f"❌ Ошибка: {str(e)}"
+        return f"❌ Error: {str(e)}"
 
 # ---------- TOOLS (FULL DESCRIPTIONS TO PREVENT FAILURES) ----------
 tools_list = [
@@ -1319,7 +1319,7 @@ tools_list = [
                 required=["text"]
             )
         ),
-        types.FunctionDeclaration(name="press_key", description="Нажатие клавиш клавиатуры (например, 'win+r', 'enter', 'win+space' — смена языка, '`' — тильда).", parameters=types.Schema(type="OBJECT", properties={"key": types.Schema(type="STRING")}, required=["key"])),
+        types.FunctionDeclaration(name="press_key", description="Press keyboard keys (e.g. 'win+r', 'enter', 'win+space' to switch the language, '`' for the tilde).", parameters=types.Schema(type="OBJECT", properties={"key": types.Schema(type="STRING")}, required=["key"])),
         types.FunctionDeclaration(
             name="pixie_audio",
             description=(
@@ -1341,46 +1341,46 @@ tools_list = [
         types.FunctionDeclaration(
             name="window_control",
             description=(
-                "Управление окнами Windows. minimize — свернуть активное окно; close_active — закрыть активное окно "
-                "(taskkill по PID, консоль Pixie не закроет); close_by_name — закрыть окно/процесс по имени exe или части "
-                "заголовка без фокуса, самый надёжный способ ('notepad', 'chrome', 'Блокнот'); show_desktop — рабочий стол (Win+D)."
+                "Windows window control. minimize: minimize the active window; close_active: close the active window "
+                "(taskkill by PID, it will not close the Pixie console); close_by_name: close a window/process by exe name or part of "
+                "the title without focusing it, the most reliable way ('notepad', 'chrome', 'Блокнот'); show_desktop: the desktop (Win+D)."
             ),
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
                     "action": types.Schema(type="STRING", format="enum", enum=["minimize", "close_active", "close_by_name", "show_desktop"]),
-                    "name": types.Schema(type="STRING", description="Для close_by_name: notepad.exe или часть заголовка"),
+                    "name": types.Schema(type="STRING", description="For close_by_name: notepad.exe or part of the title"),
                 },
                 required=["action"],
             ),
         ),
         types.FunctionDeclaration(
             name="ue_list_actors",
-            description="Найти акторы текущего уровня: query — подстрока имени/label/класса, class_filter — класс (StaticMeshActor, PointLight…). ВСЕГДА вызывай первым, если не знаешь точное имя объекта.",
+            description="Find actors in the current level: query is a substring of the name/label/class, class_filter is a class (StaticMeshActor, PointLight…). ALWAYS call it first if you do not know the exact object name.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
-                    "query": types.Schema(type="STRING", description="Подстрока для поиска в name/label/class"),
-                    "class_filter": types.Schema(type="STRING", description="Фильтр по классу, например StaticMeshActor"),
-                    "limit": types.Schema(type="INTEGER", description="Макс. количество (до 100)"),
+                    "query": types.Schema(type="STRING", description="Substring to search in name/label/class"),
+                    "class_filter": types.Schema(type="STRING", description="Class filter, e.g. StaticMeshActor"),
+                    "limit": types.Schema(type="INTEGER", description="Max count (up to 100)"),
                 },
             ),
         ),
         types.FunctionDeclaration(
             name="ue_get_actor_info",
-            description="Получить transform и свойства конкретного актора по имени или label.",
+            description="Get the transform and properties of a specific actor by name or label.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
-                    "identifier": types.Schema(type="STRING", description="Имя или label актора"),
-                    "properties": types.Schema(type="STRING", description="Список свойств через запятую, например: bHidden,Tags"),
+                    "identifier": types.Schema(type="STRING", description="Actor name or label"),
+                    "properties": types.Schema(type="STRING", description="Comma-separated properties, e.g. bHidden,Tags"),
                 },
                 required=["identifier"],
             ),
         ),
         types.FunctionDeclaration(
             name="ue_select_actors",
-            description="Выделить акторы в Outliner по имени или label (несколько через запятую). focus=true — ещё и навести на них камеру вьюпорта (лучше, чем press_key 'f').",
+            description="Select actors in the Outliner by name or label (several separated by commas). focus=true also points the viewport camera at them (better than press_key 'f').",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={"identifiers": types.Schema(type="STRING"), "focus": types.Schema(type="BOOLEAN")},
@@ -1389,38 +1389,38 @@ tools_list = [
         ),
         types.FunctionDeclaration(
                     name="ue_set_property",
-                    description="Изменить свойство актора на уровне или его компонента. Компонент: component_name ('Camera', 'SpringArm', 'LightComponent' — имена из ue_list_actor_components) или component_class. Без них — свойство актора; если на акторе его нет, Pixie ищет его на Camera/SpringArm (auto_routed). value — строка или JSON: число, true/false, [x,y,z] для Vector/Rotator.",
+                    description="Change a property of an actor in the level or of its component. Component: component_name ('Camera', 'SpringArm', 'LightComponent': names from ue_list_actor_components) or component_class. Without them it is an actor property; if the actor does not have it, Pixie looks for it on Camera/SpringArm (auto_routed). value is a string or JSON: a number, true/false, [x,y,z] for Vector/Rotator.",
                     parameters=types.Schema(
                         type="OBJECT",
                         properties={
                             "identifier": types.Schema(type="STRING"),
                             "property_name": types.Schema(type="STRING"),
                             "value": types.Schema(type="STRING"),
-                            "component_name": types.Schema(type="STRING", description="Имя компонента из ue_list_actor_components"),
-                            "component_class": types.Schema(type="STRING", description="Опционально: StaticMeshComponent, PointLightComponent и т.д."),
+                            "component_name": types.Schema(type="STRING", description="Component name from ue_list_actor_components"),
+                            "component_class": types.Schema(type="STRING", description="Optional: StaticMeshComponent, PointLightComponent etc."),
                         },
                         required=["identifier", "property_name", "value"],
                     ),
                 ),
         types.FunctionDeclaration(
             name="ue_get_selection",
-            description="Показать, какие акторы сейчас выделены в редакторе UE5.",
+            description="Show which actors are selected in the UE5 editor right now.",
             parameters=types.Schema(type="OBJECT", properties={}),
         ),
         types.FunctionDeclaration(
             name="ue_get_project_context",
-            description="Контекст проекта UE5: имя, карта, пути Content, GameMode, DefaultPawn, выделение. Вызывай в начале UE-задачи.",
+            description="UE5 project context: name, map, Content paths, GameMode, DefaultPawn, selection. Call it at the start of a UE task.",
             parameters=types.Schema(type="OBJECT", properties={}),
         ),
         types.FunctionDeclaration(
             name="ue_list_assets",
-            description="Список ассетов в папке Content Browser (/Game/...). Для поиска Blueprint, материалов, мешей в папках.",
+            description="List of assets in a Content Browser folder (/Game/..., /Engine/...). To find Blueprints, materials, meshes in folders.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
-                    "folder_path": types.Schema(type="STRING", description="Папка, напр. /Game/Blueprints"),
-                    "query": types.Schema(type="STRING", description="Фильтр по имени"),
-                    "class_filter": types.Schema(type="STRING", description="Blueprint, Material, StaticMesh и т.д."),
+                    "folder_path": types.Schema(type="STRING", description="Folder, e.g. /Game/Blueprints"),
+                    "query": types.Schema(type="STRING", description="Name filter"),
+                    "class_filter": types.Schema(type="STRING", description="Blueprint, Material, StaticMesh etc."),
                     "recursive": types.Schema(type="BOOLEAN"),
                     "limit": types.Schema(type="INTEGER"),
                 },
@@ -1428,7 +1428,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_find_assets",
-            description=f"Глобальный поиск ассетов по всему /Game — когда не знаешь папку. Для UE{UE_VERSION} class_filter по World может работать нестабильно; при поиске уровней лучше использовать ue_list_assets с folder_path='/Game'.",
+            description=f"Global asset search across /Game (and the engine basic shapes) when you do not know the folder. In UE{UE_VERSION} class_filter by World may be unreliable; to find levels better use ue_list_assets with folder_path='/Game'.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -1441,7 +1441,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_list_actor_components",
-            description="Дерево компонентов актора на уровне: SpringArm, Camera, mesh — с текущими параметрами камеры.",
+            description="Component tree of an actor in the level: SpringArm, Camera, mesh, with the current camera parameters.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={"identifier": types.Schema(type="STRING")},
@@ -1450,41 +1450,41 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_get_blueprint_info",
-            description="ЗНАЧЕНИЯ свойств Blueprint (панель Details): свойства компонентов SCS (SpringArm, Camera…) и Class Defaults. Структура BP (переменные, функции, графы) — ue_bp_describe. Путь: /Game/.../BP_Name.",
+            description="VALUES of Blueprint properties (Details panel): SCS component properties (SpringArm, Camera…) and Class Defaults. BP structure (variables, functions, graphs) is ue_bp_describe. Path: /Game/.../BP_Name.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
                     "blueprint_path": types.Schema(type="STRING"),
-                    "class_properties": types.Schema(type="STRING", description="Свойства CDO через запятую"),
+                    "class_properties": types.Schema(type="STRING", description="CDO properties, comma-separated"),
                 },
                 required=["blueprint_path"],
             ),
         ),
         types.FunctionDeclaration(
             name="ue_set_blueprint_property",
-            description="Изменить свойство в Blueprint (Details panel): component_name пустой = Class Defaults.",
+            description="Change a property in a Blueprint (Details panel): empty component_name = Class Defaults.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
                     "blueprint_path": types.Schema(type="STRING"),
                     "property_name": types.Schema(type="STRING"),
                     "value": types.Schema(type="STRING"),
-                    "component_name": types.Schema(type="STRING", description="Имя компонента в Blueprint, напр. SpringArm или Camera"),
+                    "component_name": types.Schema(type="STRING", description="Component name in the Blueprint, e.g. SpringArm or Camera"),
                 },
                 required=["blueprint_path", "property_name", "value"],
             ),
         ),
         types.FunctionDeclaration(
                     name="ue_configure_camera",
-                    description="Переключить камеру first_person/third_person/fix_horizon. Меняет SpringArm TargetArmLength, Camera RelativeRotation pitch и RelativeLocation (для first_person). apply_to: instance|blueprint|both.",
+                    description="Switch the camera to first_person/third_person/fix_horizon. Changes SpringArm TargetArmLength, Camera RelativeRotation pitch and RelativeLocation (for first_person). apply_to: instance|blueprint|both.",
                     parameters=types.Schema(
                         type="OBJECT",
                         properties={
-                            "target": types.Schema(type="STRING", description="Имя актора ИЛИ путь Blueprint /Game/..."),
+                            "target": types.Schema(type="STRING", description="Actor name OR Blueprint path /Game/..."),
                             "mode": types.Schema(type="STRING", description="first_person | third_person | fix_horizon | custom"),
                             "apply_to": types.Schema(type="STRING", description="instance | blueprint | both"),
-                            "arm_length": types.Schema(type="STRING", description="Длина SpringArm, напр. 0 или 350"),
-                            "camera_pitch": types.Schema(type="STRING", description="Pitch камеры, 0 = горизонт"),
+                            "arm_length": types.Schema(type="STRING", description="SpringArm length, e.g. 0 or 350"),
+                            "camera_pitch": types.Schema(type="STRING", description="Camera pitch, 0 = horizon"),
                             "camera_yaw": types.Schema(type="STRING"),
                         },
                         required=["target"],
@@ -1492,7 +1492,7 @@ tools_list = [
                 ),
         types.FunctionDeclaration(
             name="ue_inspect_properties",
-            description="Прочитать конкретные свойства актора, компонента или Blueprint asset.",
+            description="Read specific properties of an actor, a component or a Blueprint asset.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -1505,7 +1505,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_compile_blueprint",
-            description="Скомпилировать и сохранить Blueprint после правок.",
+            description="Compile and save a Blueprint after edits.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={"blueprint_path": types.Schema(type="STRING")},
@@ -1514,7 +1514,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_open_asset",
-            description="Открыть ассет/Blueprint в редакторе UE.",
+            description="Open an asset/Blueprint in the UE editor.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={"asset_path": types.Schema(type="STRING")},
@@ -1523,7 +1523,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_run_console",
-            description="Выполнить безопасную консольную команду UE (debug, camera, game). open/changelevel/servertravel/map/travel команды запрещены — для карт и телепорта используй ue_load_level/ue_teleport_actor.",
+            description="Run a safe UE console command (debug, camera, game). open/changelevel/servertravel/map/travel commands are forbidden: for maps and teleporting use ue_load_level/ue_teleport_actor.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={"command": types.Schema(type="STRING")},
@@ -1532,7 +1532,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_load_level",
-            description=f"Загрузить уровень/карту UE{UE_VERSION} по пути /Game/....",
+            description=f"Load a UE{UE_VERSION} level/map by its /Game/... path.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={"level_path": types.Schema(type="STRING")},
@@ -1541,13 +1541,13 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_teleport_actor",
-            description="Телепортировать актёра на указанную позицию/вращение в текущем уровне.",
+            description="Teleport an actor to the given location/rotation in the current level.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
                     "identifier": types.Schema(type="STRING"),
-                    "location": types.Schema(type="STRING", description="[x,y,z] или 'x,y,z'"),
-                    "rotation": types.Schema(type="STRING", description="[pitch,yaw,roll] или 'pitch,yaw,roll'"),
+                    "location": types.Schema(type="STRING", description="[x,y,z] or 'x,y,z'"),
+                    "rotation": types.Schema(type="STRING", description="[pitch,yaw,roll] or 'pitch,yaw,roll'"),
                 },
                 required=["identifier"],
             ),
@@ -1567,7 +1567,7 @@ tools_list = [
                     "class_path": types.Schema(type="STRING", description="PointLight | /Game/.../BP_Name | /Game/.../SM_Mesh | cube/sphere/cylinder/cone/plane"),
                     "location": types.Schema(type="STRING", description="[x,y,z]"),
                     "rotation": types.Schema(type="STRING", description="[pitch,yaw,roll]"),
-                    "label": types.Schema(type="STRING", description="Опционально: label для нового актора"),
+                    "label": types.Schema(type="STRING", description="Optional: label for the new actor"),
                 },
                 required=["class_path"],
             ),
@@ -1598,7 +1598,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_delete_actor",
-            description="Удалить (destroy) актора с уровня по имени/label.",
+            description="Delete (destroy) an actor from the level by name/label.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={"identifier": types.Schema(type="STRING")},
@@ -1607,20 +1607,20 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_duplicate_actor",
-            description="Дублировать существующего актора со смещением (offset [x,y,z], по умолчанию [100,0,0]).",
+            description="Duplicate an existing actor with an offset (offset [x,y,z], default [100,0,0]).",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
                     "identifier": types.Schema(type="STRING"),
                     "offset": types.Schema(type="STRING", description="[x,y,z]"),
-                    "label": types.Schema(type="STRING", description="Опционально: label для копии"),
+                    "label": types.Schema(type="STRING", description="Optional: label for the copy"),
                 },
                 required=["identifier"],
             ),
         ),
         types.FunctionDeclaration(
             name="ue_save_level",
-            description="Сохранить текущий уровень (save_all=true — сохранить все изменённые пакеты проекта).",
+            description="Save the current level (save_all=true saves every modified package of the project).",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={"save_all": types.Schema(type="BOOLEAN")},
@@ -1628,7 +1628,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_play",
-            description="Play In Editor: action=start — запустить игру в редакторе, action=stop — остановить.",
+            description="Play In Editor: action=start starts the game in the editor, action=stop stops it.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={"action": types.Schema(type="STRING", format="enum", enum=["start", "stop"])},
@@ -1637,7 +1637,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_set_actor_label",
-            description="Переименовать (изменить label в Outliner) актора на уровне.",
+            description="Rename an actor in the level (change its label in the Outliner).",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -1649,7 +1649,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_attach_actor",
-            description="Прикрепить (attach) одного актора к другому, опционально к именованному socket-у.",
+            description="Attach one actor to another, optionally to a named socket.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -1663,7 +1663,7 @@ tools_list = [
         types.FunctionDeclaration(
             name="ue_library_search",
 
-            description=f"Поиск проверенных рецептов Pixie и примеров скриптов движка UE {UE_VERSION} (только заголовки — экономит лимиты). Готовые решения типовых задач; точные имена API — ue_api_lookup.",
+            description=f"Search Pixie's verified recipes and UE {UE_VERSION} engine script examples (titles only, saves quota). Ready solutions for typical tasks; exact API names come from ue_api_lookup.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -1675,7 +1675,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_library_load_snippet",
-            description="Загрузить фрагмент скрипта по id из ue_library_search. max_chars ограничивает размер.",
+            description="Load a script snippet by its id from ue_library_search. max_chars limits the size.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -1688,9 +1688,9 @@ tools_list = [
         types.FunctionDeclaration(
             name="ue_api_lookup",
             description=(
-                f"Справочник РЕАЛЬНОГО Python API открытого редактора (UE {UE_VERSION}): ищет прямо в движке. "
-                "query: часть имени класса ('actor subsystem'), действие ('spawn actor', 'load asset') или Класс.метод "
-                "('EditorAssetLibrary.load'). Возвращает реальные имена и сигнатуры. Используй перед execute_unreal_python."
+                f"Reference of the REAL Python API of the open editor (UE {UE_VERSION}): searches the engine itself. "
+                "query: part of a class name ('actor subsystem'), an action ('spawn actor', 'load asset') or Class.method "
+                "('EditorAssetLibrary.load'). Returns real names and signatures. Use it before execute_unreal_python."
             ),
             parameters=types.Schema(
                 type="OBJECT",
@@ -1701,19 +1701,19 @@ tools_list = [
         types.FunctionDeclaration(
             name="execute_unreal_python",
             description=(
-                f"Свободный Python в UE {UE_VERSION} — когда нет подходящего ue_* инструмента. Перед запуском Pixie сверяет "
-                "каждое unreal.Класс.метод с реальным движком: выдуманное имя — скрипт НЕ запускается, в ответе реальные варианты. "
-                "Весь скрипт — одна отменяемая правка; упал на середине — изменения откатываются. "
-                "Заканчивай скрипт print() того, что изменилось или найдено."
+                f"Free-form Python in UE {UE_VERSION}, when no ue_* tool fits. Before running it Pixie checks "
+                "every unreal.Class.method against the real engine: a made-up name means the script does NOT run and the reply lists real options. "
+                "The whole script is one undoable edit; if it fails midway, the changes are rolled back. "
+                "End the script with a print() of what changed or was found."
             ),
             parameters=types.Schema(type="OBJECT", properties={"script_code": types.Schema(type="STRING")}, required=["script_code"]),
         ),
         types.FunctionDeclaration(
             name="ue_undo",
             description=(
-                "Отменить последнюю команду Pixie в Unreal целиком (action=undo: 'отмени', 'верни как было'), вернуть отменённое "
-                "(action=redo) или показать историю правок редактора (action=history). Отменяет только правки Pixie: если "
-                "пользователь после неё менял что-то сам, откажется, чтобы не задеть его работу."
+                "Undo Pixie's last command in Unreal as a whole (action=undo: 'отмени', 'верни как было', 'undo that'), redo what was undone "
+                "(action=redo) or show the editor's edit history (action=history). It only undoes Pixie's edits: if "
+                "the user changed something themselves afterwards, it refuses, so their work is not touched."
             ),
             parameters=types.Schema(
                 type="OBJECT",
@@ -1721,8 +1721,8 @@ tools_list = [
                 required=["action"],
             ),
         ),
-        types.FunctionDeclaration(name="manage_file", description="Чтение, запись или список файлов на диске. action: write (создать/перезаписать файл с content), read (прочитать), list (список папки). Для записи кода/python-скриптов, текстовых файлов, конфигов.", parameters=types.Schema(type="OBJECT", properties={"action": types.Schema(type="STRING", description="write | read | list"), "path": types.Schema(type="STRING", description="Полный путь к файлу или папке"), "content": types.Schema(type="STRING", description="Только для write — содержимое файла")}, required=["action", "path"])),
-        types.FunctionDeclaration(name="execute_terminal_command", description="Выполнить команду в системном терминале Windows (cmd). Быстрые CLI-команды (dir, echo, git status, python -c) возвращают вывод. Для GUI-приложений (notepad, проводник, браузер) и долгих CLI-задач — запускает и сразу возвращает PID, не блокируя агента (таймаут 3с).", parameters=types.Schema(type="OBJECT", properties={"command": types.Schema(type="STRING", description="Команда для выполнения в cmd.exe (shell). Укажи полный путь, если нужно.")}, required=["command"])),
+        types.FunctionDeclaration(name="manage_file", description="Read, write or list files on disk. action: write (create/overwrite a file with content), read, list (folder listing). For writing code/python scripts, text files, configs.", parameters=types.Schema(type="OBJECT", properties={"action": types.Schema(type="STRING", description="write | read | list"), "path": types.Schema(type="STRING", description="Full path to the file or folder"), "content": types.Schema(type="STRING", description="Only for write: the file content")}, required=["action", "path"])),
+        types.FunctionDeclaration(name="execute_terminal_command", description="Run a command in the Windows system terminal (cmd). Quick CLI commands (dir, echo, git status, python -c) return their output. For GUI apps (notepad, explorer, browser) and long CLI tasks it starts them and returns the PID right away without blocking the agent (3 s timeout).", parameters=types.Schema(type="OBJECT", properties={"command": types.Schema(type="STRING", description="Command to run in cmd.exe (shell). Give the full path if needed.")}, required=["command"])),
         *ue_blueprint_tools.build_declarations(types),
         *ue_material_tools.build_declarations(types),
         *ue_input_tools.build_declarations(types),
@@ -1733,10 +1733,10 @@ tools_list = [
 def _gdd_declaration():
     return types.FunctionDeclaration(
         name="gdd_search",
-        description="Поиск по Game Design Document проекта (механики, персонажи, уровни, цифры, сюжет). Возвращает подходящие разделы.",
+        description="Search the project's Game Design Document (mechanics, characters, levels, numbers, story). Returns matching sections.",
         parameters=types.Schema(
             type="OBJECT",
-            properties={"query": types.Schema(type="STRING", description="Тема, напр. 'система крафта', 'враги уровня 2'"),
+            properties={"query": types.Schema(type="STRING", description="Topic, e.g. 'crafting system', 'level 2 enemies'"),
                         "limit": types.Schema(type="INTEGER")},
             required=["query"],
         ),
@@ -1794,7 +1794,7 @@ def _build_system_instruction() -> str:
         "\n"
         "🚨 TOP PRIORITY RULES:\n"
         "1. WITHIN A SINGLE COMMAND, NEVER REPEAT THE SAME ACTION TWICE, AND SAY YOUR ANSWER ONLY ONCE.\n"
-        "   A result 'повторный вызов пропущен' means you already did it: just continue, do not repeat the spoken reply.\n"
+        "   A result 'repeated call skipped' means you already did it: just continue, do not repeat the spoken reply.\n"
         "   If an action has already been performed and its result shows no error in the console, do not repeat it.\n"
         "   Do not loop the same step 'just to check' — this breaks stability and creates redundant repeats.\n"
         "2. IF AN ACTION RESULTS IN AN ERROR, YOU MUST NOT REPEAT THAT EXACT ACTION AGAIN.\n"
@@ -1810,7 +1810,7 @@ def _build_system_instruction() -> str:
         "\n"
         "🚨 WINDOW FOCUS RULE:\n"
         "Do not force a `focus_window` call before every single operation.\n"
-        "After `open_app` returns ✅ with 'активно окно', the app has focus — type right away.\n"
+        "After `open_app` returns ✅ with 'active window', the app has focus — type right away.\n"
         "Do not wait 5 seconds to 'see' the exact window title or focus confirmation via the video stream.\n"
         "Explicit focus switching is only needed in specific cases via precise hotkeys for a clear purpose: e.g. file search in Explorer, text search in a document, or navigation inside an already open window.\n"
         "If opening a window and typing text should happen in the same app, work directly from the already-open context — without unnecessary pre-focusing.\n"
@@ -1955,8 +1955,8 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
                 input_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=INPUT_RATE, input=True, frames_per_buffer=INPUT_CHUNK)
             else:
                 input_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=INPUT_RATE, input=True, frames_per_buffer=INPUT_CHUNK, input_device_index=_idx)
-            logger.info("Аудиовход открыт: device_index=%s", _idx)
-            print(f"[Аудио]: Вход открыт: device_index={_idx}")
+            logger.info("Audio input opened: device_index=%s", _idx)
+            print(f"[Audio]: Input opened: device_index={_idx}")
             break
         except Exception as _open_err:
             _open_error_msgs.append(f"index={_idx}: {_open_err}")
@@ -1964,8 +1964,8 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
 
     if input_stream is None:
         for _msg in _open_error_msgs:
-            print(f"[Аудио]: Не удалось открыть вход: {_msg}")
-        logger.warning("Не удалось открыть ни одно устройство ввода. Причины: %s", _open_error_msgs)
+            print(f"[Audio]: Could not open the input: {_msg}")
+        logger.warning("Could not open any input device. Reasons: %s", _open_error_msgs)
         return  # graceful exit: the agent keeps working without voice input
 
     from collections import deque
@@ -2010,8 +2010,8 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
 
                     if loud_run >= BARGE_HOLD_SECONDS:
                         # The user interrupts: mute Pixie and give the model their voice.
-                        logger.info("Барж-ин: rms=%.0f фон=%.0f — прерываю ответ", rms, echo_floor)
-                        print("\n[Система]: Прерываю ответ — слушаю.")
+                        logger.info("Barge-in: rms=%.0f floor=%.0f, interrupting the reply", rms, echo_floor)
+                        print("\n[System]: Interrupting the reply, listening.")
                         _PLAYBACK_STATE["flush"] = True
                         # If the server is still generating the interrupted reply, drop its tail
                         # until interrupted/turn_complete. If it has already finished,
@@ -2149,8 +2149,8 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                 output_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=OUTPUT_RATE, output=True, frames_per_buffer=OUTPUT_CHUNK)
             else:
                 output_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=OUTPUT_RATE, output=True, frames_per_buffer=OUTPUT_CHUNK, output_device_index=_idx)
-            logger.info("Аудиовыход открыт: device_index=%s", _idx)
-            print(f"[Аудио]: Выход открыт: device_index={_idx}")
+            logger.info("Audio output opened: device_index=%s", _idx)
+            print(f"[Audio]: Output opened: device_index={_idx}")
             break
         except Exception as _open_err:
             _open_error_msgs.append(f"index={_idx}: {_open_err}")
@@ -2158,12 +2158,12 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
 
     if output_stream is None:
         for _msg in _open_error_msgs:
-            print(f"[Аудио]: Не удалось открыть выход: {_msg}")
-        logger.warning("Не удалось открыть ни одно устройство вывода. Причины: %s", _open_error_msgs)
+            print(f"[Audio]: Could not open the output: {_msg}")
+        logger.warning("Could not open any output device. Reasons: %s", _open_error_msgs)
         # Continue without sound: tools, text replies and the microphone work,
         # the model's audio replies are just not played (playback_task is not started,
         # audio chunks are dropped below so the queue does not grow forever).
-        print("[Аудио]: Устройство вывода не найдено — работаю без звука (текстовые ответы в логе).")
+        print("[Audio]: No output device found: running without sound (text replies go to the log).")
 
     # New session (including after a reconnect): reset the playback state.
     _PLAYBACK_STATE.update(speaking_until=0.0, suppress=False, generating=False, flush=False)
@@ -2183,13 +2183,13 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         update = response.session_resumption_update
                         if update.resumable and update.new_handle:
                             session_state["handle"] = update.new_handle
-                            logger.debug("Session resumption handle обновлён")
+                            logger.debug("Session resumption handle updated")
 
                     # --- The server warns that the session will close soon ---
                     if getattr(response, "go_away", None):
                         time_left = getattr(response.go_away, "time_left", None)
-                        logger.warning("Получен GoAway от Live API (time_left=%s) — упреждающий reconnect", time_left)
-                        print(f"\n[Система]: Сессия скоро истечёт ({time_left}) — переподключаюсь без потери контекста...")
+                        logger.warning("GoAway from the Live API (time_left=%s): reconnecting ahead of time", time_left)
+                        print(f"\n[System]: The session expires soon ({time_left}): reconnecting without losing context...")
                         session_state["reconnect"] = True
                         session_state["reason"] = "go_away"
                         stop_event.set()
@@ -2210,7 +2210,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         _PLAYBACK_STATE["speaking_until"] = time.monotonic()
                         _PLAYBACK_STATE["suppress"] = False
                         _PLAYBACK_STATE["generating"] = False
-                        logger.info("Ответ прерван сервером, сброшено %d аудио-чанков", dropped)
+                        logger.info("The server interrupted the reply, dropped %d audio chunks", dropped)
 
                     if response.server_content and getattr(response.server_content, "turn_complete", False):
                         # The model's turn is over: no more tail of the interrupted reply will arrive.
@@ -2223,7 +2223,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         _PLAYBACK_STATE["generating"] = not getattr(response.server_content, "turn_complete", False)
                         for part in response.server_content.model_turn.parts:
                             if hasattr(part, 'text') and part.text:
-                                print(f"\n[Пикси]: {part.text}")
+                                print(f"\n[Pixie]: {part.text}")
                             if part.inline_data and part.inline_data.data and playback_task is not None:
                                 audio_queue.put_nowait(part.inline_data.data)
                     
@@ -2252,7 +2252,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         function_responses_batch = []
                         for call in response.tool_call.function_calls:
                             logger.info("Tool call received: id=%s name=%s args=%s", call.id, call.name, call.args)
-                            print(f"\n[Инструмент]: {call.name}")
+                            print(f"\n[Tool]: {call.name}")
                             result = "?"
                             _args = dict(call.args or {})
                             # Action journal: modifying tools get an undoable transaction
@@ -2445,7 +2445,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                             elif call.name == "execute_unreal_python": result = await execute_unreal_python(call.args["script_code"])
                             elif call.name == "manage_file": result = manage_file(call.args["action"], call.args["path"], call.args.get("content", ""))
                             elif call.name == "execute_terminal_command": result = execute_terminal_command(call.args["command"])
-                            else: result = f"Неизвестный инструмент: {call.name}"
+                            else: result = f"Unknown tool: {call.name}"
                             UNDO_TITLE.set(None)
                             if _dup is None:
                                 _remember_call(call.name, _args, str(result))
@@ -2454,7 +2454,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                             _notes = journal.take_notes()
                             if _notes:
                                 result = "\n".join(_notes) + "\n" + str(result)
-                            print(f"[Результат]: {result}\n")
+                            print(f"[Result]: {result}\n")
                             logger.info("Tool %s result: %s", call.name, result)
 
                             # Accumulate the reply in a batch: send it as ONE tool_response message
@@ -2479,8 +2479,8 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                             try:
                                 await session.send_tool_response(function_responses=function_responses_batch)
                             except Exception as e:
-                                logger.error("Ошибка отправки tool_response: %s", e)
-                                print(f"[Ошибка отправки ответа инструменту]: {e}")
+                                logger.error("Failed to send tool_response: %s", e)
+                                print(f"[Failed to send the tool reply]: {e}")
 
                 
                 if not stop_event.is_set(): await asyncio.sleep(0.1)
@@ -2488,8 +2488,8 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                 if not stop_event.is_set():
                     logger.error("Critical session error: %s", e)
                     logger.error(traceback.format_exc())
-                    print(f"\n[Критическая ошибка сессии Live API]: {e}")
-                    print("[Система]: Переподключаюсь...")
+                    print(f"\n[Critical Live API session error]: {e}")
+                    print("[System]: Reconnecting...")
                     session_state["reconnect"] = True
                     session_state["reason"] = "error"
                     stop_event.set()
@@ -2532,8 +2532,8 @@ def _recent_duplicate(name: str, args: dict) -> str | None:
         return None
     hit = _recent_calls.get(_call_key(name, args))
     if hit and time.monotonic() - hit[0] < _DEDUP_WINDOW and hit[1].lstrip().startswith("✅"):
-        return ("✅ Уже сделано секунду назад — повторный вызов пропущен, ничего не выполнялось второй раз. "
-                "Не повторяй действие и не пересказывай ответ заново. Прошлый результат: " + hit[1][:300])
+        return ("✅ Already done a second ago: repeated call skipped, nothing was run a second time. "
+                "Do not repeat the action and do not say the answer again. Previous result: " + hit[1][:300])
     return None
 
 
@@ -2563,7 +2563,7 @@ async def main():
             "no_api_key_text",
             "Gemini API key not found.\n\nOpen Settings in Pixie and paste your key into the “API key” field.",
         )
-        print(f"Ошибка: {msg}")
+        print(f"Error: {msg}")
         try:
             ctypes.windll.user32.MessageBoxW(0, msg, _ui_text("no_api_key_title", "Pixie — API key not found"), 0x30)  # MB_ICONWARNING
         except Exception:
@@ -2588,44 +2588,44 @@ async def main():
         import hotkeys
         hotkeys.start()
     except Exception as exc:
-        logger.warning("Горячие клавиши не запущены: %s", exc)
+        logger.warning("Hotkeys not started: %s", exc)
     try:
         import control_pill
         control_pill.start(APP_CONFIG.get("language", "en"))
     except Exception as exc:
-        logger.warning("Панель управления не запущена: %s", exc)
+        logger.warning("Control panel not started: %s", exc)
     model_id = resolve_live_model(APP_CONFIG.get("live_model"))
     if model_id != APP_CONFIG.get("live_model"):
-        print(f"[Система]: Неизвестная модель Live в config.json ({APP_CONFIG.get('live_model')!r}) — используем {model_id}.")
-    print(f"[Система]: Модель Gemini Live: {model_id}")
+        print(f"[System]: Unknown Live model in config.json ({APP_CONFIG.get('live_model')!r}): using {model_id}.")
+    print(f"[System]: Gemini Live model: {model_id}")
 
     # GDD: a short one goes into the prompt whole (as before), a long one as a table of contents + the gdd_search tool.
     gdd_text_content = gdd.load([APP_CONFIG.get("gdd_path", "./gdd.pdf"), "Document (1).pdf", "gdd.pdf", "gdd.txt", "gdd.md"])
     if gdd_text_content and gdd.is_large():
         tools_list[0].function_declarations.append(_gdd_declaration())
-        print(f"[Система]: GDD большой ({len(gdd_text_content)} символов) — в промпте оглавление, остальное через поиск.")
+        print(f"[System]: The GDD is large ({len(gdd_text_content)} characters): the prompt gets the outline, the rest via search.")
 
     dynamic_instruction = SYSTEM_INSTRUCTION
     recipes_manifest = get_recipes_manifest()
     if recipes_manifest:
         dynamic_instruction += f"\n\n--- {recipes_manifest}"
 
-    print("\n[Система]: Индексация библиотеки UE Python...")
+    print("\n[System]: Indexing the UE Python library...")
     try:
         idx_msg = await asyncio.to_thread(build_index)
-        print(f"[Система]: {idx_msg}")
+        print(f"[System]: {idx_msg}")
     except Exception as exc:
-        print(f"[Система]: Индекс библиотеки пропущен: {exc}")
+        print(f"[System]: Library index skipped: {exc}")
 
     if gdd_text_content:
         dynamic_instruction += gdd.prompt_block()
 
-    print("\n[Система]: Загрузка контекста Unreal Engine...")
+    print("\n[System]: Loading the Unreal Engine context...")
     try:
         ue_ctx = await asyncio.to_thread(ue_get_project_context)
         if ue_ctx and not ue_ctx.startswith("❌"):
-            dynamic_instruction += f"\n\n--- КОНТЕКСТ UE ПРИ СТАРТЕ ---\n{ue_ctx}"
-            print("[Система]: Контекст UE загружен.")
+            dynamic_instruction += f"\n\n--- UE CONTEXT AT STARTUP ---\n{ue_ctx}"
+            print("[System]: UE context loaded.")
             # ---------- Version guard ----------
             # The reference and recipes in the prompt are for the version selected on the main screen.
             # If the running editor is a different version, the API may not match:
@@ -2636,8 +2636,8 @@ async def main():
                 detected_version = m.group(1) if m else ""
                 if detected_version and ue_versions.major_minor(detected_version) != UE_VERSION:
                     print(
-                        f"[Система]: ⚠️ Запущен Unreal Engine {detected_version}, а в Pixie выбрана UE {UE_VERSION}. "
-                        "Выберите нужную версию на главном экране Pixie и перезапустите её."
+                        f"[System]: ⚠️ Unreal Engine {detected_version} is running, but UE {UE_VERSION} is selected in Pixie. "
+                        "Pick the right version on Pixie's main screen and restart it."
                     )
                     dynamic_instruction += (
                         f"\n\n⚠️ The running editor is UE {detected_version}, but Pixie is set to UE {UE_VERSION}. "
@@ -2646,14 +2646,14 @@ async def main():
             except Exception:
                 pass
         else:
-            print("[Система]: UE не подключён — контекст будет получен позже через ue_get_project_context.")
+            print("[System]: UE is not connected: the context will be fetched later via ue_get_project_context.")
     except Exception as exc:
-        print(f"[Система]: Не удалось загрузить контекст UE: {exc}")
+        print(f"[System]: Could not load the UE context: {exc}")
 
 
     if APP_CONFIG.get("license_auto_check", True):
         pro_status = licensing.get_license_status()
-        print(f"[Система]: Pixie Pro: {'активен ✅' if pro_status.valid else 'не активен (' + pro_status.reason + ')'}")
+        print(f"[System]: Pixie Pro: {'active ✅' if pro_status.valid else 'inactive (' + pro_status.reason + ')'}")
         if not pro_status.valid:
             # Without this line the model keeps calling Pro tools and getting refused.
             dynamic_instruction += (
@@ -2686,7 +2686,7 @@ async def main():
             except Exception:
                 _new_model = model_id
             if _new_model != model_id:
-                print(f"[Система]: Модель Gemini Live изменена: {model_id} → {_new_model}. Новая сессия.")
+                print(f"[System]: Gemini Live model changed: {model_id} → {_new_model}. New session.")
                 model_id = _new_model
                 resumption_handle = None
 
@@ -2730,11 +2730,11 @@ async def main():
                     audio_queue = asyncio.Queue()
                     audio_control.set_connected(True)
                     if first_connect:
-                        print("\n[Система]: Пикси успешно подключена. Окно свернуто.")
+                        print("\n[System]: Pixie connected. Window minimized.")
                         _write_ready_marker()
                         first_connect = False
                     else:
-                        print("\n[Система]: Пикси переподключена (контекст и библиотека сохранены).")
+                        print("\n[System]: Pixie reconnected (context and library kept).")
                     await asyncio.gather(
                         audio_input_loop(session, p_audio, stop_event, AUDIO_INPUT_DEVICE),
                         video_input_loop(session, stop_event),
@@ -2744,7 +2744,7 @@ async def main():
                 error_str = str(e)
                 logger.error("Connection error: %s", error_str)
                 logger.error(traceback.format_exc())
-                print(f"[Ошибка подключения сессии]: {error_str}")
+                print(f"[Session connection error]: {error_str}")
                 session_state["reconnect"] = True
                 session_state["reason"] = session_state.get("reason") or "error"
 
@@ -2768,7 +2768,7 @@ async def main():
                         )
                     except Exception:
                         pass
-                    print(f"\n[Система]: {geo_msg}")
+                    print(f"\n[System]: {geo_msg}")
 
             audio_control.set_connected(False)
             resumption_handle = session_state.get("handle") or resumption_handle
@@ -2779,13 +2779,13 @@ async def main():
                 consecutive_errors = 0
 
             if not session_state.get("reconnect"):
-                print("[Система]: Сессия завершена штатно — выхожу.")
+                print("[System]: Session ended normally: exiting.")
                 break
 
             if consecutive_errors > MAX_CONSECUTIVE_CONNECTION_ERRORS:
                 print(
-                    f"[Система]: {consecutive_errors} ошибок соединения подряд — "
-                    "завершаю процесс для полного перезапуска (пусть поднимет .bat)."
+                    f"[System]: {consecutive_errors} connection errors in a row: "
+                    "exiting the process for a full restart (let the .bat bring it back up)."
                 )
                 break
 
@@ -2795,7 +2795,7 @@ async def main():
             # an endless loop of millisecond attempts, which loads the CPU
             # and does not let the network settle.
             if session_state.get("reason") == "error":
-                logger.info("Пауза 3 секунды перед переподключением (ошибка соединения)")
+                logger.info("Waiting 3 seconds before reconnecting (connection error)")
                 await asyncio.sleep(3.0)
             else:
                 await asyncio.sleep(0.2)

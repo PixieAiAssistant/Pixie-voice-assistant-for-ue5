@@ -1,10 +1,10 @@
 /**
- * payment_config.js — централизованный конфиг платежных ссылок Pixie Pro.
+ * payment_config.js — central config of the Pixie Pro payment links.
  *
- * Все ссылки на платёжные провайдеры задаются здесь и динамически
- * подставляются в DOM при загрузке страницы. Это позволяет:
- * 1. Менять ссылки в одном месте
- * 2. Скрипты и URL платежей не зашиты в код
+ * All payment provider links are set here and inserted into the DOM
+ * when the page loads. This lets us:
+ * 1. Change the links in one place
+ * 2. Keep payment scripts and URLs out of the markup
  */
 const PIXIE_PAYMENT_CONFIG = {
     lava_monthly: "https://app.lava.top/products/cb23c364-dfb4-43b1-ae98-5805216c63d0",
@@ -13,8 +13,8 @@ const PIXIE_PAYMENT_CONFIG = {
 };
 
 /**
- * Подставляет ссылки оплаты в элементы с data-payment-keys.
- * Пример: <a data-payment-key="lava_monthly" href="#">Buy Monthly</a>
+ * Inserts payment links into elements with data-payment-keys.
+ * Example: <a data-payment-key="lava_monthly" href="#">Buy Monthly</a>
  */
 function applyPaymentLinks() {
   document.querySelectorAll("[data-payment-key]").forEach((el) => {
@@ -30,7 +30,7 @@ function applyPaymentLinks() {
   });
 }
 
-// Запускаем после загрузки DOM
+// Run after the DOM is loaded
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", applyPaymentLinks);
 } else {

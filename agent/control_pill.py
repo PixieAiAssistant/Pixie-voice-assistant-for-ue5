@@ -532,7 +532,7 @@ class Pill:
     def _check_hotkeys(self):
         problems = [p for p in hotkeys.status().values() if p]
         if problems:
-            logger.warning("Горячие клавиши: %s", "; ".join(problems))
+            logger.warning("Hotkeys: %s", "; ".join(problems))
             tip = tk.Toplevel(self.root)
             tip.overrideredirect(True)
             tip.attributes("-topmost", True)
@@ -863,7 +863,7 @@ def start(lang: str = "en") -> None:
         try:
             Pill().run()
         except Exception as exc:
-            logger.warning("Панель управления остановлена: %s", exc)
+            logger.warning("Control panel stopped: %s", exc)
 
     _thread = threading.Thread(target=_run, name="pixie-panel", daemon=True)
     _thread.start()

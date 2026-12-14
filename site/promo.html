@@ -100,14 +100,14 @@
   const params = new URLSearchParams(location.search);
   codeInput.value = (params.get("code") || "").trim().toUpperCase();
 
-  // Заход на страницу засчитывается один раз за сессию браузера (для статистики
-  // по площадкам; сервер хранит только число заходов по коду за день).
+  // A visit is counted once per browser session (for per-platform
+  // stats; the server only stores the number of visits per code per day).
   function takeView(code) {
     try {
       const k = "pixie_promo_view_" + code;
       if (sessionStorage.getItem(k)) return false;
       sessionStorage.setItem(k, "1");
-    } catch (e) { /* sessionStorage недоступен — считаем как заход */ }
+    } catch (e) { /* sessionStorage unavailable: count it as a visit */ }
     return true;
   }
 

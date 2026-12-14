@@ -102,7 +102,7 @@ class_filter = (class_filter or "").lower().strip()
 _limit = int(limit)
 
 if not query:
-    _output({"error": "query обязателен"})
+    _output({"error": "query is required"})
 else:
     rows = []
     try:
@@ -172,7 +172,7 @@ else:
 LIST_ACTOR_COMPONENTS_SCRIPT = r"""
 actor = _find_actor(identifier)
 if not actor:
-    _output({"error": "Актор не найден", "identifier": identifier})
+    _output({"error": "Actor not found", "identifier": identifier})
 else:
     rows = [_component_snapshot(comp, display) for comp, display in _list_components(actor)]
     bp_path = _resolve_blueprint_path(actor)
@@ -182,14 +182,14 @@ else:
         "class": actor.get_class().get_name(),
         "blueprint_path": bp_path,
         "components": rows,
-        "hint": "Для правки камеры используй ue_configure_camera с apply_to=both",
+        "hint": "To edit the camera use ue_configure_camera with apply_to=both",
     })
 """
 
 GET_BLUEPRINT_INFO_SCRIPT = r"""
 bp = _load_blueprint(blueprint_path)
 if not bp:
-    _output({"error": "Blueprint не найден", "path": blueprint_path})
+    _output({"error": "Blueprint not found", "path": blueprint_path})
 else:
     rows = []
     cdo = _get_blueprint_cdo(bp)
@@ -205,7 +205,7 @@ else:
             try:
                 class_props[prop] = _serialize(cdo.get_editor_property(prop))
             except Exception as exc:
-                class_props[prop] = f"<ошибка: {exc}>"
+                class_props[prop] = f"<error: {exc}>"
 
     parent_cls = ""
     try:
@@ -213,7 +213,7 @@ else:
         if p:
             parent_cls = p.get_name()
     except Exception:
-        parent_cls = "(недоступно)"
+        parent_cls = "(unavailable)"
 
     _output({
         "path": _normalize_game_path(blueprint_path),
@@ -228,7 +228,7 @@ else:
 SET_BLUEPRINT_PROPERTY_SCRIPT = r"""
 bp = _load_blueprint(blueprint_path)
 if not bp:
-    _output({"error": "Blueprint не найден", "path": blueprint_path})
+    _output({"error": "Blueprint not found", "path": blueprint_path})
 else:
     _component_name = (component_name or "").strip()
     _property_name = (property_name or "").strip()
@@ -247,7 +247,7 @@ else:
         matched = "ClassDefaults"
 
     if not target:
-        _output({"error": "Компонент или ClassDefaults не найдены", "component_name": component_name})
+        _output({"error": "Component or ClassDefaults not found", "component_name": component_name})
     else:
         prop = _property_name if _property_name else ""
         values_json = json.dumps({prop: _parse_value(value)}, ensure_ascii=False)
@@ -292,7 +292,7 @@ if apply_to in ("instance", "both") and not is_asset:
         except Exception:
             pass
     else:
-        errors.append(f"Актор '{target}' не найден на уровне")
+        errors.append(f"Actor '{target}' not found in the level")
 
 bp_path = _normalize_game_path(target) if is_asset else _resolve_blueprint_path_from_target(target)
 if apply_to in ("blueprint", "both") and bp_path:
@@ -304,10 +304,10 @@ if apply_to in ("blueprint", "both") and bp_path:
         if bp_err:
             errors.append(bp_err)
     else:
-        errors.append(f"Blueprint не найден: {bp_path}")
+        errors.append(f"Blueprint not found: {bp_path}")
 
 if mode == "fix_horizon":
-    result["note"] = "fix_horizon: camera pitch=0 (горизонт)"
+    result["note"] = "fix_horizon: camera pitch=0 (horizon)"
 
 if errors:
     result["errors"] = errors
@@ -320,7 +320,7 @@ _output(result)
 COMPILE_BLUEPRINT_SCRIPT = r"""
 bp = _load_blueprint(blueprint_path)
 if not bp:
-    _output({"error": "Blueprint не найден", "path": blueprint_path})
+    _output({"error": "Blueprint not found", "path": blueprint_path})
 else:
     _pixie = getattr(unreal, "PixieBlueprintLibrary", None)
     if _pixie is not None:
@@ -338,11 +338,11 @@ else:
 OPEN_ASSET_SCRIPT = r"""
 path = _normalize_game_path(asset_path)
 if not path:
-    _output({"error": "asset_path пуст"})
+    _output({"error": "asset_path is empty"})
 else:
     asset = _load_asset(path)
     if asset is None:
-        _output({"error": f"Ассет не загружен: {path}"})
+        _output({"error": f"Asset not loaded: {path}"})
     else:
         opened = False
         note = ""
@@ -373,18 +373,18 @@ RUN_CONSOLE_SCRIPT = """
 world = _get_active_world()
 cmd = command.strip()
 if not cmd:
-    _output({"error": "command пуст"})
+    _output({"error": "command is empty"})
 else:
     if not world:
-        _output({"error": "Мир не найден. Убедись, что UE запущен и Remote Execution доступен."})
+        _output({"error": "World not found. Make sure UE is running and Remote Execution is available."})
     elif cmd.lower().strip().startswith(("open", "changelevel", "servertravel", "map", "travel", "quit", "exit", "restart", "stat")):
-        _output({"error": "Команда консоли слишком опасна для ue_run_console. Используй безопасные ue_* инструменты."})
+        _output({"error": "This console command is too dangerous for ue_run_console. Use the safe ue_* tools."})
     else:
         try:
             unreal.SystemLibrary.execute_console_command(world, cmd)
             _output({"executed": cmd, "world": world.get_name()})
         except Exception as exc:
-            _output({"error": f"Ошибка исполнения команды: {exc}"})
+            _output({"error": f"Command failed: {exc}"})
 """
 
 SET_COMPONENT_PROPERTY_SCRIPT = r"""
@@ -392,14 +392,14 @@ _actor_ident, _comp_hint = _split_actor_identifier(identifier)
 _comp_name = (component_name or "").strip() or _comp_hint
 actor = _find_actor(_actor_ident)
 if not actor:
-    _output({"error": "Актор не найден", "identifier": identifier})
+    _output({"error": "Actor not found", "identifier": identifier})
 else:
     _cls_name = (component_class or "").strip()
     cls = getattr(unreal, _cls_name, None) if _cls_name else None
     target, display = _find_component(actor, _comp_name, cls)
     if not target:
         _output({
-            "error": "Компонент не найден",
+            "error": "Component not found",
             "identifier": identifier,
             "component_name": _comp_name or component_name,
             "component_class": component_class,
@@ -431,7 +431,7 @@ if not _component_name and _comp_hint:
 if target.startswith("/Game") or target.startswith("Game/"):
     asset = _load_asset(target)
     if not asset:
-        _output({"error": "Ассет не найден", "target": target})
+        _output({"error": "Asset not found", "target": target})
     else:
         obj = asset
         if isinstance(asset, unreal.Blueprint):
@@ -445,7 +445,7 @@ if target.startswith("/Game") or target.startswith("Game/"):
 else:
     actor = _find_actor(_actor_ident or target)
     if not actor:
-        _output({"error": "Объект не найден", "target": target})
+        _output({"error": "Object not found", "target": target})
     else:
         obj = actor
         comp_display = None
@@ -467,7 +467,7 @@ else:
 SPAWN_ACTOR_SCRIPT = r"""
 _class_path = (class_path or "").strip()
 if not _class_path:
-    _output({"error": "class_path обязателен, например StaticMeshActor, PointLight, /Game/Blueprints/BP_Enemy"})
+    _output({"error": "class_path is required, e.g. StaticMeshActor, PointLight, /Game/Blueprints/BP_Enemy"})
 else:
     _BASIC = {"cube": "Cube", "box": "Cube", "куб": "Cube", "sphere": "Sphere", "сфера": "Sphere", "шар": "Sphere",
               "cylinder": "Cylinder", "цилиндр": "Cylinder", "cone": "Cone", "конус": "Cone",
@@ -516,9 +516,9 @@ else:
         actor_class = unreal.SkeletalMeshActor if isinstance(mesh, unreal.SkeletalMesh) else unreal.StaticMeshActor
 
     if not actor_class:
-        _output({"error": f"Класс/Blueprint не найден: {_class_path}. Найди точный путь через ue_find_assets "
-                          "(Blueprint из проекта — путь /Game/.../BP_Name), класс движка — короткое имя (PointLight), "
-                          "базовые фигуры — cube/sphere/cylinder/cone/plane."})
+        _output({"error": f"Class/Blueprint not found: {_class_path}. Find the exact path with ue_find_assets "
+                          "(a project Blueprint is /Game/.../BP_Name), an engine class is a short name (PointLight), "
+                          "basic shapes are cube/sphere/cylinder/cone/plane."})
     else:
         loc = _parse_value(location) if location else None
         rot = _parse_value(rotation) if rotation else None
@@ -528,7 +528,7 @@ else:
         subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
         actor = subsystem.spawn_actor_from_class(actor_class, new_loc, new_rot)
         if not actor:
-            _output({"error": f"Не удалось создать актора класса {_class_path}"})
+            _output({"error": f"Could not spawn an actor of class {_class_path}"})
         else:
             if mesh is not None:
                 _mc = actor.get_component_by_class(unreal.SkeletalMeshComponent if isinstance(mesh, unreal.SkeletalMesh) else unreal.StaticMeshComponent)
@@ -561,7 +561,7 @@ else:
 DELETE_ACTOR_SCRIPT = r"""
 actor = _find_actor(identifier)
 if not actor:
-    _output({"error": "Актор не найден", "identifier": identifier})
+    _output({"error": "Actor not found", "identifier": identifier})
 else:
     name = actor.get_name()
     label = _safe_label(actor)
@@ -573,14 +573,14 @@ else:
 DUPLICATE_ACTOR_SCRIPT = r"""
 actor = _find_actor(identifier)
 if not actor:
-    _output({"error": "Актор не найден", "identifier": identifier})
+    _output({"error": "Actor not found", "identifier": identifier})
 else:
     off = _parse_value(offset) if offset else None
     off_vec = unreal.Vector(*[float(v) for v in off]) if isinstance(off, (list, tuple)) and len(off) == 3 else unreal.Vector(100.0, 0.0, 0.0)
     subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     dup = subsystem.duplicate_actor(actor, None, off_vec)
     if not dup:
-        _output({"error": "Не удалось дублировать актора", "identifier": identifier})
+        _output({"error": "Could not duplicate the actor", "identifier": identifier})
     else:
         if label:
             try:
@@ -600,7 +600,7 @@ else:
 SAVE_LEVEL_SCRIPT = r"""
 les = _les()
 if not les:
-    _output({"error": "LevelEditorSubsystem не найден"})
+    _output({"error": "LevelEditorSubsystem not found"})
 else:
     try:
         if save_all:
@@ -610,13 +610,13 @@ else:
             ok = les.save_current_level()
             _output({"saved_current_level": bool(ok)})
     except Exception as exc:
-        _output({"error": f"Ошибка сохранения: {exc}"})
+        _output({"error": f"Save failed: {exc}"})
 """
 
 PLAY_IN_EDITOR_SCRIPT = r"""
 les = _les()
 if not les:
-    _output({"error": "LevelEditorSubsystem не найден"})
+    _output({"error": "LevelEditorSubsystem not found"})
 else:
     try:
         if les.is_in_play_in_editor():
@@ -625,13 +625,13 @@ else:
             les.editor_request_begin_play()
             _output({"play_requested": True})
     except Exception as exc:
-        _output({"error": f"Ошибка запуска Play In Editor: {exc}"})
+        _output({"error": f"Could not start Play In Editor: {exc}"})
 """
 
 STOP_PLAY_SCRIPT = r"""
 les = _les()
 if not les:
-    _output({"error": "LevelEditorSubsystem не найден"})
+    _output({"error": "LevelEditorSubsystem not found"})
 else:
     try:
         if not les.is_in_play_in_editor():
@@ -640,29 +640,29 @@ else:
             les.editor_request_end_play()
             _output({"stop_requested": True})
     except Exception as exc:
-        _output({"error": f"Ошибка остановки Play In Editor: {exc}"})
+        _output({"error": f"Could not stop Play In Editor: {exc}"})
 """
 
 SET_ACTOR_LABEL_SCRIPT = r"""
 actor = _find_actor(identifier)
 if not actor:
-    _output({"error": "Актор не найден", "identifier": identifier})
+    _output({"error": "Actor not found", "identifier": identifier})
 else:
     old_label = _safe_label(actor)
     try:
         actor.set_actor_label(new_label)
         _output({"renamed": True, "old_label": old_label, "new_label": _safe_label(actor), "name": actor.get_name()})
     except Exception as exc:
-        _output({"error": f"Не удалось переименовать: {exc}"})
+        _output({"error": f"Could not rename: {exc}"})
 """
 
 ATTACH_ACTOR_SCRIPT = r"""
 child = _find_actor(child_identifier)
 parent = _find_actor(parent_identifier)
 if not child:
-    _output({"error": "Дочерний актор не найден", "identifier": child_identifier})
+    _output({"error": "Child actor not found", "identifier": child_identifier})
 elif not parent:
-    _output({"error": "Родительский актор не найден", "identifier": parent_identifier})
+    _output({"error": "Parent actor not found", "identifier": parent_identifier})
 else:
     try:
         socket = socket_name.strip() if socket_name else ""
@@ -685,7 +685,7 @@ else:
             "socket": socket or None,
         })
     except Exception as exc:
-        _output({"error": f"Не удалось прикрепить: {exc}"})
+        _output({"error": f"Could not attach: {exc}"})
 """
 
 
@@ -744,7 +744,7 @@ def ue_list_assets(folder_path: str = "/Game", query: str = "", class_filter: st
 def ue_find_assets(query: str, class_filter: str = "", limit: int = 40) -> str:
 
     if not query.strip():
-        return "❌ query обязателен для поиска ассетов."
+        return "❌ query is required to search assets."
     return _run(
         FIND_ASSETS_SCRIPT,
         query=query.strip(),
@@ -756,14 +756,14 @@ def ue_find_assets(query: str, class_filter: str = "", limit: int = 40) -> str:
 @licensing.requires_pro("UE actor tools")
 def ue_list_actor_components(identifier: str) -> str:
     if not identifier.strip():
-        return "❌ Укажи identifier актора."
+        return "❌ Give the actor identifier."
     return _run(LIST_ACTOR_COMPONENTS_SCRIPT, identifier=identifier.strip())
 
 
 @licensing.requires_pro("UE Blueprint tools")
 def ue_get_blueprint_info(blueprint_path: str, class_properties: str = "") -> str:
     if not blueprint_path.strip():
-        return "❌ Укажи blueprint_path, например /Game/Blueprints/BP_Character."
+        return "❌ Give blueprint_path, e.g. /Game/Blueprints/BP_Character."
     props = [p.strip() for p in class_properties.split(",") if p.strip()] if class_properties else []
     return _run(GET_BLUEPRINT_INFO_SCRIPT, blueprint_path=blueprint_path.strip(), class_properties=props)
 
@@ -772,7 +772,7 @@ def ue_get_blueprint_info(blueprint_path: str, class_properties: str = "") -> st
 def ue_set_blueprint_property(blueprint_path: str, property_name: str, value: str, component_name: str = "") -> str:
 
     if not blueprint_path.strip() or not property_name.strip():
-        return "❌ Нужны blueprint_path и property_name."
+        return "❌ blueprint_path and property_name are required."
     return _run(
         SET_BLUEPRINT_PROPERTY_SCRIPT,
         blueprint_path=blueprint_path.strip(),
@@ -789,7 +789,7 @@ def ue_configure_camera(
     arm_length: str = "", camera_pitch: str = "", camera_yaw: str = "",
 ) -> str:
     if not target.strip():
-        return "❌ Укажи target: имя актора на уровне или путь Blueprint (/Game/...)."
+        return "❌ Give target: an actor name in the level or a Blueprint path (/Game/...)."
 
     def _opt(s: str):
         s = (s or "").strip()
@@ -812,7 +812,7 @@ def ue_configure_camera(
 def ue_compile_blueprint(blueprint_path: str) -> str:
 
     if not blueprint_path.strip():
-        return "❌ Укажи blueprint_path."
+        return "❌ Give blueprint_path."
     return _run(COMPILE_BLUEPRINT_SCRIPT, blueprint_path=blueprint_path.strip())
 
 
@@ -820,7 +820,7 @@ def ue_compile_blueprint(blueprint_path: str) -> str:
 def ue_open_asset(asset_path: str) -> str:
 
     if not asset_path.strip():
-        return "❌ Укажи asset_path."
+        return "❌ Give asset_path."
     return _run(OPEN_ASSET_SCRIPT, asset_path=asset_path.strip())
 
 
@@ -828,11 +828,11 @@ def ue_open_asset(asset_path: str) -> str:
 def ue_run_console(command: str) -> str:
 
     if not command.strip():
-        return "❌ Укажи command."
+        return "❌ Give command."
     command_lower = command.strip().lower()
     dangerous_prefixes = ("open", "changelevel", "servertravel", "map", "travel", "quit", "exit", "restart")
     if command_lower.startswith(dangerous_prefixes) or any(k in command_lower for k in (" map ", "openmap", "servertravel", "changelevel", "travel ")):
-        return "❌ ue_run_console запрещено для смены карт или перемещения. Используй безопасные UE-инструменты и скрипты."
+        return "❌ ue_run_console must not be used to change maps or move things. Use the safe UE tools and scripts."
     return _run(RUN_CONSOLE_SCRIPT, command=command.strip())
 
 
@@ -843,7 +843,7 @@ def ue_set_component_property(
     component_name: str = "", component_class: str = "",
 ) -> str:
     if not identifier.strip() or not property_name.strip():
-        return "❌ Нужны identifier и property_name."
+        return "❌ identifier and property_name are required."
     return _run(
         SET_COMPONENT_PROPERTY_SCRIPT,
         identifier=identifier.strip(),
@@ -858,7 +858,7 @@ def ue_set_component_property(
 def ue_inspect_properties(target: str, properties: str, component_name: str = "") -> str:
 
     if not target.strip() or not properties.strip():
-        return "❌ Нужны target и properties (через запятую)."
+        return "❌ target and properties (comma-separated) are required."
     return _run(
         INSPECT_OBJECT_SCRIPT,
         target=target.strip(),
@@ -870,27 +870,27 @@ def ue_inspect_properties(target: str, properties: str, component_name: str = ""
 LOAD_LEVEL_SCRIPT = """
 level_path = _normalize_game_path(level_path)
 if not level_path:
-    _output({"error": "level_path пуст"})
+    _output({"error": "level_path is empty"})
 else:
     les = _les()
     if not les:
-        _output({"error": "LevelEditorSubsystem не найден"})
+        _output({"error": "LevelEditorSubsystem not found"})
     else:
         try:
             loaded = les.load_level(level_path)
             if loaded:
                 _output({"loaded": True, "level_path": level_path, "level_name": loaded.get_name() if hasattr(loaded, 'get_name') else None})
             else:
-                _output({"error": "Не удалось загрузить уровень", "level_path": level_path})
+                _output({"error": "Could not load the level", "level_path": level_path})
         except Exception as exc:
-            _output({"error": f"Ошибка загрузки уровня: {exc}"})
+            _output({"error": f"Level load failed: {exc}"})
 """
 
 TELEPORT_ACTOR_SCRIPT = """
 identifier = identifier.strip()
 actor = _find_actor(identifier)
 if not actor:
-    _output({"error": "Актор не найден", "identifier": identifier})
+    _output({"error": "Actor not found", "identifier": identifier})
 else:
     loc = _parse_value(location)
     rot = _parse_value(rotation)
@@ -920,7 +920,7 @@ else:
 @licensing.requires_pro("UE tools")
 def ue_load_level(level_path: str) -> str:
     if not level_path.strip():
-        return "❌ Укажи level_path, например /Game/Variant_Combat/Lvl_Combat"
+        return "❌ Give level_path, e.g. /Game/Variant_Combat/Lvl_Combat"
     return _run(LOAD_LEVEL_SCRIPT, level_path=level_path.strip())
 
 
@@ -928,14 +928,14 @@ def ue_load_level(level_path: str) -> str:
 def ue_teleport_actor(identifier: str, location: str = "", rotation: str = "") -> str:
 
     if not identifier.strip():
-        return "❌ Укажи identifier актора."
+        return "❌ Give the actor identifier."
     return _run(TELEPORT_ACTOR_SCRIPT, identifier=identifier.strip(), location=location or "", rotation=rotation or "")
 
 
 @licensing.requires_pro("UE actor tools")
 def ue_spawn_actor(class_path: str, location: str = "", rotation: str = "", label: str = "") -> str:
     if not class_path.strip():
-        return "❌ Укажи class_path, например StaticMeshActor, PointLight или /Game/Blueprints/BP_Enemy."
+        return "❌ Give class_path, e.g. StaticMeshActor, PointLight or /Game/Blueprints/BP_Enemy."
     return _run(
         SPAWN_ACTOR_SCRIPT,
         class_path=class_path.strip(),
@@ -948,14 +948,14 @@ def ue_spawn_actor(class_path: str, location: str = "", rotation: str = "", labe
 @licensing.requires_pro("UE actor tools")
 def ue_delete_actor(identifier: str) -> str:
     if not identifier.strip():
-        return "❌ Укажи identifier актора для удаления."
+        return "❌ Give the identifier of the actor to delete."
     return _run(DELETE_ACTOR_SCRIPT, identifier=identifier.strip())
 
 
 @licensing.requires_pro("UE actor tools")
 def ue_duplicate_actor(identifier: str, offset: str = "", label: str = "") -> str:
     if not identifier.strip():
-        return "❌ Укажи identifier актора для дублирования."
+        return "❌ Give the identifier of the actor to duplicate."
     return _run(DUPLICATE_ACTOR_SCRIPT, identifier=identifier.strip(), offset=offset or "", label=label.strip())
 
 
@@ -977,14 +977,14 @@ def ue_stop_play_in_editor() -> str:
 @licensing.requires_pro("UE actor tools")
 def ue_set_actor_label(identifier: str, new_label: str) -> str:
     if not identifier.strip() or not new_label.strip():
-        return "❌ Нужны identifier и new_label."
+        return "❌ identifier and new_label are required."
     return _run(SET_ACTOR_LABEL_SCRIPT, identifier=identifier.strip(), new_label=new_label.strip())
 
 
 @licensing.requires_pro("UE actor tools")
 def ue_attach_actor(child_identifier: str, parent_identifier: str, socket_name: str = "") -> str:
     if not child_identifier.strip() or not parent_identifier.strip():
-        return "❌ Нужны child_identifier и parent_identifier."
+        return "❌ child_identifier and parent_identifier are required."
     return _run(
         ATTACH_ACTOR_SCRIPT,
         child_identifier=child_identifier.strip(),
@@ -998,9 +998,9 @@ def ue_attach_actor(child_identifier: str, parent_identifier: str, socket_name: 
 ADD_BRUSH_SCRIPT = r"""
 lib = getattr(unreal, "PixieBlueprintLibrary", None)
 if lib is None:
-    _output({"error": "Для BSP-геометрии нужен плагин PixieBridge, а в этом проекте его нет. Установи его кнопкой "
-                      "«Установить плагин» на главном экране Pixie и перезапусти редактор. Без плагина могу поставить "
-                      "обычную фигуру-меш (ue_spawn_actor class_path=cube/sphere/cylinder/cone/plane)."})
+    _output({"error": "BSP geometry needs the PixieBridge plugin, and this project does not have it. Install it with the "
+                      "Install plugin button on Pixie's main screen and restart the editor. Without the plugin I can place "
+                      "an ordinary mesh shape (ue_spawn_actor class_path=cube/sphere/cylinder/cone/plane)."})
 else:
     req = {"cmd": "brush_add", "shape": shape, "brush_type": brush_type}
     loc = _parse_value(location) if location else None
@@ -1032,7 +1032,7 @@ def ue_add_brush(shape: str = "box", location: str = "", rotation: str = "", bru
     if shape == "cube":
         shape = "box"
     if shape not in BRUSH_SHAPES:
-        return f"❌ Неизвестная форма «{shape}». Есть: {', '.join(BRUSH_SHAPES)}."
+        return f"❌ Unknown shape «{shape}». Available: {', '.join(BRUSH_SHAPES)}."
     if isinstance(params, dict):
         params = json.dumps(params)
     return _run(ADD_BRUSH_SCRIPT, shape=shape, location=location or "", rotation=rotation or "",

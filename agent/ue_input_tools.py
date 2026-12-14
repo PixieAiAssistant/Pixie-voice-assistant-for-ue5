@@ -135,7 +135,7 @@ def run_tool(name: str, args: dict | None) -> str:
     try:
         return HANDLERS[name](dict(args or {}))
     except Exception as exc:
-        return f"❌ {name}: внутренняя ошибка Pixie: {exc}"
+        return f"❌ {name}: Pixie internal error: {exc}"
 
 
 def build_declarations(types: Any) -> list:
@@ -145,16 +145,16 @@ def build_declarations(types: Any) -> list:
         description=(
             "Enhanced Input: create_action (Input Action, asset_path + value_type bool/axis1d/axis2d/axis3d), "
             "create_context (Input Mapping Context), map_key / unmap_key (context_path + action_path + key), "
-            "list_mappings (context_path). Клавиши — имена UE: SpaceBar, LeftShift, E, LeftMouseButton, "
-            "Gamepad_FaceButton_Bottom… Событие действия в Blueprint — ue_bp_graph_edit kind=enhanced_input."),
+            "list_mappings (context_path). Keys are UE names: SpaceBar, LeftShift, E, LeftMouseButton, "
+            "Gamepad_FaceButton_Bottom… The action event in a Blueprint is ue_bp_graph_edit kind=enhanced_input."),
         parameters=S(type="OBJECT", properties={
             "action": S(type="STRING", format="enum",
                         enum=["create_action", "create_context", "map_key", "unmap_key", "list_mappings"]),
-            "asset_path": S(type="STRING", description="Для create_*: /Game/Input/IA_Dash или /Game/Input/IMC_Main"),
-            "value_type": S(type="STRING", description="Для create_action: bool (кнопка), axis1d, axis2d (стик/мышь), axis3d"),
-            "context_path": S(type="STRING", description="Input Mapping Context, напр. /Game/Input/IMC_Default"),
-            "action_path": S(type="STRING", description="Input Action, напр. /Game/Input/Actions/IA_Jump"),
-            "key": S(type="STRING", description="Имя клавиши UE"),
+            "asset_path": S(type="STRING", description="For create_*: /Game/Input/IA_Dash or /Game/Input/IMC_Main"),
+            "value_type": S(type="STRING", description="For create_action: bool (button), axis1d, axis2d (stick/mouse), axis3d"),
+            "context_path": S(type="STRING", description="Input Mapping Context, e.g. /Game/Input/IMC_Default"),
+            "action_path": S(type="STRING", description="Input Action, e.g. /Game/Input/Actions/IA_Jump"),
+            "key": S(type="STRING", description="UE key name"),
         }, required=["action"]),
     )]
 

@@ -237,7 +237,7 @@ def _set_props(expr, props):
 READ_SCRIPT = r'''
 material = _load_material(material_path)
 if material is None:
-    _output({"error": "Материал не найден: " + _normalize_game_path(material_path) + " (найди путь через ue_find_assets class_filter=Material)"})
+    _output({"error": "Material not found: " + _normalize_game_path(material_path) + " (find the path with ue_find_assets class_filter=Material)"})
 elif isinstance(material, unreal.MaterialInstance):
     params = _mi_params(material)
     parent = material.get_editor_property("parent")
@@ -268,7 +268,7 @@ for _, _, short, cls in rows[:int(limit)]:
         item["doc"] = doc
     out.append(item)
 if not out:
-    _output({"error": "Нет нод материала по запросу '%s'. Похожие: %s" % (query, ", ".join(_close(query, list(classes))))})
+    _output({"error": "No material nodes for '%s'. Similar: %s" % (query, ", ".join(_close(query, list(classes))))})
 else:
     _output({"nodes": out, "material_outputs": _MAT_OUTPUT_NAMES,
              "note": "inputs of a node are listed by ue_material_read after it is created"})
@@ -277,16 +277,16 @@ else:
 CREATE_SCRIPT = r'''
 path = _normalize_game_path(asset_path)
 if unreal.EditorAssetLibrary.does_asset_exist(path):
-    _output({"error": "Ассет уже существует: " + path})
+    _output({"error": "Asset already exists: " + path})
 elif "/" not in path.strip("/"):
-    _output({"error": "Укажи путь вида /Game/Materials/M_Name"})
+    _output({"error": "Give a path like /Game/Materials/M_Name"})
 else:
     folder, name = path.rsplit("/", 1)
     tools = unreal.AssetToolsHelpers.get_asset_tools()
     if parent_path:
         parent = _load_material(parent_path)
         if parent is None or not isinstance(parent, unreal.MaterialInterface):
-            _output({"error": "Родительский материал не найден: " + str(parent_path)})
+            _output({"error": "Parent material not found: " + str(parent_path)})
         else:
             factory = unreal.MaterialInstanceConstantFactoryNew()
             mi = tools.create_asset(name, folder, unreal.MaterialInstanceConstant, factory)
@@ -304,7 +304,7 @@ EDIT_SCRIPT = r'''
 material = _load_material(material_path)
 ops = json.loads(ops_json)
 if material is None:
-    _output({"error": "Материал не найден: " + _normalize_game_path(material_path)})
+    _output({"error": "Material not found: " + _normalize_game_path(material_path)})
 elif isinstance(material, unreal.MaterialInstance):
     # Instance: parameters only.
     errors, done = [], []
@@ -471,14 +471,14 @@ def _mrun(script: str, **kwargs: Any) -> str:
 
 def _require(args: dict) -> str | None:
     if not _s(args, "material_path"):
-        return "❌ Укажи material_path (/Game/.../M_Имя). Не знаешь путь — ue_find_assets(query, class_filter='Material')."
+        return "❌ Give material_path (/Game/.../M_Name). Do not know the path? ue_find_assets(query, class_filter='Material')."
     return None
 
 
 @licensing.requires_pro("UE material tools")
 def ue_material_create(args: dict) -> str:
     if not _s(args, "asset_path"):
-        return "❌ Укажи asset_path, например /Game/Materials/M_Wall (для инстанса — MI_Wall и parent_path)."
+        return "❌ Give asset_path, e.g. /Game/Materials/M_Wall (for an instance: MI_Wall and parent_path)."
     return _mrun(CREATE_SCRIPT, asset_path=_s(args, "asset_path"), parent_path=_s(args, "parent_path"))
 
 
@@ -493,7 +493,7 @@ def ue_material_read(args: dict) -> str:
 @licensing.requires_pro("UE material tools")
 def ue_material_find_nodes(args: dict) -> str:
     if not _s(args, "query"):
-        return "❌ Укажи query на английском: multiply, texture sample, scalar parameter, lerp, fresnel…"
+        return "❌ Give the query in English: multiply, texture sample, scalar parameter, lerp, fresnel…"
     return _mrun(FIND_SCRIPT, query=_s(args, "query"), limit=int(args.get("limit") or 12))
 
 
@@ -505,7 +505,7 @@ def ue_material_edit(args: dict) -> str:
     if isinstance(ops, dict):
         ops = [ops]
     if not isinstance(ops, list) or not ops:
-        return "❌ ops — JSON-массив операций, например " + _OPS_EXAMPLE
+        return "❌ ops is a JSON array of operations, for example " + _OPS_EXAMPLE
     return _mrun(EDIT_SCRIPT, material_path=_s(args, "material_path"), ops_json=json.dumps(ops, ensure_ascii=False))
 
 
@@ -525,50 +525,50 @@ HANDLERS: dict[str, Callable[[dict], str]] = {
 def run_tool(name: str, args: dict | None) -> str:
     handler = HANDLERS.get(name)
     if handler is None:
-        return f"Неизвестный инструмент: {name}"
+        return f"Unknown tool: {name}"
     try:
         return handler(dict(args or {}))
     except Exception as exc:
-        return f"❌ {name}: внутренняя ошибка Pixie: {exc}"
+        return f"❌ {name}: Pixie internal error: {exc}"
 
 
 def build_declarations(types: Any) -> list:
     S = types.Schema
     F = types.FunctionDeclaration
-    mat = S(type="STRING", description="Путь материала или Material Instance /Game/.../M_Имя — только реальный путь")
+    mat = S(type="STRING", description="Material or Material Instance path /Game/.../M_Name: a real path only")
     return [
         F(name="ue_material_create",
-          description="Создать новый материал (asset_path) или Material Instance (asset_path + parent_path родительского материала).",
+          description="Create a new material (asset_path) or a Material Instance (asset_path + parent_path of the parent material).",
           parameters=S(type="OBJECT", properties={
-              "asset_path": S(type="STRING", description="/Game/Materials/M_Name или /Game/Materials/MI_Name"),
-              "parent_path": S(type="STRING", description="Только для инстанса: родительский материал"),
+              "asset_path": S(type="STRING", description="/Game/Materials/M_Name or /Game/Materials/MI_Name"),
+              "parent_path": S(type="STRING", description="Instance only: the parent material"),
           }, required=["asset_path"])),
         F(name="ue_material_read",
-          description="Прочитать материал: ноды (id, тип, свойства, входы и откуда они подключены) и что подключено к выходам "
-                      "(BaseColor, Roughness…). Для Material Instance — родитель и параметры. Вызывай перед правкой.",
+          description="Read a material: nodes (id, type, properties, inputs and where they are wired from) and what is wired to the outputs "
+                      "(BaseColor, Roughness…). For a Material Instance: the parent and the parameters. Call it before editing.",
           parameters=S(type="OBJECT", properties={
               "material_path": mat,
-              "offset": S(type="INTEGER", description=""), "limit": S(type="INTEGER", description="По умолчанию 60"),
+              "offset": S(type="INTEGER", description=""), "limit": S(type="INTEGER", description="Default 60"),
           }, required=["material_path"])),
         F(name="ue_material_find_nodes",
-          description="Поиск РЕАЛЬНЫХ типов нод материала (Multiply, Lerp, TextureSample, ScalarParameter, Fresnel…) и их свойств. "
-                      "Бери kind для add_node только отсюда или из ue_material_read. query — на английском.",
+          description="Search the REAL material node types (Multiply, Lerp, TextureSample, ScalarParameter, Fresnel…) and their properties. "
+                      "Take kind for add_node only from here or from ue_material_read. The query is in English.",
           parameters=S(type="OBJECT", properties={
-              "query": S(type="STRING", description="Напр. 'multiply', 'texture sample', 'vector parameter', 'lerp'"),
-              "limit": S(type="INTEGER", description="По умолчанию 12"),
+              "query": S(type="STRING", description="E.g. 'multiply', 'texture sample', 'vector parameter', 'lerp'"),
+              "limit": S(type="INTEGER", description="Default 12"),
           }, required=["query"])),
         F(name="ue_material_edit",
           description=(
-              "Меняет граф материала ОДНИМ атомарным пакетом (ошибка в любой операции — ничего не меняется). ops — JSON-массив:\n"
-              "add_node {ref, kind (из ue_material_find_nodes), props:{свойство: значение}, pos:[x,y]}; "
-              "connect {from:'ref' или 'ref.Выход', to:'ref.Вход' или 'material.BaseColor|Metallic|Roughness|EmissiveColor|Normal|Opacity|…'}; "
-              "disconnect {from, to} или {to:'material.X'}; set_props {node, props}; move_node {node, pos}; remove_node {node}.\n"
-              "Существующие ноды — по id из ue_material_read. Цвета — [r,g,b,a] 0..1, текстуры — путь /Game/....\n"
-              "Для Material Instance: ops=[{op:'set_param', name, value}] (имена параметров — из ue_material_read). "
-              "Материал компилируется и сохраняется."),
+              "Changes the material graph in ONE atomic batch (an error in any operation changes nothing). ops is a JSON array:\n"
+              "add_node {ref, kind (from ue_material_find_nodes), props:{property: value}, pos:[x,y]}; "
+              "connect {from:'ref' or 'ref.Output', to:'ref.Input' or 'material.BaseColor|Metallic|Roughness|EmissiveColor|Normal|Opacity|…'}; "
+              "disconnect {from, to} or {to:'material.X'}; set_props {node, props}; move_node {node, pos}; remove_node {node}.\n"
+              "Existing nodes by id from ue_material_read. Colors are [r,g,b,a] 0..1, textures are /Game/... paths.\n"
+              "For a Material Instance: ops=[{op:'set_param', name, value}] (parameter names come from ue_material_read). "
+              "The material is compiled and saved."),
           parameters=S(type="OBJECT", properties={
               "material_path": mat,
-              "ops": S(type="STRING", description="JSON-массив операций, напр. " + _OPS_EXAMPLE),
+              "ops": S(type="STRING", description="JSON array of operations, e.g. " + _OPS_EXAMPLE),
           }, required=["material_path", "ops"])),
     ]
 

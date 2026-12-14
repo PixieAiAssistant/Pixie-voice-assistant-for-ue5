@@ -172,12 +172,12 @@ def find_window(title_part: str) -> tuple[int, str] | None:
 def focus(title_part: str) -> str:
     hit = find_window(title_part)
     if not hit:
-        return f"❌ Окно «{title_part}» не найдено. Если программа не запущена — открой её через open_app."
+        return f"❌ Window «{title_part}» not found. If the program is not running, open it with open_app."
     hwnd, title = hit
     if force_foreground(hwnd):
-        return f"✅ Активно окно «{title}»"
-    return (f"❌ Windows не дал переключиться на «{title}» (окно мигает на панели задач). "
-            "Попроси пользователя кликнуть по нему, и продолжай.")
+        return f"✅ Active window: «{title}»"
+    return (f"❌ Windows did not allow switching to «{title}» (the window is flashing on the taskbar). "
+            "Ask the user to click it, then continue.")
 
 
 # ---------------------------------------------------------------------------
@@ -302,28 +302,28 @@ def _wait_window(before: set[int], name: str, timeout: float = 12.0) -> tuple[in
 def open_app(name: str) -> str:
     name = (name or "").strip()
     if not name:
-        return "❌ Укажи название программы."
+        return "❌ Give the program name."
     matches = match_apps(name)
     if not matches or matches[0][0] < 0.75:
         matches = match_apps(name, installed_apps(refresh=True))
     if not matches or matches[0][0] < 0.75:
         near = ", ".join(a["name"] for _, a in matches[:5]) or "—"
-        return (f"❌ Программа «{name}» не найдена среди установленных (меню Пуск и ярлыки на рабочем столе). "
-                f"Похожие: {near}. Не открывай сайт сам — спроси пользователя, открыть ли веб-версию.")
+        return (f"❌ Program «{name}» was not found among installed apps (Start menu and desktop shortcuts). "
+                f"Similar: {near}. Do not open a website yourself: ask the user whether to open the web version.")
     app = matches[0][1]
     before = {hwnd for hwnd, _ in top_windows()}
     try:
         _launch(app)
     except Exception as exc:
-        return f"❌ Не удалось запустить «{app['name']}»: {exc}"
+        return f"❌ Could not start «{app['name']}»: {exc}"
     hit = _wait_window(before, app["name"])
     if not hit:
-        return (f"✅ «{app['name']}» запущена, но её окно ещё не появилось (программа может грузиться "
-                "или свернулась в трей). Перед вводом текста вызови focus_window.")
+        return (f"✅ «{app['name']}» started, but its window has not appeared yet (the program may still be loading "
+                "or went to the tray). Call focus_window before typing.")
     hwnd, title = hit
     if force_foreground(hwnd):
-        return f"✅ Открыта «{app['name']}», активно окно «{title}» — можно сразу печатать."
-    return f"✅ Открыта «{app['name']}» (окно «{title}»), но Windows не дал сделать его активным."
+        return f"✅ Opened «{app['name']}», active window «{title}»: you can type right away."
+    return f"✅ Opened «{app['name']}» (window «{title}»), but Windows did not let it become active."
 
 
 # ---------------------------------------------------------------------------
@@ -333,15 +333,15 @@ def open_app(name: str) -> str:
 def open_url(url: str) -> str:
     url = (url or "").strip()
     if not url:
-        return "❌ Укажи адрес сайта."
+        return "❌ Give the website address."
     if not re.match(r"^[a-z][a-z0-9+.-]*://", url, re.I):
         url = "https://" + url
     if not re.match(r"^https?://", url, re.I):
-        return "❌ Открываю только адреса http:// и https://."
+        return "❌ I only open http:// and https:// addresses."
     # Spaces and non-ASCII text in the query (youtube.com/results?search_query=котики смешные): encode them.
     url = urllib.parse.quote(url.strip(), safe=":/?&=#%+@,;~!$'()*[]")
     try:
         os.startfile(url)  # noqa: S606 — default browser, new tab
     except Exception as exc:
-        return f"❌ Не удалось открыть {url}: {exc}"
-    return f"✅ Открыто в браузере по умолчанию, в новой вкладке: {url}"
+        return f"❌ Could not open {url}: {exc}"
+    return f"✅ Opened in the default browser, in a new tab: {url}"

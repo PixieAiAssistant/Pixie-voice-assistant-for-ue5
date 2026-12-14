@@ -51,8 +51,8 @@ else:
     _output(json.loads(lib.execute(json.dumps({"cmd": "history", "limit": 10}))))
 '''
 
-NO_PLUGIN = ("Отмена голосом и кнопкой работает через плагин PixieBridge, а он в этом проекте не установлен. "
-             "Нажми Ctrl+Z в редакторе Unreal: каждое действие Pixie — один шаг отмены.")
+NO_PLUGIN = ("Undo by voice and by button works through the PixieBridge plugin, and it is not installed in this project. "
+             "Press Ctrl+Z in the Unreal editor: each Pixie action is one undo step.")
 
 
 def _run(script: str, **bindings) -> dict:
@@ -60,9 +60,9 @@ def _run(script: str, **bindings) -> dict:
     try:
         data = get_bridge().run(f"{header}\n{script}", transact=False)
     except Exception as exc:
-        return {"error": f"Unreal недоступен: {exc}"}
+        return {"error": f"Unreal is unavailable: {exc}"}
     if not data.get("success", True):
-        return {"error": str(data.get("result") or "ошибка скрипта")[:400]}
+        return {"error": str(data.get("result") or "script error")[:400]}
     out = data.get("output")
     if isinstance(out, list):
         out = "\n".join(str(i.get("output", i)) if isinstance(i, dict) else str(i) for i in out)
@@ -75,18 +75,18 @@ def _run(script: str, **bindings) -> dict:
             except json.JSONDecodeError:
                 continue
     err = _payload_error_from_text(text)
-    return {"error": err or "Unreal не вернул ответ"}
+    return {"error": err or "Unreal returned no reply"}
 
 
 def undo_last(redo: bool = False) -> str:
     """Undoes (or redoes) Pixie's last command. Returns text for the user/model."""
     group = journal.redo_group() if redo else journal.undo_group()
     if not group:
-        return ("❌ Нечего возвращать: Pixie ничего не отменяла." if redo
-                else "❌ Отменять нечего: в этой сессии Pixie ещё ничего не меняла в Unreal.")
+        return ("❌ Nothing to redo: Pixie has not undone anything." if redo
+                else "❌ Nothing to undo: Pixie has not changed anything in Unreal in this session.")
     titles = [e.title for e in group if e.title]
     if not titles:
-        return "❌ В последней команде не было действий, которые отменяются через историю правок Unreal."
+        return "❌ The last command had no actions that can be undone through Unreal's edit history."
     data = _run(_UNDO_SCRIPT, mode="redo" if redo else "undo", titles=titles, steps=len(titles))
     if data.get("fallback"):
         if redo:
@@ -94,26 +94,26 @@ def undo_last(redo: bool = False) -> str:
         else:
             journal.mark_undone(group)
         labels = ", ".join(e.model_label for e in group)
-        verb = "Вернула" if redo else "Отменила"
-        return (f"✅ {verb}: {labels} ({len(titles)} шаг. истории правок). Плагин PixieBridge не установлен, поэтому "
-                "я не могу проверить, менял ли пользователь что-то после меня — скажи ему: если откатилось лишнее, "
-                "Ctrl+Y в редакторе вернёт. С плагином (кнопка на главном экране Pixie) отмена проверяет историю сама.")
+        verb = "Redid" if redo else "Undid"
+        return (f"✅ {verb}: {labels} ({len(titles)} edit history step(s)). The PixieBridge plugin is not installed, so "
+                "I cannot check whether the user changed something after me. Tell them: if too much was rolled back, "
+                "Ctrl+Y in the editor brings it back. With the plugin (button on Pixie's main screen) undo checks the history itself.")
     if data.get("error"):
-        return f"❌ Не получилось: {data['error']}"
+        return f"❌ Did not work: {data['error']}"
     done = set(data.get("done") or [])
     if not done:
         top = data.get("top") or ""
         if top and top not in titles:
-            return (f"❌ Не отменяю: после действия Pixie в редакторе была другая правка («{top}»). "
-                    "Чтобы не задеть твою работу, отмени вручную через Ctrl+Z или Edit → Undo History.")
+            return (f"❌ Not undoing: after Pixie's action there was another edit in the editor («{top}»). "
+                    "To avoid touching your work, undo by hand with Ctrl+Z or Edit → Undo History.")
         # Unreal does not keep transactions without changes: so there was nothing to undo.
     if redo:
         journal.mark_redone(group)
     else:
         journal.mark_undone(group)
     labels = ", ".join(e.model_label for e in group)
-    verb = "Вернула" if redo else "Отменила"
-    return f"✅ {verb}: {labels} ({len(group)} действ.)"
+    verb = "Redid" if redo else "Undid"
+    return f"✅ {verb}: {labels} ({len(group)} action(s))"
 
 
 def history_text() -> str:
@@ -122,7 +122,7 @@ def history_text() -> str:
         return "❌ " + NO_PLUGIN
     if data.get("error"):
         return f"❌ {data['error']}"
-    return "✅ История правок редактора (новые сверху): " + json.dumps(
+    return "✅ Editor edit history (newest first): " + json.dumps(
         {"undo": data.get("undo", []), "redo": data.get("redo", [])}, ensure_ascii=False)
 
 

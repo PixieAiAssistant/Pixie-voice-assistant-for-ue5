@@ -25,7 +25,7 @@ try:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
 except ImportError:
-    print("Установите зависимость: pip install cryptography")
+    print("Install the dependency: pip install cryptography")
     sys.exit(1)
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -36,10 +36,10 @@ PUBLIC_PATH = BASE_DIR / "public_key.pem"
 def main() -> None:
     if PRIVATE_PATH.exists() or PUBLIC_PATH.exists():
         answer = input(
-            "Файлы ключей уже существуют. Перезаписать? Это СЛОМАЕТ все ранее выданные лицензии! (yes/no): "
+            "Key files already exist. Overwrite? This BREAKS every license issued so far! (yes/no): "
         )
         if answer.strip().lower() != "yes":
-            print("Отменено.")
+            print("Cancelled.")
             return
 
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -58,14 +58,14 @@ def main() -> None:
     PRIVATE_PATH.write_bytes(private_pem)
     PUBLIC_PATH.write_bytes(public_pem)
 
-    print(f"✅ Приватный ключ сохранён: {PRIVATE_PATH}")
-    print(f"✅ Публичный ключ сохранён: {PUBLIC_PATH}")
-    print("\n⚠️  ВАЖНО:")
-    print("  - private_key.pem НЕЛЬЗЯ коммитить в git и НЕЛЬЗЯ класть в .exe.")
-    print("  - Перенесите private_key.pem на VPS (для agent/server/license_server.py) и удалите локальную копию")
-    print("    (или храните в менеджере паролей).")
-    print("  - Содержимое public_key.pem вставьте в licensing.py -> PUBLIC_KEY_PEM,")
-    print("    (файл рядом с licensing.py работает только при запуске из исходников, не в exe).")
+    print(f"✅ Private key saved: {PRIVATE_PATH}")
+    print(f"✅ Public key saved: {PUBLIC_PATH}")
+    print("\n⚠️  IMPORTANT:")
+    print("  - private_key.pem must NOT be committed to git and must NOT go into the .exe.")
+    print("  - Move private_key.pem to the VPS (for agent/server/license_server.py) and delete the local copy")
+    print("    (or keep it in a password manager).")
+    print("  - Paste the contents of public_key.pem into licensing.py -> PUBLIC_KEY_PEM,")
+    print("    (a file next to licensing.py only works when running from source, not in the exe).")
 
 
 if __name__ == "__main__":

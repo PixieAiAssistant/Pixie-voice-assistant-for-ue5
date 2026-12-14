@@ -30,17 +30,17 @@ PRIVATE_PATH = BASE_DIR / "private_key.pem"
 
 def load_private_key():
     if not PRIVATE_PATH.exists():
-        raise SystemExit("private_key.pem не найден. Сначала запустите gen_keys.py")
+        raise SystemExit("private_key.pem not found. Run gen_keys.py first")
     pem = PRIVATE_PATH.read_bytes()
     return serialization.load_pem_private_key(pem, password=None)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Выдать тестовый лицензионный ключ Pixie Pro")
+    parser = argparse.ArgumentParser(description="Issue a test Pixie Pro license key")
     parser.add_argument("--email", required=True)
     parser.add_argument("--plan", choices=["monthly", "yearly", "lifetime"], default="monthly")
     parser.add_argument("--days", type=int, default=30)
-    parser.add_argument("--machine-id", default=None, help="Опционально — привязать к конкретному устройству")
+    parser.add_argument("--machine-id", default=None, help="Optional: bind to a specific device")
     args = parser.parse_args()
 
     private_key = load_private_key()
@@ -60,9 +60,9 @@ def main() -> None:
 
     key = sign_license_payload(payload, private_key)
 
-    print("\n=== Лицензионный ключ ===")
+    print("\n=== License key ===")
     print(key)
-    print("\n=== pixie:// ссылка ===")
+    print("\n=== pixie:// link ===")
     print(f"pixie://license/{key}")
     print("\nPayload:")
     print(json.dumps(payload, indent=2, ensure_ascii=False))

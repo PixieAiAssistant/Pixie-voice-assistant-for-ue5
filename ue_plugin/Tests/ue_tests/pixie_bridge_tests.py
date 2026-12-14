@@ -191,7 +191,7 @@ if not EXPECT_PLUGIN:
     @test
     def fallback_graph_edit_explains_plugin():
         text, _ = edit(bp_path("BP_NoPlugin"), [{"op": "add_node", "kind": "branch"}])
-        err_text(text, "PixieBridge", "Установить плагин")
+        err_text(text, "PixieBridge", "Install plugin")
 
     @test
     def fallback_simple_variable_still_works():
@@ -241,9 +241,9 @@ else:
         check(data.get("parent") == "Actor" and data.get("status") in ("ok", "warnings"), "describe", data)
         check(any(g["name"] == "EventGraph" for g in data["event_graphs"]), "event graph listed", data)
         text, _ = tool("ue_bp_create", asset_path=path)
-        err_text(text, "уже существует")
+        err_text(text, "already exists")
         text, _ = tool("ue_bp_create", asset_path=bp_path("BP_Bad"), parent_class="NoSuchClassXYZ")
-        err_text(text, "не найден")
+        err_text(text, "not found")
 
     # ---------------- variables ----------------
 
@@ -389,7 +389,7 @@ else:
         text, _ = edit(path, [{"op": "connect", "from": "deadbeef.then", "to": "cafebabe.execute"}])
         err_text(text, "not found")
         text, _ = tool("ue_bp_graph_edit", blueprint_path=path, ops="[{bad json")
-        err_text(text, "невалидный JSON")
+        err_text(text, "invalid JSON")
         text, _ = edit(path, [{"op": "add_node", "kind": "branch"}], graph_name="NoSuchGraph")
         err_text(text, "graph 'NoSuchGraph' not found", "EventGraph")
 
@@ -626,7 +626,7 @@ else:
         text, data = tool("ue_bp_components", blueprint_path=path, action="add", component_class="BoxComponent", component_name="Trigger")
         ok_text(text)
         text, data = tool("ue_bp_components", blueprint_path=path, action="add", component_class="NoSuchComponentQQ")
-        err_text(text, "не найден")
+        err_text(text, "not found")
         text, data = tool("ue_bp_find_nodes", query="begin overlap", blueprint_path=path)
         check("OnComponentBeginOverlap" in text, "component event found", text)
         text, data = edit(path, [

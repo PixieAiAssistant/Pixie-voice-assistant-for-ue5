@@ -14,7 +14,7 @@ Every change it makes can be undone.
 [![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
 [![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
-[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-132)
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-133)
 
 <img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
@@ -108,6 +108,20 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Set the player camera to third person, arm length 400."
 > "Undo the last thing you did."
 > "What does the design doc say about enemy health?"
+
+## What's new in 1.3.3
+
+* **Opens real apps:** "open Discord" or "open Notepad" launches the installed desktop app (Start menu and desktop shortcuts, local names like «Блокнот» included) and waits for its window. Websites open straight in your default browser.
+* **Typing lands in the right window:** Pixie checks which window will get the text and can focus one first, instead of typing into the desktop.
+* **No double answers:** when the model sends the same action twice in a row, the repeat is skipped.
+* **BSP geometry:** add shapes from the Geometry tab (box, cone, cylinder, sphere, stairs, sheet), additive or subtractive. Needs PixieBridge 1.1.0.
+* **Spawning that just works:** basic shapes by name (cube, sphere, cylinder, cone, plane), Blueprint paths with `_C`, short Blueprint names and engine class names.
+* **Details panel names:** properties like `AtmosphereSunLight` are understood, and typos get close matches.
+* **Undo without the plugin:** undo now works through the editor's history even when PixieBridge is not installed. If an undo fails, Pixie stops instead of carrying on with the rest of the command.
+* **Asset search fixed:** the class filter works again and engine basic shapes are found.
+* **App:** light theme by default, 60% volume by default, smooth volume slider, Ctrl+C / Ctrl+V in any keyboard layout, and a short audio device list with full names.
+* **English everywhere:** the docs, API notes, recipes, code comments and the messages Pixie's tools send to the model are now in English. The app itself still speaks 8 languages.
+* **The installer ships the PixieBridge plugin**, so the Install plugin button works out of the box.
 
 ## What's new in 1.3.2
 

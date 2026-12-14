@@ -306,8 +306,8 @@ def _resolve_prop_name(obj, prop):
             continue
     names = [n for n in dir(obj) if not n.startswith("_")]
     close = difflib.get_close_matches(snake, names, 6, 0.5)
-    hint = (" Похожие: " + ", ".join(close)) if close else ""
-    raise Exception(f"{obj.get_class().get_name()}: нет свойства '{prop}'.{hint}")
+    hint = (" Similar: " + ", ".join(close)) if close else ""
+    raise Exception(f"{obj.get_class().get_name()}: no property '{prop}'.{hint}")
 
 def _apply_property(obj, prop, raw_value):
     prop = _resolve_prop_name(obj, prop)
@@ -433,7 +433,7 @@ def _configure_blueprint_camera(bp, mode, arm_length, camera_pitch, camera_yaw):
     if changes:
         _compile_and_save_blueprint(bp)
     elif not cdo:
-        err = "Blueprint без CDO или компонентов камеры"
+        err = "Blueprint has no CDO or camera components"
     return changes, err
 
 def _resolve_blueprint_path(actor):

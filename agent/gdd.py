@@ -106,10 +106,10 @@ def _stems(text: str) -> set[str]:
 
 def search(query: str, limit: int = 3) -> str:
     if not _TEXT:
-        return "❌ GDD не загружен (укажи файл в настройках Pixie)."
+        return "❌ No GDD loaded (set the file in Pixie's settings)."
     q = _stems(query or "")
     if not q:
-        return "❌ Укажи, что искать в GDD."
+        return "❌ Say what to search for in the GDD."
     scored = []
     for i, (heading, body) in enumerate(_CHUNKS):
         words = _stems(body)
@@ -117,7 +117,7 @@ def search(query: str, limit: int = 3) -> str:
         if score:
             scored.append((score, i))
     if not scored:
-        return f"❌ В GDD нет ничего по запросу «{query}». Разделы: " + "; ".join(outline(25))
+        return f"❌ Nothing in the GDD for «{query}». Sections: " + "; ".join(outline(25))
     scored.sort(key=lambda x: (-x[0], x[1]))
     parts = []
     for _, i in scored[: max(1, min(int(limit or 3), 6))]:

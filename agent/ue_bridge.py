@@ -160,7 +160,7 @@ class UEBridge:
         if not nodes:
             remote.stop()
             raise RuntimeError(
-                "UE5 не обнаружен. Включи Python Remote Execution в настройках проекта "
+                "UE5 not found. Enable Python Remote Execution in the project settings "
                 "(Edit → Project Settings → Plugins → Python → Enable Remote Execution)."
             )
 
@@ -218,21 +218,21 @@ class UEBridge:
         try:
             data = self.run(script_body, exec_mode=exec_mode, transact=transact)
         except Exception as exc:
-            return f"❌ Ошибка UE5: {exc}"
+            return f"❌ UE5 error: {exc}"
 
         if not data.get("success", True):
             return format_failure(data)
 
         text = _normalize_ue_output(data.get("output") if data.get("output") is not None else data.get("result", "OK"))
         if not text:
-            text = "выполнено без ошибок (скрипт ничего не напечатал)"
+            text = "done without errors (the script printed nothing)"
 
         payload_error = _payload_error_from_text(text)
         if payload_error:
             return f"❌ UE5: {payload_error[:_OUTPUT_LIMIT]}"
 
         if len(text) > _OUTPUT_LIMIT:
-            text = text[:_OUTPUT_LIMIT] + "\n… (вывод обрезан)"
+            text = text[:_OUTPUT_LIMIT] + "\n… (output truncated)"
         return f"✅ UE5:\n{text}"
 
 
@@ -245,11 +245,11 @@ def format_failure(data: dict[str, Any], limit: int = _OUTPUT_LIMIT) -> str:
     out = _normalize_ue_output(data.get("output"))
     notes = [line for line in out.splitlines() if line.startswith("Pixie:")]
     if not err:
-        err = out or "неизвестная ошибка"
+        err = out or "unknown error"
     text = err[:limit]
     if notes:
         text += "\n" + "\n".join(notes)
-    return f"❌ Скрипт в UE5 завершился с ошибкой:\n{text}"
+    return f"❌ The script in UE5 failed:\n{text}"
 
 
 def _normalize_ue_output(raw: Any) -> str:
@@ -410,14 +410,14 @@ _output({"matches": matches, "count": len(matches)})
 GET_ACTOR_INFO_SCRIPT = r"""
 actor = _find_actor(identifier)
 if not actor:
-    _output({"error": "Актор не найден", "identifier": identifier})
+    _output({"error": "Actor not found", "identifier": identifier})
 else:
     props = {}
     for prop in (properties or []):
         try:
             props[prop] = _serialize(actor.get_editor_property(_normalize_prop_name(prop)))
         except Exception as exc:
-            props[prop] = f"<ошибка: {exc}>"
+            props[prop] = f"<error: {exc}>"
 
     loc = actor.get_actor_location()
     rot = actor.get_actor_rotation()
@@ -488,7 +488,7 @@ for ident in (identifiers or []):
         targets.append(actor)
 
 if not targets:
-    _output({"error": "Ни один актор не найден", "requested": list(identifiers or [])})
+    _output({"error": "No actor found", "requested": list(identifiers or [])})
 else:
     subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     subsystem.set_selected_level_actors(targets)
@@ -546,13 +546,13 @@ _actor_ident, _component_hint = _split_actor_identifier(identifier)
 
 actor = _find_actor(_actor_ident)
 if not actor:
-    _output({"error": "Актор не найден", "identifier": identifier})
+    _output({"error": "Actor not found", "identifier": identifier})
 else:
     _component_class = (component_class or "").strip()
     prop = _normalize_prop_name((property_name or "").strip())
     target = actor
     target_display = actor.get_name()
-    result = {"ok": False, "error": "не выполнено"}
+    result = {"ok": False, "error": "not done"}
 
     routed = False
     if _component_hint:
@@ -563,7 +563,7 @@ else:
             routed = True
         else:
             _output({
-                "error": f"Компонент '{_component_hint}' не найден на актере {actor.get_name()}",
+                "error": f"Component '{_component_hint}' not found on actor {actor.get_name()}",
                 "identifier": identifier,
             })
 
@@ -576,7 +576,7 @@ else:
             routed = True
         else:
             _output({
-                "error": f"Компонент {_component_class} не найден на актере {actor.get_name()}",
+                "error": f"Component {_component_class} not found on actor {actor.get_name()}",
             })
 
     if routed or ((not _component_hint and not _component_class) or target != actor):
@@ -596,7 +596,7 @@ else:
             elif not result["ok"]:
                 result = {
                     "ok": False,
-                    "error": "Свойство камеры не найдено на Camera/SpringArm компонентах",
+                    "error": "Camera property not found on the Camera/SpringArm components",
                 }
         else:
             result = _try_set(target, target_display, prop, value)
@@ -618,7 +618,7 @@ else:
             })
         else:
             _output({
-                "error": f"Не удалось установить {prop} на {actor.get_name()}: {result.get('error')}",
+                "error": f"Could not set {prop} on {actor.get_name()}: {result.get('error')}",
             })
 """
 

@@ -394,9 +394,9 @@ class Dashboard(ctk.CTk):
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             self._agent_pid = self._agent_proc.pid
-            print(f"[Система]: Агент запущен (PID {self._agent_pid}). Окно остаётся активным.")
+            print(f"[System]: Agent started (PID {self._agent_pid}). The window stays active.")
         except Exception as e:
-            print(f"[Система]: Ошибка запуска агента: {e}")
+            print(f"[System]: Failed to start the agent: {e}")
             self._agent_proc = None
             self._agent_pid = None
             return

@@ -258,5 +258,5 @@ _output(result)
 def api_lookup(query: str, limit: int = 12) -> str:
     query = (query or "").strip()
     if not query:
-        return "❌ Укажи query: класс (EditorActorSubsystem), метод (spawn actor) или Класс.метод (EditorAssetLibrary.load)."
+        return "❌ Give a query: a class (EditorActorSubsystem), a method (spawn actor) or Class.method (EditorAssetLibrary.load)."
     return run_with_args(_LOOKUP, query=query, limit=max(3, min(int(limit or 12), 40)))

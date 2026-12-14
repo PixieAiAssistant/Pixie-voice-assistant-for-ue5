@@ -80,15 +80,15 @@ def _register_all(user32) -> None:
         parsed = parse(combo)
         if not parsed:
             _status[action] = f"invalid hotkey '{combo}'"
-            logger.warning("Горячая клавиша %s: неверное сочетание %r", action, combo)
+            logger.warning("Hotkey %s: invalid combination %r", action, combo)
             continue
         mods, vk = parsed
         if user32.RegisterHotKey(None, hk_id, mods | MOD_NOREPEAT, vk):
             _status[action] = ""
-            logger.info("Горячая клавиша %s: %s", action, pretty(combo))
+            logger.info("Hotkey %s: %s", action, pretty(combo))
         else:
             _status[action] = f"{pretty(combo)} is used by another program"
-            logger.warning("Горячая клавиша %s (%s) занята другим приложением", action, combo)
+            logger.warning("Hotkey %s (%s) is taken by another app", action, combo)
 
 
 def _loop() -> None:
@@ -104,7 +104,7 @@ def _loop() -> None:
             action = _ACTIONS.get(msg.wParam)
             if action == "mute":
                 muted = audio_control.toggle_mic()
-                logger.info("Микрофон %s (горячая клавиша)", "выключен" if muted else "включён")
+                logger.info("Microphone %s (hotkey)", "off" if muted else "on")
             elif action == "panel":
                 audio_control.toggle_panel()
             elif action == "undo":
@@ -112,7 +112,7 @@ def _loop() -> None:
                     from action_journal import journal
                     journal.request_undo("hotkey")
                 except Exception as exc:
-                    logger.warning("Отмена по горячей клавише: %s", exc)
+                    logger.warning("Undo by hotkey: %s", exc)
         elif msg.message == WM_APP_RELOAD:
             _register_all(user32)
     for hk_id in _ACTIONS:

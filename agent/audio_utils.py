@@ -63,7 +63,7 @@ def get_audio_device_list(want_input: bool) -> List[Tuple[int, str]]:
     try:
         import pyaudio
     except ImportError:
-        logger.warning("pyaudio не установлен — список устройств пуст")
+        logger.warning("pyaudio is not installed: the device list is empty")
         return devices
 
     p = pyaudio.PyAudio()
@@ -99,5 +99,5 @@ def get_audio_device_list(want_input: bool) -> List[Tuple[int, str]]:
         except Exception:
             pass
 
-    logger.debug("Найдено %d аудиоустройств (want_input=%s)", len(devices), want_input)
+    logger.debug("Found %d audio devices (want_input=%s)", len(devices), want_input)
     return devices
