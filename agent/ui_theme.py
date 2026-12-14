@@ -223,6 +223,20 @@ def toggle_theme(current: str) -> str:
     return new_theme
 
 
+def _clipboard_labels() -> tuple:
+    """Подписи контекстного меню на языке интерфейса."""
+    try:
+        from config_loader import load_config
+        lang = load_config().get("language", "en")
+    except Exception:
+        lang = "en"
+    if lang == "ru":
+        return ("Вырезать", "Копировать", "Вставить", "Выделить всё")
+    if lang == "uk":
+        return ("Вирізати", "Копіювати", "Вставити", "Виділити все")
+    return ("Cut", "Copy", "Paste", "Select All")
+
+
 def enable_paste(entry: ctk.CTkEntry) -> None:
     """Включает вставку/копирование/выделение-всё в поле ввода CTkEntry.
 
@@ -260,21 +274,26 @@ def enable_paste(entry: ctk.CTkEntry) -> None:
         target.icursor("end")
         return "break"
 
-    for seq in ("<Control-v>", "<Control-V>"):
-        target.bind(seq, _paste)
-    for seq in ("<Control-c>", "<Control-C>"):
-        target.bind(seq, _copy)
-    for seq in ("<Control-x>", "<Control-X>"):
-        target.bind(seq, _cut)
-    for seq in ("<Control-a>", "<Control-A>"):
-        target.bind(seq, _select_all)
+    # Ctrl+V/C/X/A по ФИЗИЧЕСКОЙ клавише (keycode = виртуальный код Windows), а не по символу:
+    # в русской раскладке Tk получает keysym «м»/«с»/«ч»/«ф», и бинды <Control-v> молча не срабатывают.
+    actions = {86: _paste, 67: _copy, 88: _cut, 65: _select_all, 45: None}  # 45 = Insert
 
+    def _ctrl_key(event):
+        if event.keycode == 45:  # Ctrl+Insert — копировать
+            return _copy()
+        handler = actions.get(event.keycode)
+        return handler() if handler else None
+
+    target.bind("<Control-KeyPress>", _ctrl_key)
+    target.bind("<Shift-Insert>", _paste)
+
+    labels = _clipboard_labels()
     menu = tk.Menu(target, tearoff=0)
-    menu.add_command(label="Cut", command=_cut)
-    menu.add_command(label="Copy", command=_copy)
-    menu.add_command(label="Paste", command=_paste)
+    menu.add_command(label=labels[0], accelerator="Ctrl+X", command=_cut)
+    menu.add_command(label=labels[1], accelerator="Ctrl+C", command=_copy)
+    menu.add_command(label=labels[2], accelerator="Ctrl+V", command=_paste)
     menu.add_separator()
-    menu.add_command(label="Select All", command=_select_all)
+    menu.add_command(label=labels[3], accelerator="Ctrl+A", command=_select_all)
 
     def _popup(event):
         try:

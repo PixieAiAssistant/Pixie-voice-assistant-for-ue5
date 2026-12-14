@@ -139,6 +139,7 @@ class Pill:
         self.photo = None
         self.hover = None           # "mic" | "spk" | "slider" | None
         self.press = None           # что нажато: "mic" | "spk" | "slider" | "drag"
+        self.drag_frac = None       # точная позиция ручки громкости во время перетаскивания
         self.drag_off = (0, 0)
         self.last_key = None
         self.last_topmost = 0.0
@@ -242,7 +243,7 @@ class Pill:
             anim = int(st["mic_level"] * 8)
         else:
             anim = 0
-        key = (mode, anim, st["volume"], st["output_muted"], self.hover, self.press)
+        key = (mode, anim, st["volume"], st["output_muted"], self.hover, self.press, self.drag_frac)
         if key == self.last_key:
             return
         self.last_key = key
@@ -316,7 +317,9 @@ class Pill:
 
         # --- ползунок ---
         vol = st["volume"]
-        kx = SL_X0 + (SL_X1 - SL_X0) * vol / 100.0
+        # Во время перетаскивания ручка идёт точно за курсором (дробная позиция), а не шагами по 1 %.
+        frac = self.drag_frac if (self.press == "slider" and self.drag_frac is not None) else vol / 100.0
+        kx = SL_X0 + (SL_X1 - SL_X0) * frac
         d.rounded_rectangle([u(SL_X0), u(SL_Y - 2), u(SL_X1), u(SL_Y + 2)], radius=u(2), fill=TRACK)
         if kx > SL_X0 + 1:
             d.rounded_rectangle([u(SL_X0), u(SL_Y - 2), u(kx), u(SL_Y + 2)], radius=u(2),
@@ -358,8 +361,15 @@ class Pill:
 
     def _slider_to(self, x):
         lx = x / self.scale
-        frac = (lx - SL_X0) / float(SL_X1 - SL_X0)
-        audio_control.set_volume(round(max(0.0, min(1.0, frac)) * 100), persist=False)
+        frac = max(0.0, min(1.0, (lx - SL_X0) / float(SL_X1 - SL_X0)))
+        self.drag_frac = frac
+        audio_control.set_volume(round(frac * 100), persist=False)
+        # Перерисовываем сразу по движению мыши, не дожидаясь такта (50 мс) — без рывков.
+        self.last_key = None
+        try:
+            self._redraw(audio_control.snapshot(), time.monotonic())
+        except Exception as exc:
+            logger.debug("slider redraw: %s", exc)
 
     def _on_motion(self, e):
         if not self.press:
@@ -389,6 +399,8 @@ class Pill:
     def _on_release(self, e):
         what, self.press = self.press, None
         if what == "slider":
+            self.drag_frac = None
+            self.last_key = None
             audio_control.save_volume()
         elif what == "drag":
             self._save_pos()

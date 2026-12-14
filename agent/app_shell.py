@@ -122,7 +122,7 @@ class Dashboard(ctk.CTk):
         self.action = "exit"
         self.data = load_config()
         self._lang = self.data.get("language", "en")
-        theme.apply_theme(self.data.get("theme", "dark"))
+        theme.apply_theme(self.data.get("theme", "light"))
 
         # --- Состояние агента ---
         self._agent_proc: subprocess.Popen | None = None
@@ -161,7 +161,7 @@ class Dashboard(ctk.CTk):
             text_color=theme.COLOR_TEXT_DIM, anchor="w", justify="left", wraplength=280,
         )
         self.subtitle_label.pack(anchor="w")
-        self._theme_labels = {"dark": _loc("dark_btn", self._lang), "light": _loc("light_btn", self._lang)}
+        self._theme_labels = {"light": _loc("light_btn", self._lang), "dark": _loc("dark_btn", self._lang)}
         self.theme_switch = theme.segmented(
             head_row, values=list(self._theme_labels.values()), width=150,
             command=lambda label: self._on_theme_pick(
@@ -329,8 +329,8 @@ class Dashboard(ctk.CTk):
 
     def _refresh_theme_buttons(self):
         """Выбранная тема подсвечена в переключателе-пилюле."""
-        selected = self.data.get("theme", "dark")
-        self.theme_switch.set(self._theme_labels.get(selected, self._theme_labels["dark"]))
+        selected = self.data.get("theme", "light")
+        self.theme_switch.set(self._theme_labels.get(selected, self._theme_labels["light"]))
         if hasattr(self, "orb"):
             self.orb.set_state(self.orb._state)   # перекрасить фон точки под тему
 

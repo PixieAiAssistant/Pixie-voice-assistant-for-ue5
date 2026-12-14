@@ -24,6 +24,9 @@ namespace PixieCmd
 	FPixieJson History(const FPixieJson& Req);
 	FPixieJson RevertOpen(const FPixieJson& Req);
 
+	// PixieBrushCommands.cpp
+	FPixieJson BrushAdd(const FPixieJson& Req);
+
 	/** Compiles and returns {"status","errors":[],"warnings":[]}; never saves the package. */
 	FPixieJson CompileAndCollect(UBlueprint* Blueprint);
 }

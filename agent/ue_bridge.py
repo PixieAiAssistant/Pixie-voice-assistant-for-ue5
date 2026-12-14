@@ -515,7 +515,7 @@ def _try_set(obj, obj_name, prop_name, val):
         norm_prop = _normalize_prop_name(prop_name)
         values_json = json.dumps({norm_prop: _parse_value(val)}, ensure_ascii=False)
         if _toolset_set_properties(obj, values_json):
-            new_val = obj.get_editor_property(norm_prop)
+            new_val = obj.get_editor_property(_resolve_prop_name(obj, norm_prop))
         else:
             new_val = _apply_property(obj, norm_prop, val)
         return {"ok": True, "target": obj_name, "value": _serialize(new_val)}

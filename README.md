@@ -16,7 +16,7 @@ Every change it makes can be undone.
 
 [**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-132)
 
-<img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, dark and light theme" />
+<img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
 </div>
 
@@ -34,7 +34,7 @@ You say *"put a point light above the table and make it warmer"*, and Pixie does
 | 🎨 **Materials and Enhanced Input** | Builds material graphs and Material Instances, creates Input Actions and Mapping Contexts, binds keys. |
 | ↩️ **Undo for every action** | Each change is one step in the editor's own undo history. Undo it by voice, from the panel, or with Ctrl+Z. |
 | 🛡 **Guard rails** | Names are checked against the engine and close matches are suggested for typos. Graph edits are atomic, so a batch either applies in full or not at all. Dangerous Python and shell commands are blocked. |
-| 🖥 **Windows helper** | Switches windows, types text, presses shortcuts, manages files, runs safe terminal commands. |
+| 🖥 **Windows helper** | Opens installed apps and websites, switches windows, types text into the right window, presses shortcuts, manages files, runs safe terminal commands. |
 | 📄 **Knows your game** | Attach your design document (PDF or TXT). Pixie reads it and searches it when needed. |
 | 🌍 **8 languages** | English, Русский, Українська, Español, 中文, हिन्दी, Français, Deutsch. |
 
@@ -54,7 +54,7 @@ A small always-on-top panel shows what Pixie is doing without getting in your wa
 * Mic mute, speaker volume and output device controls.
 * Global hotkeys: **Ctrl+Alt+M** mutes the mic, **Ctrl+Alt+P** shows or hides the panel. You can change both from the panel's right-click menu.
 
-The main window, settings and first-run wizard use the same look: dark rounded "islands", pill buttons and an indigo accent, plus a light theme.
+The main window, settings and first-run wizard use the same look: rounded "islands", pill buttons and an indigo accent. The light theme is the default; a dark theme is one click away.
 
 <p align="center">
   <img src="docs/images/app-onboarding.png" width="520" alt="First-run wizard" />

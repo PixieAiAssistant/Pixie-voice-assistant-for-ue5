@@ -29,7 +29,7 @@ using FPixieJson = TSharedPtr<FJsonObject>;
 namespace Pixie
 {
 	// Bump when the JSON protocol changes in a way the Python side must know about.
-	constexpr int32 ApiVersion = 2; // 2: undo / redo / history, request field "undo_title"
+	constexpr int32 ApiVersion = 3; // 2: undo / redo / history, "undo_title"; 3: brush_add
 
 	// ---------- JSON ----------
 	FPixieJson MakeOk();

@@ -1,7 +1,7 @@
-# 1. Очистка старых билдов
+# 1. Remove old builds
 Remove-Item -Path "dist", "build", "*.spec" -Recurse -Force -ErrorAction SilentlyContinue
 
-# 2. Запуск PyInstaller с указанием скрытых импортов и ресурсов
+# 2. Run PyInstaller with hidden imports and resources
 pyinstaller --noconfirm --onedir --windowed --name Pixie `
   --icon=icon.ico `
   --collect-all google.genai `
@@ -24,6 +24,7 @@ pyinstaller --noconfirm --onedir --windowed --name Pixie `
   --hidden-import=ue_material_tools `
   --hidden-import=ue_input_tools `
   --hidden-import=gdd `
+  --hidden-import=win_apps `
   --hidden-import=ue_versions `
   --hidden-import=audio_control `
   --hidden-import=hotkeys `
@@ -45,13 +46,13 @@ pyinstaller --noconfirm --onedir --windowed --name Pixie `
   --add-data "presets.py;." `
   main.py
 
-# 3. Проверка результата
+# 3. Check the result
 $exePath = "dist\Pixie\Pixie.exe"
 if (Test-Path $exePath) {
     Write-Host "========================================" -ForegroundColor Green
-    Write-Host "УСПЕХ: Pixie.exe успешно собран!" -ForegroundColor Green
-    Write-Host "Путь: $exePath" -ForegroundColor Green
+    Write-Host "SUCCESS: Pixie.exe was built!" -ForegroundColor Green
+    Write-Host "Path: $exePath" -ForegroundColor Green
     Write-Host "========================================" -ForegroundColor Green
 } else {
-    Write-Host "ОШИБКА: Файл Pixie.exe не найден в dist/Pixie!" -ForegroundColor Red
+    Write-Host "ERROR: Pixie.exe not found in dist/Pixie!" -ForegroundColor Red
 }

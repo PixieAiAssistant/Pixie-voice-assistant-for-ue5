@@ -288,8 +288,29 @@ def _toolset_set_properties(obj, values_json):
         _apply_property(obj, snaked, json.dumps(val) if isinstance(val, (dict, list)) else str(val))
     return True
 
+def _resolve_prop_name(obj, prop):
+    """Настоящее имя свойства: модель пишет как в панели Details («AtmosphereSunLight»), а в C++ оно
+    bAtmosphereSunLight, в Python — atmosphere_sun_light. Пробуем все формы; если ни одна не подошла —
+    ошибка с похожими именами, чтобы модель взяла существующее, а не выдумывала."""
+    import difflib
+    base = (prop or "").strip()
+    snake = _camel_to_snake(base)
+    candidates = [_normalize_prop_name(base), base, snake, "b" + base, base[1:] if base[:1] == "b" and base[1:2].isupper() else ""]
+    for name in candidates:
+        if not name:
+            continue
+        try:
+            obj.get_editor_property(name)
+            return name
+        except Exception:
+            continue
+    names = [n for n in dir(obj) if not n.startswith("_")]
+    close = difflib.get_close_matches(snake, names, 6, 0.5)
+    hint = (" Похожие: " + ", ".join(close)) if close else ""
+    raise Exception(f"{obj.get_class().get_name()}: нет свойства '{prop}'.{hint}")
+
 def _apply_property(obj, prop, raw_value):
-    prop = _normalize_prop_name(prop)
+    prop = _resolve_prop_name(obj, prop)
     value = _parse_value(raw_value)
     current = None
     try:

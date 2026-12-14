@@ -16,7 +16,12 @@ from ue_bridge import _payload_error_from_text, get_bridge
 _UNDO_SCRIPT = r'''
 lib = getattr(unreal, "PixieBlueprintLibrary", None)
 if lib is None:
-    _output({"error": "no_plugin"})
+    # Без плагина историю правок прочитать нельзя, но шаг отменить можно: консольная команда редактора
+    # TRANSACTION UNDO/REDO — то же, что Ctrl+Z / Ctrl+Y. Каждое действие Pixie — ровно один шаг.
+    world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
+    for _ in range(int(steps)):
+        unreal.SystemLibrary.execute_console_command(world, "TRANSACTION REDO" if mode == "redo" else "TRANSACTION UNDO")
+    _output({"fallback": True, "done": int(steps)})
 else:
     def _cmd(req):
         return json.loads(lib.execute(json.dumps(req)))
@@ -80,9 +85,19 @@ def undo_last(redo: bool = False) -> str:
         return ("❌ Нечего возвращать: Pixie ничего не отменяла." if redo
                 else "❌ Отменять нечего: в этой сессии Pixie ещё ничего не меняла в Unreal.")
     titles = [e.title for e in group if e.title]
-    data = _run(_UNDO_SCRIPT, mode="redo" if redo else "undo", titles=titles)
-    if data.get("error") == "no_plugin":
-        return "❌ " + NO_PLUGIN
+    if not titles:
+        return "❌ В последней команде не было действий, которые отменяются через историю правок Unreal."
+    data = _run(_UNDO_SCRIPT, mode="redo" if redo else "undo", titles=titles, steps=len(titles))
+    if data.get("fallback"):
+        if redo:
+            journal.mark_redone(group)
+        else:
+            journal.mark_undone(group)
+        labels = ", ".join(e.model_label for e in group)
+        verb = "Вернула" if redo else "Отменила"
+        return (f"✅ {verb}: {labels} ({len(titles)} шаг. истории правок). Плагин PixieBridge не установлен, поэтому "
+                "я не могу проверить, менял ли пользователь что-то после меня — скажи ему: если откатилось лишнее, "
+                "Ctrl+Y в редакторе вернёт. С плагином (кнопка на главном экране Pixie) отмена проверяет историю сама.")
     if data.get("error"):
         return f"❌ Не получилось: {data['error']}"
     done = set(data.get("done") or [])

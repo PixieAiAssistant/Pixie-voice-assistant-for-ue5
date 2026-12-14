@@ -70,7 +70,9 @@ _output({
 """
 
 LIST_ASSETS_SCRIPT = """
-folder = _normalize_game_path(folder_path) or "/Game"
+_fp = (folder_path or "").strip().replace(chr(92), "/")
+# /Engine/..., /PluginName/... — не переписываем в /Game (раньше /Engine/BasicShapes превращалось в /Game/Engine/...)
+folder = _fp.rstrip("/") if _fp.startswith("/") and not _fp.startswith("/Game") else (_normalize_game_path(_fp) or "/Game")
 query = query.lower().strip()
 class_filter = class_filter.lower().strip()
 recursive = recursive
@@ -105,9 +107,10 @@ else:
     rows = []
     try:
         registry = unreal.AssetRegistryHelpers.get_asset_registry()
+        # /Game + базовые фигуры движка (Cube, Sphere, Cylinder, Cone, Plane).
         filter_data = unreal.ARFilter(
             recursive_paths=True,
-            package_paths=[unreal.Name("/Game")],
+            package_paths=[unreal.Name("/Game"), unreal.Name("/Engine/BasicShapes")],
         )
         assets = registry.get_assets(filter_data)
         for data in assets:
@@ -124,22 +127,24 @@ else:
                 obj_path = str(data.object_path)
             elif hasattr(data, "package_name"):
                 obj_path = str(data.package_name)
-            if hasattr(data, "asset_class"):
-                ac = data.asset_class
-                if ac is not None:
-                    cls = str(ac).lower()
-            elif hasattr(data, "asset_class_path"):
-                acp = data.asset_class_path
-                if acp is not None:
-                    acp_str = str(acp).lower()
-                    cls = acp_str.split(".")[-1].split("/")[-1] if "." in acp_str or "/" in acp_str else acp_str
+            # UE 5.1+: класс в asset_class_path (TopLevelAssetPath); старое asset_class там пустое («None»).
+            acp = getattr(data, "asset_class_path", None)
+            if acp is not None:
+                try:
+                    cls = str(acp.asset_name).lower()
+                except Exception:
+                    cls = ""
+            if not cls or cls == "none":
+                cls = str(getattr(data, "asset_class", "") or "").lower()
 
             if query not in name and query not in pkg:
                 continue
             if class_filter and class_filter not in cls:
                 continue
 
-            rows.append({"path": obj_path, "name": name, "class": cls})
+            if obj_path and "." not in obj_path.split("/")[-1]:
+                obj_path = obj_path + "." + str(data.asset_name)
+            rows.append({"path": obj_path, "name": str(data.asset_name), "class": cls})
             if len(rows) >= _limit:
                 break
     except Exception:
@@ -250,7 +255,7 @@ else:
         if not used_toolset:
             new_val = _apply_property(target, prop, value)
         else:
-            new_val = target.get_editor_property(prop)
+            new_val = target.get_editor_property(_resolve_prop_name(target, prop))
         _compile_and_save_blueprint(bp)
         _output({
             "blueprint": bp.get_name(),
@@ -405,7 +410,7 @@ else:
         if not _toolset_set_properties(target, values_json):
             new_val = _apply_property(target, prop, value)
         else:
-            new_val = target.get_editor_property(prop)
+            new_val = target.get_editor_property(_resolve_prop_name(target, prop))
         _output({
             "actor": actor.get_name(),
             "component": display,
@@ -464,18 +469,56 @@ _class_path = (class_path or "").strip()
 if not _class_path:
     _output({"error": "class_path обязателен, например StaticMeshActor, PointLight, /Game/Blueprints/BP_Enemy"})
 else:
+    _BASIC = {"cube": "Cube", "box": "Cube", "куб": "Cube", "sphere": "Sphere", "сфера": "Sphere", "шар": "Sphere",
+              "cylinder": "Cylinder", "цилиндр": "Cylinder", "cone": "Cone", "конус": "Cone",
+              "plane": "Plane", "плоскость": "Plane"}
     actor_class = None
-    if _class_path.startswith("/Game") or _class_path.startswith("Game/"):
-        loaded = unreal.EditorAssetLibrary.load_asset(_normalize_game_path(_class_path))
-        if loaded and isinstance(loaded, unreal.Blueprint):
-            actor_class = loaded.generated_class()
-        elif loaded:
-            actor_class = loaded.get_class()
+    mesh = None   # StaticMesh/SkeletalMesh-ассет: ставим актора-меш с этим мешем
+
+    def _from_asset(path):
+        # «…/BP_Hero.BP_Hero_C» — путь к классу Blueprint: грузим сам ассет без _C.
+        obj_path = path[:-2] if path.endswith("_C") else path
+        asset = unreal.EditorAssetLibrary.load_asset(obj_path) if unreal.EditorAssetLibrary.does_asset_exist(obj_path.split(".")[0]) else None
+        if asset is None and path.endswith("_C"):
+            try:
+                return unreal.load_class(None, path), None
+            except Exception:
+                return None, None
+        if isinstance(asset, unreal.Blueprint):
+            return asset.generated_class(), None
+        if isinstance(asset, (unreal.StaticMesh, unreal.SkeletalMesh)):
+            return None, asset
+        if isinstance(asset, unreal.Class):
+            return asset, None
+        return None, None
+
+    key = _class_path.lower().strip()
+    if key in _BASIC:
+        mesh = unreal.EditorAssetLibrary.load_asset(f"/Engine/BasicShapes/{_BASIC[key]}.{_BASIC[key]}")
+    elif _class_path.startswith("/Script/") or (not _class_path.startswith("/") and "." in _class_path and "/" not in _class_path):
+        # /Script/Engine.PointLight, Engine.PointLight → PointLight
+        actor_class = getattr(unreal, _class_path.rsplit(".", 1)[-1], None)
+    elif _class_path.startswith("/") or _class_path.startswith("Game/"):
+        _path = _class_path if _class_path.startswith("/") else "/" + _class_path
+        actor_class, mesh = _from_asset(_path)
     else:
         actor_class = getattr(unreal, _class_path, None)
+        if actor_class is None:
+            # Короткое имя Blueprint из проекта: «BP_FirstPersonCharacter».
+            _reg = unreal.AssetRegistryHelpers.get_asset_registry()
+            _want = _class_path[:-2] if _class_path.endswith("_C") else _class_path
+            for _d in _reg.get_assets(unreal.ARFilter(package_paths=["/Game"], recursive_paths=True)):
+                if str(_d.asset_name).lower() == _want.lower():
+                    actor_class, mesh = _from_asset(str(_d.package_name) + "." + str(_d.asset_name))
+                    if actor_class or mesh:
+                        break
+    if mesh is not None:
+        actor_class = unreal.SkeletalMeshActor if isinstance(mesh, unreal.SkeletalMesh) else unreal.StaticMeshActor
 
     if not actor_class:
-        _output({"error": f"Класс/Blueprint не найден: {_class_path}"})
+        _output({"error": f"Класс/Blueprint не найден: {_class_path}. Найди точный путь через ue_find_assets "
+                          "(Blueprint из проекта — путь /Game/.../BP_Name), класс движка — короткое имя (PointLight), "
+                          "базовые фигуры — cube/sphere/cylinder/cone/plane."})
     else:
         loc = _parse_value(location) if location else None
         rot = _parse_value(rotation) if rotation else None
@@ -487,6 +530,19 @@ else:
         if not actor:
             _output({"error": f"Не удалось создать актора класса {_class_path}"})
         else:
+            if mesh is not None:
+                _mc = actor.get_component_by_class(unreal.SkeletalMeshComponent if isinstance(mesh, unreal.SkeletalMesh) else unreal.StaticMeshComponent)
+                if _mc is not None:
+                    _mc.modify()
+                    if isinstance(mesh, unreal.SkeletalMesh):
+                        _mc.set_skeletal_mesh_asset(mesh) if hasattr(_mc, "set_skeletal_mesh_asset") else _mc.set_editor_property("skeletal_mesh_asset", mesh)
+                    else:
+                        _mc.set_static_mesh(mesh)
+                if not label:
+                    try:
+                        actor.set_actor_label(mesh.get_name())
+                    except Exception:
+                        pass
             if label:
                 try:
                     actor.set_actor_label(label)
@@ -494,6 +550,7 @@ else:
                     pass
             _output({
                 "spawned": True,
+                "mesh": mesh.get_path_name() if mesh is not None else None,
                 "name": actor.get_name(),
                 "label": _safe_label(actor),
                 "class": actor.get_class().get_name(),
@@ -936,3 +993,47 @@ def ue_attach_actor(child_identifier: str, parent_identifier: str, socket_name: 
     )
 
 
+
+
+ADD_BRUSH_SCRIPT = r"""
+lib = getattr(unreal, "PixieBlueprintLibrary", None)
+if lib is None:
+    _output({"error": "Для BSP-геометрии нужен плагин PixieBridge, а в этом проекте его нет. Установи его кнопкой "
+                      "«Установить плагин» на главном экране Pixie и перезапусти редактор. Без плагина могу поставить "
+                      "обычную фигуру-меш (ue_spawn_actor class_path=cube/sphere/cylinder/cone/plane)."})
+else:
+    req = {"cmd": "brush_add", "shape": shape, "brush_type": brush_type}
+    loc = _parse_value(location) if location else None
+    rot = _parse_value(rotation) if rotation else None
+    if isinstance(loc, (list, tuple)) and len(loc) == 3:
+        req["location"] = [float(v) for v in loc]
+    if isinstance(rot, (list, tuple)) and len(rot) == 3:
+        req["rotation"] = [float(v) for v in rot]
+    prm = _parse_value(params) if params else None
+    if isinstance(prm, dict):
+        req["params"] = prm
+    if label:
+        req["label"] = label
+    res = json.loads(lib.execute(json.dumps(req)))
+    if not res.get("ok"):
+        _output({"error": res.get("error", "brush_add failed"), "hints": res.get("hints", [])})
+    else:
+        res.pop("ok", None)
+        _output(res)
+"""
+
+BRUSH_SHAPES = ["box", "cone", "cylinder", "sphere", "linear_stairs", "curved_stairs", "spiral_stairs", "sheet"]
+
+
+@licensing.requires_pro("UE actor tools")
+def ue_add_brush(shape: str = "box", location: str = "", rotation: str = "", brush_type: str = "additive",
+                 params: str = "", label: str = "") -> str:
+    shape = (shape or "box").strip().lower()
+    if shape == "cube":
+        shape = "box"
+    if shape not in BRUSH_SHAPES:
+        return f"❌ Неизвестная форма «{shape}». Есть: {', '.join(BRUSH_SHAPES)}."
+    if isinstance(params, dict):
+        params = json.dumps(params)
+    return _run(ADD_BRUSH_SCRIPT, shape=shape, location=location or "", rotation=rotation or "",
+                brush_type=brush_type or "additive", params=params or "", label=(label or "").strip())

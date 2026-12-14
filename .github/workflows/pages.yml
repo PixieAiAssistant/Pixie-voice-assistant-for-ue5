@@ -1,11 +1,11 @@
 name: Deploy site to GitHub Pages
 
-# Публикует содержимое папки site/ на GitHub Pages при каждом пуше в main.
+# Publishes the site/ folder to GitHub Pages on every push to main.
 #
-# ВАЖНО (сделать один раз вручную, иначе будет 404 "Site not found"):
+# IMPORTANT (do this once by hand, otherwise you get 404 "Site not found"):
 #   Repo → Settings → Pages → Build and deployment → Source: "GitHub Actions"
-# Без этого шага сайт не будет обслуживаться, даже если этот workflow
-# успешно отработает.
+# Without this step the site is not served, even if this workflow
+# succeeds.
 
 on:
   push:

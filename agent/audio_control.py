@@ -39,7 +39,7 @@ def _clamp_volume(value) -> int:
 
 _cfg = load_config()
 _state = {
-    "volume": _clamp_volume(_cfg.get("pixie_volume", 100)),   # 0..100 %
+    "volume": _clamp_volume(_cfg.get("pixie_volume", 60)),   # 0..100 %
     "output_muted": False,                                    # быстрый «динамик выкл» на панели
     "mic_muted": False,                                       # всегда включён при старте
     "connected": False,

@@ -1,83 +1,87 @@
-# PixieBridge — плагин UE для работы Pixie с блюпринтами
+# PixieBridge — the UE editor plugin that lets Pixie edit Blueprints
 
-Стандартный Python API Unreal Engine не умеет создавать ноды и связи в графах блюпринтов,
-удалять и переименовывать переменные, задавать параметры функций и отдавать подробный лог
-компиляции. PixieBridge — небольшой плагин для редактора (Editor-only), который добавляет
-эти возможности. Голосовой агент Pixie обращается к нему через Python Remote Execution.
+The stock Unreal Engine Python API cannot create nodes and wires in Blueprint graphs, delete or rename
+variables, set function parameters, build BSP brushes or return a detailed compiler log. PixieBridge is a small
+editor-only plugin that adds these abilities. The Pixie voice agent talks to it over Python Remote Execution.
 
-## Как устроено
+## How it works
 
 ```
-Голос → Gemini → инструменты ue_bp_* (agent/ue_blueprint_tools.py)
+Voice → Gemini → ue_bp_* / ue_add_brush tools (agent/ue_blueprint_tools.py, agent/ue_tools.py)
             → Python Remote Execution → unreal.PixieBlueprintLibrary.execute(json) → C++
 ```
 
-* Одна точка входа `execute(request_json) -> response_json` с командами `info`, `describe`,
-  `read_graph`, `find_nodes`, `edit_graph`, `variables`, `functions`, `interfaces`, `compile`.
-* **Защита от выдуманных имён.** Каждое имя (класс, функция, событие, пин, переменная,
-  макрос) проверяется по реальным данным движка. Неизвестное имя отклоняется, а в ответе
-  `hints` приходят варианты, которые существуют на самом деле.
-* **Атомарность.** Пакет `edit_graph` выполняется одной транзакцией. Если хотя бы одна
-  операция не прошла, весь пакет откатывается (`FAtomicEdit`): ответ содержит «rolled back», `applied: 0`.
-  Команды `variables` и `functions` сначала проверяют все входные данные, а при сбое посреди работы
-  тоже откатываются, поэтому «полу-созданных» функций и переменных не остаётся.
-  Успешную правку можно отменить в редакторе через Ctrl+Z: это один шаг отмены. В commandlet, где нет буфера
-  отмены редактора, используется собственная транзакция, и откат работает так же.
-* **Подсказки при опечатках.** «PrintStrng», «BeginPaly», «SetActorLocaton» отклоняются, а в `hints`
-  приходят настоящие имена (`KismetSystemLibrary.PrintString`, `ReceiveBeginPlay`, …).
-* **Не зависит от языка редактора.** Заголовки нод локализованы («Событие BeginPlay»). Поэтому `read_graph`
-  дополнительно отдаёт поля `function` / `event` / `variable` / `macro` / `component` с неизменными именами движка.
-* Без плагина Pixie может только создавать блюпринты, работать с компонентами и свойствами,
-  а также добавлять простые переменные и функции. Обо всём остальном модель честно говорит
-  пользователю и предлагает установить плагин.
+* A single entry point `execute(request_json) -> response_json` with the commands `info`, `describe`,
+  `read_graph`, `find_nodes`, `edit_graph`, `variables`, `functions`, `interfaces`, `compile`, `history`,
+  `undo`, `redo`, `revert_open`, `brush_add`.
+* **No made-up names.** Every name (class, function, event, pin, variable, macro) is checked against the
+  engine's real data. An unknown name is rejected, and the `hints` field of the response lists names that
+  actually exist.
+* **Atomic edits.** An `edit_graph` batch runs as one transaction. If any operation fails, the whole batch is
+  rolled back (`FAtomicEdit`): the response says "rolled back" and `applied: 0`.
+  The `variables` and `functions` commands validate all input first and roll back if something fails midway,
+  so no half-created functions or variables are left behind.
+  A successful edit is one undo step in the editor (Ctrl+Z). In a commandlet, which has no editor undo buffer,
+  the plugin uses its own transaction, and rollback works the same way.
+* **Typo hints.** "PrintStrng", "BeginPaly" and "SetActorLocaton" are rejected, and `hints` returns the real
+  names (`KismetSystemLibrary.PrintString`, `ReceiveBeginPlay`, …).
+* **Independent of the editor language.** Node titles are localized ("Событие BeginPlay" in a Russian editor),
+  so `read_graph` also returns `function` / `event` / `variable` / `macro` / `component` fields with the
+  engine's invariant names.
+* **BSP brushes.** `brush_add` builds the shapes of the Place Actors → Geometry tab (box, cone, cylinder, sphere,
+  linear/curved/spiral stairs, sheet) with the engine's own brush builders, additive or subtractive, as one
+  undo step. Builder settings are set by name, and a wrong name lists the valid settings.
+* Without the plugin Pixie can still create Blueprints, work with components and properties, add simple
+  variables and functions, and undo its last action through the editor's undo history (without checking
+  whether the user edited something after it). For everything else the model tells the user honestly and
+  offers to install the plugin.
 
-## Сборка (для каждой поддерживаемой версии движка)
+## Building (for every supported engine version)
 
 ```powershell
 .\build_plugin.ps1 -EngineDir "C:\Program Files\Epic Games\UE_5.8"
 ```
 
-Результат появится в `agent\ue_versions\5.8\plugin\PixieBridge`. Установщик Pixie забирает всю
-папку `agent\ue_versions` (справку, рецепты и плагины всех версий) в `{app}\ue_versions`.
+The result goes to `agent\ue_versions\5.8\plugin\PixieBridge` and is committed to the repository, because the
+GitHub build machine has no Unreal Engine. The Pixie installer takes the whole `agent\ue_versions` folder
+(API notes, recipes and the plugin for every version) into `{app}\ue_versions`.
 
-## Установка в проект
+## Installing into a project
 
-* Кнопкой на главном экране Pixie: выберите версию UE и нажмите «Установить плагин» — он
-  скопируется в папку проекта из настроек. Перезапустите редактор.
-* Голосом (запасной вариант): «Pixie, установи плагин» (`ue_bp_manage action=install_plugin`). Pixie узнаёт у UE
-  версию движка и папку проекта и копирует подходящую сборку в `<Проект>\Plugins\PixieBridge`.
-  После этого редактор нужно перезапустить.
-* Вручную: скопируйте `agent\ue_versions\<версия>\plugin\PixieBridge` в `<Проект>\Plugins\`.
+* With the button on Pixie's main screen: pick the UE version and press **Install plugin**. The plugin is
+  copied into the project folder from the settings. Restart the editor.
+* By voice (fallback): "Pixie, install the plugin" (`ue_bp_manage action=install_plugin`). Pixie asks UE for the
+  engine version and the project folder and copies the matching build to `<Project>\Plugins\PixieBridge`.
+  Restart the editor afterwards.
+* Manually: copy `agent\ue_versions\<version>\plugin\PixieBridge` to `<Project>\Plugins\`.
 
-Плагин включён по умолчанию (`EnabledByDefault`). Он нужен только редактору и не попадает
-в собранную игру.
+The plugin is enabled by default (`EnabledByDefault`). It is editor-only and is not included in a packaged game.
 
-## Поддержка других версий UE
+## Supporting other UE versions
 
-Протокол JSON одинаков для всех версий. Различия между версиями API движка спрятаны
-за макросом `PIXIE_UE_AT_LEAST(Major, Minor)` (`Private/PixieCommon.h`). Чтобы добавить
-новую версию UE:
+The JSON protocol is the same for every version. Differences in the engine API are hidden behind the
+`PIXIE_UE_AT_LEAST(Major, Minor)` macro (`Private/PixieCommon.h`). To add a new UE version:
 
-1. Соберите плагин скриптом `build_plugin.ps1` под этот движок.
-2. Если сборка упала на изменившемся API движка, добавьте ветку `#if PIXIE_UE_AT_LEAST(...)`
-   только в том месте, где ошибка.
-3. Если меняется сам протокол, увеличьте `Pixie::ApiVersion`.
+1. Build the plugin for that engine with `build_plugin.ps1`.
+2. If the build fails on a changed engine API, add an `#if PIXIE_UE_AT_LEAST(...)` branch only where it fails.
+3. If the protocol itself changes, increase `Pixie::ApiVersion`.
 
-Сейчас в коде учтены различия UE 5.0 / 5.1+ (`PC_Real`, `FindFirstObject`, `FTopLevelAssetPath`,
-`ImportText_InContainer`). Основная целевая версия — 5.8.
+The code already handles the differences between UE 5.0 and 5.1+ (`PC_Real`, `FindFirstObject`,
+`FTopLevelAssetPath`, `ImportText_InContainer`). The main target version is 5.8.
 
-## Тесты
+## Tests
 
-Автотесты запускают настоящий редактор UE без окна (commandlet) и вызывают инструменты Pixie так же, как
-их вызывает Gemini. Подробности и чек-лист проверки в живом редакторе: [TESTING.md](TESTING.md).
+The automated tests start a real, windowless UE editor and call Pixie's tools exactly the way Gemini calls them.
+Details and a checklist for testing in a live editor: [TESTING.md](TESTING.md).
 
 ```powershell
-.\Tests\run_tests.ps1 -EngineDir "D:\UE_5.8" -Dev       # быстрая инкрементальная сборка из исходников + тесты
-.\Tests\run_tests.ps1 -EngineDir "D:\UE_5.8" -Build     # пакетная сборка (как у пользователей) + тесты
-.\Tests\run_tests.ps1 -EngineDir "D:\UE_5.8" -NoPlugin  # поведение Pixie без плагина
+.\Tests\run_tests.ps1 -EngineDir "D:\UE_5.8" -Dev        # fast incremental build from source + tests
+.\Tests\run_tests.ps1 -EngineDir "D:\UE_5.8" -Build      # packaged build (as users get it) + tests
+.\Tests\run_tests.ps1 -EngineDir "D:\UE_5.8" -NoPlugin   # Pixie's behaviour without the plugin
+.\Tests\run_tests.ps1 -EngineDir "D:\UE_5.8" -Dev -Live  # full editor with an undo buffer
 ```
 
-## Формат edit_graph (кратко)
+## edit_graph format (short)
 
 ```json
 {"cmd":"edit_graph","blueprint":"/Game/BP/BP_Door","graph":"EventGraph","ops":[
@@ -87,8 +91,17 @@
 ]}
 ```
 
-Виды нод: `call_function`, `event`, `custom_event`, `component_event`, `variable_get`,
+Node kinds: `call_function`, `event`, `custom_event`, `component_event`, `variable_get`,
 `variable_set`, `branch`, `sequence`, `cast`, `macro`, `self`, `make_struct`, `break_struct`,
 `input_key`, `spawn_actor`, `call_dispatcher`, `bind_dispatcher`, `comment`.
 
-Операции: `add_node`, `connect`, `disconnect`, `set_pin`, `remove_node`, `move_node`, `set_comment`.
+Operations: `add_node`, `connect`, `disconnect`, `set_pin`, `remove_node`, `move_node`, `set_comment`.
+
+## brush_add format (short)
+
+```json
+{"cmd":"brush_add","shape":"spiral_stairs","brush_type":"additive","location":[0,0,0],
+ "params":{"NumSteps":12,"StepHeight":20},"label":"Stairs"}
+```
+
+Shapes: `box`, `cone`, `cylinder`, `sphere`, `linear_stairs`, `curved_stairs`, `spiral_stairs`, `sheet`.

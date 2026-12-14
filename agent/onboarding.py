@@ -175,8 +175,8 @@ class WelcomeStep(_StepFrame):
         ctk.CTkLabel(
             row, text=_loc("theme_picker_label", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
         ).pack(side="left", padx=(0, 16))
-        self.theme_var = ctk.StringVar(value=data.get("theme", "dark"))
-        self._theme_labels = {"dark": _loc("dark_btn", lang), "light": _loc("light_btn", lang)}
+        self.theme_var = ctk.StringVar(value=data.get("theme", "light"))
+        self._theme_labels = {"light": _loc("light_btn", lang), "dark": _loc("dark_btn", lang)}
         self.theme_switch = theme.segmented(
             row, values=list(self._theme_labels.values()), width=220,
             command=lambda label: self._pick(next(k for k, v in self._theme_labels.items() if v == label)),
@@ -191,7 +191,7 @@ class WelcomeStep(_StepFrame):
 
     def _refresh_buttons(self):
         """Выбранная тема подсвечена в переключателе-пилюле."""
-        self.theme_switch.set(self._theme_labels.get(self.theme_var.get(), self._theme_labels["dark"]))
+        self.theme_switch.set(self._theme_labels.get(self.theme_var.get(), self._theme_labels["light"]))
 
     def save(self, data: dict) -> None:
         data["theme"] = self.theme_var.get()
@@ -486,7 +486,7 @@ class OnboardingWizard(ctk.CTk):
         self.minsize(760, 580)
         self.resizable(True, True)
 
-        theme.apply_theme(self.data.get("theme", "dark"))
+        theme.apply_theme(self.data.get("theme", "light"))
         self.configure(fg_color=theme.COLOR_BG)
 
         self.step_classes = [LanguageStep, WelcomeStep, ApiKeyStep, IdentityStep, UnrealSetupStep, SummaryStep]
@@ -607,7 +607,7 @@ class QuickSettingsWindow(ctk.CTk):
         self.data = load_config()
         self._lang = _lang_of(self.data)
         L = self._t
-        theme.apply_theme(self.data.get("theme", "dark"))
+        theme.apply_theme(self.data.get("theme", "light"))
         self.configure(fg_color=theme.COLOR_BG)
 
         self.title(L("settings_window_title"))
@@ -808,8 +808,8 @@ class QuickSettingsWindow(ctk.CTk):
         self._section_label(master, self._t("theme_label"))
         row = ctk.CTkFrame(master, fg_color="transparent")
         row.pack(anchor="w")
-        self.theme_var = ctk.StringVar(value=self.data.get("theme", "dark"))
-        self._theme_labels = {"dark": self._t("dark_btn"), "light": self._t("light_btn")}
+        self.theme_var = ctk.StringVar(value=self.data.get("theme", "light"))
+        self._theme_labels = {"light": self._t("light_btn"), "dark": self._t("dark_btn")}
         self.theme_switch = theme.segmented(
             row, values=list(self._theme_labels.values()), width=220,
             command=lambda label: self._pick_theme(next(k for k, v in self._theme_labels.items() if v == label)),
@@ -823,7 +823,7 @@ class QuickSettingsWindow(ctk.CTk):
         self._refresh_theme_buttons()
 
     def _refresh_theme_buttons(self):
-        self.theme_switch.set(self._theme_labels.get(self.theme_var.get(), self._theme_labels["dark"]))
+        self.theme_switch.set(self._theme_labels.get(self.theme_var.get(), self._theme_labels["light"]))
 
     def _build_field_provider_and_key(self, master):
         L = self._t
@@ -987,12 +987,8 @@ class QuickSettingsWindow(ctk.CTk):
 
         # Текущее сохранённое значение
         current_input = self.data.get("audio_input_device")
-        current_input_display = default_item
-        if current_input is not None:
-            for display, idx in self._audio_index_map.items():
-                if idx == current_input:
-                    current_input_display = display
-                    break
+        current_input_display = self._saved_device_display(
+            current_input, default_item, mic_items, self._audio_index_map, _p)
 
         self.audio_input_var = ctk.StringVar(value=current_input_display)
         theme.option_menu(
@@ -1020,12 +1016,8 @@ class QuickSettingsWindow(ctk.CTk):
                 pass
 
         current_output = self.data.get("audio_output_device")
-        current_output_display = default_item
-        if current_output is not None:
-            for display, idx in self._audio_spk_map.items():
-                if idx == current_output:
-                    current_output_display = display
-                    break
+        current_output_display = self._saved_device_display(
+            current_output, default_item, spk_items, self._audio_spk_map, _p)
 
         self.audio_output_var = ctk.StringVar(value=current_output_display)
         theme.option_menu(
@@ -1039,6 +1031,28 @@ class QuickSettingsWindow(ctk.CTk):
                 _p.terminate()
             except Exception:
                 pass
+
+    @staticmethod
+    def _saved_device_display(saved, default_item, items, index_map, p_audio):
+        """Подпись сохранённого устройства. Если оно было выбрано из старого (длинного) списка и в
+        новом его нет — добавляем пункт, чтобы «Сохранить» не сбросило выбор пользователя."""
+        if saved is None:
+            return default_item
+        for display, idx in index_map.items():
+            if idx == saved:
+                return display
+        if p_audio is None:
+            return default_item
+        try:
+            from audio_utils import device_label
+            display = device_label(p_audio, saved)
+        except Exception:
+            return default_item
+        while display in index_map:
+            display += " "
+        items.append(display)
+        index_map[display] = saved
+        return display
 
     # --- Сохранение ---
 

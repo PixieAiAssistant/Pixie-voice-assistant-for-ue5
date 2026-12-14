@@ -144,6 +144,7 @@ def _fatal_startup_error(exc: BaseException) -> None:
 
 try:
     import asyncio
+    import json
     import logging
     from logging.handlers import RotatingFileHandler
     import pyaudio
@@ -619,12 +620,12 @@ def _select_audio_devices(p_audio):
             devices.append((i, info))
             logger.debug(
                 "Аудиоустройство %d: name='%s' hostApi=%d inCh=%d outCh=%d sr=%s",
-                i, info.get("name", "?"), info.get("hostApi", -1),
+                i, fix_device_name(info.get("name", "?")), info.get("hostApi", -1),
                 info.get("maxInputChannels", 0), info.get("maxOutputChannels", 0),
                 info.get("defaultSampleRate", 0),
             )
             print(
-                f"[Аудио]: {i}: {info.get('name', '?')} "
+                f"[Аудио]: {i}: {fix_device_name(info.get('name', '?'))} "
                 f"(in={info.get('maxInputChannels', 0)}, out={info.get('maxOutputChannels', 0)}, "
                 f"sr={info.get('defaultSampleRate', 0)})"
             )
@@ -712,7 +713,7 @@ def _select_audio_devices(p_audio):
                 input_index = in_candidates[0]
                 _dev_name = "?"
                 try:
-                    _dev_name = p_audio.get_device_info_by_index(input_index).get("name", "?")
+                    _dev_name = fix_device_name(p_audio.get_device_info_by_index(input_index).get("name", "?"))
                 except Exception:
                     pass
                 logger.info("Автовыбор входа: index=%d (%s)", input_index, _dev_name)
@@ -723,7 +724,7 @@ def _select_audio_devices(p_audio):
                 output_index = out_candidates[0]
                 _dev_name = "?"
                 try:
-                    _dev_name = p_audio.get_device_info_by_index(output_index).get("name", "?")
+                    _dev_name = fix_device_name(p_audio.get_device_info_by_index(output_index).get("name", "?"))
                 except Exception:
                     pass
                 logger.info("Автовыбор выхода: index=%d (%s)", output_index, _dev_name)
@@ -732,7 +733,8 @@ def _select_audio_devices(p_audio):
     return input_index, output_index
 
 
-from audio_utils import get_audio_device_list
+from audio_utils import fix_device_name, get_audio_device_list
+import win_apps
 
 PROTECTED_PATHS = ["windows", "system32", "program files", "boot", "recovery"]
 
@@ -788,44 +790,35 @@ def minimize_our_console():
 
 # ---------- ИНСТРУМЕНТЫ УПРАВЛЕНИЯ ОКНАМИ И ВВОДА ----------
 def focus_window(title_part: str) -> str:
+    """Активировать окно по части заголовка или имени программы — с проверкой, что фокус реально сменился."""
     try:
-        user32 = ctypes.windll.user32
-        found = []
-        
-        def enum_handler(hwnd, lParam):
-            if user32.IsWindowVisible(hwnd):
-                length = user32.GetWindowTextLengthW(hwnd)
-                if length > 0:
-                    buff = ctypes.create_unicode_buffer(length + 1)
-                    user32.GetWindowTextW(hwnd, buff, length + 1)
-                    if title_part.lower() in buff.value.lower():
-                        found.append(hwnd)
-                        return False
-            return True
-
-        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-        user32.EnumWindows(WNDENUMPROC(enum_handler), 0)
-        
-        if found:
-            user32.ShowWindow(found[0], 9)  # SW_RESTORE
-            time.sleep(0.05)
-            user32.SetForegroundWindow(found[0])
-            return f"✅ Фокус успешно переведен на окно, содержащее '{title_part}'"
-        return f"❌ Окно с текстом '{title_part}' не найдено. Убедись, что приложение запущено!"
+        return win_apps.focus(title_part)
     except Exception as e:
-        return f"Ошибка фокусировки окна: {str(e)}"
+        return f"❌ Ошибка фокусировки окна: {e}"
 
-def type_text(text: str) -> str:
-    """Вставка текста в активное окно через буфер обмена + Ctrl+V (скан-коды).
-    Не зависит от раскладки клавиатуры — использует SendInput с KEYEVENTF_SCANCODE."""
+
+def type_text(text: str, window: str = "") -> str:
+    """Вставка текста через буфер обмена + Ctrl+V (скан-коды, не зависит от раскладки).
+
+    Перед вставкой проверяем, КУДА она попадёт: если активен рабочий стол, панель задач или сама
+    Pixie — текст ушёл бы в никуда, а модель решила бы, что всё напечатано."""
     try:
+        if window.strip():
+            focused = win_apps.focus(window)
+            if not focused.startswith("✅"):
+                return focused
+            time.sleep(0.15)
+        fg = win_apps.foreground_info()
+        if not fg["hwnd"] or fg["shell"] or fg["ours"]:
+            return ("❌ Нет активного окна для ввода (на переднем плане рабочий стол или панель задач). "
+                    "Укажи window=<название окна> или сначала открой программу через open_app.")
         pyperclip.copy(text)
         time.sleep(0.05)
         _send_key_combo(['ctrl', 'v'])
         time.sleep(0.05)
-        return f"✅ Текст успешно отправлен в активное окно (вслепую): {text[:50]}..."
-    except Exception as e: 
-        return f"Ошибка ввода текста: {str(e)}"
+        return f"✅ Текст вставлен в окно «{fg['title']}»: {text[:50]}"
+    except Exception as e:
+        return f"❌ Ошибка ввода текста: {str(e)}"
 
 def press_key(key: str) -> str:
     """Нажатие клавиш через SendInput со скан-кодами (не зависит от раскладки).
@@ -981,6 +974,7 @@ from ue_tools import (
     ue_set_component_property,
     ue_inspect_properties,
     ue_spawn_actor,
+    ue_add_brush,
     ue_delete_actor,
     ue_duplicate_actor,
     ue_save_level,
@@ -1273,8 +1267,36 @@ def execute_terminal_command(command: str) -> str:
 tools_list = [
     types.Tool(function_declarations=[
         types.FunctionDeclaration(
+            name="open_app",
+            description=(
+                "Open an INSTALLED program (desktop version): finds it like the Start menu does (also Microsoft Store "
+                "apps and desktop shortcuts), launches it, waits for its window and makes it active. Use for ANY "
+                "'открой <программу>' request — Discord, Telegram, Steam, Блокнот/Notepad, Калькулятор, Unreal, Photoshop. "
+                "Pass the program's real name, preferably as it is spelled by its maker ('Discord', 'Telegram', 'Notepad'). "
+                "If it says the program is not installed, tell the user and ASK before opening a web version."
+            ),
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={"name": types.Schema(type="STRING", description="Program name, e.g. 'Discord'")},
+                required=["name"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="open_url",
+            description=(
+                "Open a website in the default browser, in a new tab. Use for every site / web version request "
+                "('открой телеграм веб' → https://web.telegram.org, 'найди на ютубе котиков' → "
+                "https://www.youtube.com/results?search_query=котики). Never open sites by typing into the browser with hotkeys."
+            ),
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={"url": types.Schema(type="STRING")},
+                required=["url"],
+            ),
+        ),
+        types.FunctionDeclaration(
             name="focus_window",
-            description="Перевести фокус экрана на нужное приложение по части его названия (например: 'блокнот', 'notepad', 'unreal'). ОБЯЗАТЕЛЬНО вызывай перед вводом текста, чтобы переключиться с консоли.",
+            description="Make a window active by part of its title or by its program name ('Блокнот', 'notepad', 'Unreal', 'Discord'). The result says whether it really became active.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={"title_part": types.Schema(type="STRING")},
@@ -1283,10 +1305,17 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="type_text",
-            description="Мгновенный ввод текста или кодовых команд в текущее активное окно (печать вслепую через буфер).",
+            description=(
+                "Paste text into the active window (via clipboard). Pass window=<title or program name> to activate that "
+                "window first — do this whenever the text must go into a specific app. The result names the window the "
+                "text went into; ❌ means nothing was typed."
+            ),
             parameters=types.Schema(
                 type="OBJECT",
-                properties={"text": types.Schema(type="STRING")},
+                properties={
+                    "text": types.Schema(type="STRING"),
+                    "window": types.Schema(type="STRING", description="Optional: window title part or program name"),
+                },
                 required=["text"]
             )
         ),
@@ -1525,16 +1554,46 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_spawn_actor",
-            description="Создать нового актора на уровне из класса движка (StaticMeshActor, PointLight, CameraActor...) или Blueprint (/Game/...). Используй перед ue_set_property для настройки нового объекта.",
+            description=(
+                "Spawn an actor: an engine class by short name (PointLight, CameraActor, StaticMeshActor), a Blueprint "
+                "(/Game/.../BP_Name — from ue_find_assets / ue_list_assets, without the _C suffix), a mesh asset path "
+                "(/Game/.../SM_Rock, /Engine/BasicShapes/Cone) or a basic shape word: cube, sphere, cylinder, cone, plane "
+                "(a StaticMeshActor with that mesh). 'Человечек/персонаж' = the project's character Blueprint "
+                "(DefaultPawn from ue_get_project_context). For BSP 'Geometry' brushes use ue_add_brush."
+            ),
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
-                    "class_path": types.Schema(type="STRING", description="Имя класса движка или путь Blueprint /Game/..."),
+                    "class_path": types.Schema(type="STRING", description="PointLight | /Game/.../BP_Name | /Game/.../SM_Mesh | cube/sphere/cylinder/cone/plane"),
                     "location": types.Schema(type="STRING", description="[x,y,z]"),
                     "rotation": types.Schema(type="STRING", description="[pitch,yaw,roll]"),
                     "label": types.Schema(type="STRING", description="Опционально: label для нового актора"),
                 },
                 required=["class_path"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="ue_add_brush",
+            description=(
+                "Add a BSP brush — the shapes of the 'Geometry' tab in Place Actors (Кисть/Brush): box, cone, cylinder, "
+                "sphere, linear_stairs, curved_stairs, spiral_stairs, sheet. Use when the user says геометрия / BSP / "
+                "кисть / лестница; for an ordinary mesh shape use ue_spawn_actor. brush_type subtractive cuts a hole. "
+                "params = builder settings as in Details, e.g. {\"X\":400,\"Y\":400,\"Z\":200} for box, "
+                "{\"Z\":300,\"OuterRadius\":200,\"Sides\":16} for cone/cylinder, {\"Radius\":256} for sphere, "
+                "{\"NumSteps\":8,\"StepHeight\":20} for stairs. Needs the PixieBridge plugin."
+            ),
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "shape": types.Schema(type="STRING", enum=["box", "cone", "cylinder", "sphere", "linear_stairs",
+                                                               "curved_stairs", "spiral_stairs", "sheet"]),
+                    "location": types.Schema(type="STRING", description="[x,y,z]"),
+                    "rotation": types.Schema(type="STRING", description="[pitch,yaw,roll]"),
+                    "brush_type": types.Schema(type="STRING", enum=["additive", "subtractive"]),
+                    "params": types.Schema(type="STRING", description="JSON object of builder settings"),
+                    "label": types.Schema(type="STRING"),
+                },
+                required=["shape"],
             ),
         ),
         types.FunctionDeclaration(
@@ -1718,10 +1777,15 @@ def _build_system_instruction() -> str:
 
         "🖥️ FULL PC CONTROL (unrestricted Windows assistant):\n"
         "You are a full-featured voice assistant for Windows. You can perform ANY action on the PC:\n"
+        "- OPEN A PROGRAM → `open_app` ('открой дискорд' → open_app name='Discord'). It launches the installed DESKTOP version and makes its window active.\n"
+        "  Never open a program through the browser, a web search or `execute_terminal_command`. If open_app says it is not installed, say so and ask whether to open the web version.\n"
+        "- OPEN A WEBSITE → `open_url` (default browser, new tab): 'открой телеграм веб' → https://web.telegram.org, 'найди на ютубе X' → https://www.youtube.com/results?search_query=X.\n"
+        "  Never open sites by focusing a browser and typing the address with hotkeys, never press Win+D or minimize windows for this.\n"
         "- File operations via `manage_file` (create/read/list files and folders).\n"
-        "- Terminal commands via `execute_terminal_command` (cmd.exe): fast CLI (dir, echo, git status) return output; GUI apps (notepad) launch without blocking.\n"
+        "- Terminal commands via `execute_terminal_command` (cmd.exe) — command-line tasks only (dir, echo, git status), not for opening programs.\n"
         "- Key presses via `press_key` (Win+R for Run, enter, 'win+space' — switch language, f, Ctrl+Shift+Esc, Alt+Tab, Win+D, Win+E — any combination).\n"
-        "- Text input via `type_text` (paste into the active window via clipboard — works blind, trust the tool's response).\n"
+        "- Text input via `type_text` (paste via clipboard). Pass window=<program or title> when the text is meant for a specific app "
+        "(after open_app the app is already active). The result names the window the text went into; if it is the wrong window or ❌, fix focus first — do not paste again blindly.\n"
         "- Window switching via `focus_window` (find a window by part of its title and bring it to focus).\n"
         "- Windows: `window_control` — minimize, close_active (the foreground window), close_by_name ('notepad', 'chrome' — works without focus, the most reliable way to close an app), show_desktop.\n"
         "Changing or deleting Windows system folders, disks, the boot loader and HKLM registry is blocked by code; if a tool says a command was blocked, tell the user they must do it themselves — never try a workaround.\n"
@@ -1729,7 +1793,8 @@ def _build_system_instruction() -> str:
         "Your tools are your interface to the PC. Combine them to solve any task.\n"
         "\n"
         "🚨 TOP PRIORITY RULES:\n"
-        "1. WITHIN A SINGLE COMMAND, NEVER REPEAT THE SAME ACTION TWICE.\n"
+        "1. WITHIN A SINGLE COMMAND, NEVER REPEAT THE SAME ACTION TWICE, AND SAY YOUR ANSWER ONLY ONCE.\n"
+        "   A result 'повторный вызов пропущен' means you already did it: just continue, do not repeat the spoken reply.\n"
         "   If an action has already been performed and its result shows no error in the console, do not repeat it.\n"
         "   Do not loop the same step 'just to check' — this breaks stability and creates redundant repeats.\n"
         "2. IF AN ACTION RESULTS IN AN ERROR, YOU MUST NOT REPEAT THAT EXACT ACTION AGAIN.\n"
@@ -1745,7 +1810,7 @@ def _build_system_instruction() -> str:
         "\n"
         "🚨 WINDOW FOCUS RULE:\n"
         "Do not force a `focus_window` call before every single operation.\n"
-        "When you open the target application, assume it already has normal focus at the moment it opens.\n"
+        "After `open_app` returns ✅ with 'активно окно', the app has focus — type right away.\n"
         "Do not wait 5 seconds to 'see' the exact window title or focus confirmation via the video stream.\n"
         "Explicit focus switching is only needed in specific cases via precise hotkeys for a clear purpose: e.g. file search in Explorer, text search in a document, or navigation inside an already open window.\n"
         "If opening a window and typing text should happen in the same app, work directly from the already-open context — without unnecessary pre-focusing.\n"
@@ -1815,6 +1880,12 @@ def _build_system_instruction() -> str:
         "↩️ UNDO: every change you make in Unreal is ONE undo step named 'Pixie #N' (the user also sees it on the Pixie panel).\n"
         "'отмени', 'верни как было', 'undo that' → `ue_undo` action=undo (reverts your whole last command); 'верни обратно' / 'redo' → action=redo.\n"
         "Never 'undo' by hand-editing things back. If ue_undo refuses because the user changed something after you, tell them to use Ctrl+Z.\n"
+        "If ue_undo returns ❌, STOP the whole request: say it was not undone and do NOT carry on with the rest of the command "
+        "(e.g. 'отмени и поставь актора' — do not place anything until the undo really succeeded).\n"
+        "\n"
+        "🧱 SHAPES: 'поставь куб/сферу/цилиндр/конус/плоскость' → ue_spawn_actor class_path=cube|sphere|cylinder|cone|plane. "
+        "'Геометрия', 'BSP', 'кисть', 'лестница' → ue_add_brush. 'Поставь X над/рядом с выделенным' → read ue_get_selection, "
+        "then SPAWN X at an offset location — never duplicate the selected actor unless the user says 'дублируй/копию'.\n"
         "\n"
         "Asset paths always start with /Game/. Example: /Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter.\n"
         "Read the JSON responses from tools carefully — they contain exact names, paths and before/after values.\n"
@@ -2186,14 +2257,20 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                             _args = dict(call.args or {})
                             # Журнал действий: изменяющие инструменты получают заголовок отменяемой
                             # транзакции «Pixie #N: …» (его читает ue_bridge через contextvar).
-                            _entry = journal.begin(call.name, _args)
+                            _dup = _recent_duplicate(call.name, _args)
+                            _entry = journal.begin(call.name, _args) if _dup is None else None
                             UNDO_TITLE.set(_entry.title if _entry is not None else None)
 
-                            if call.name == "focus_window":
+                            if _dup is not None:
+                                logger.info("Duplicate call skipped: %s %s", call.name, _args)
+                                result = _dup
+                            elif call.name == "focus_window":
                                 result = focus_window(
                                     call.args.get("title_part", call.args.get("window_class", ""))
                                 )
-                            elif call.name == "type_text": result = type_text(call.args["text"])
+                            elif call.name == "type_text": result = type_text(call.args["text"], _args.get("window", ""))
+                            elif call.name == "open_app": result = await asyncio.to_thread(win_apps.open_app, _args.get("name", ""))
+                            elif call.name == "open_url": result = win_apps.open_url(_args.get("url", ""))
                             elif call.name == "press_key": result = press_key(call.args["key"])
                             elif call.name == "pixie_audio": result = pixie_audio_tool(call.args.get("action", "status"), call.args.get("value"))
                             elif call.name == "minimize_current_window": result = minimize_current_window()
@@ -2309,6 +2386,12 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                                     call.args.get("rotation", ""),
                                     call.args.get("label", ""),
                                 )
+                            elif call.name == "ue_add_brush":
+                                result = await _ue(
+                                    ue_add_brush, _args.get("shape", "box"), _args.get("location", ""),
+                                    _args.get("rotation", ""), _args.get("brush_type", "additive"),
+                                    _args.get("params", ""), _args.get("label", ""),
+                                )
                             elif call.name == "ue_delete_actor":
                                 result = await ue_delete_actor_async(call.args["identifier"])
                             elif call.name == "ue_duplicate_actor":
@@ -2364,6 +2447,8 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                             elif call.name == "execute_terminal_command": result = execute_terminal_command(call.args["command"])
                             else: result = f"Неизвестный инструмент: {call.name}"
                             UNDO_TITLE.set(None)
+                            if _dup is None:
+                                _remember_call(call.name, _args, str(result))
                             journal.finish(_entry, str(result))
                             # События вне диалога (например, отмена кнопкой на панели) — модели вместе с ответом.
                             _notes = journal.take_notes()
@@ -2419,6 +2504,45 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                 output_stream.close()
             except Exception:
                 pass
+
+
+# ---------- Защита от двойных действий ----------
+# Live-модель иногда присылает тот же вызов второй раз через полсекунды (новым id) — в логах это
+# дважды «start firefox», два Блокнота, «Hello World» дважды. Повтор действия С ПОСЛЕДСТВИЯМИ
+# с теми же аргументами в течение нескольких секунд не выполняем, а возвращаем прошлый результат.
+# Чтение (ue_get_selection…) и press_key (стрелки вниз нажимают несколько раз подряд намеренно) не трогаем.
+_DEDUP_TOOLS = {
+    "open_app", "open_url", "type_text", "execute_terminal_command", "manage_file", "window_control",
+    "ue_spawn_actor", "ue_add_brush", "ue_duplicate_actor", "ue_delete_actor", "ue_undo", "ue_set_property",
+    "ue_teleport_actor", "ue_attach_actor", "ue_bp_graph_edit", "ue_material_edit", "ue_input",
+}
+_DEDUP_WINDOW = 6.0
+_recent_calls: dict = {}
+
+
+def _call_key(name: str, args: dict) -> str:
+    try:
+        return name + json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
+    except Exception:
+        return name + repr(sorted(args.items()))
+
+
+def _recent_duplicate(name: str, args: dict) -> str | None:
+    if name not in _DEDUP_TOOLS:
+        return None
+    hit = _recent_calls.get(_call_key(name, args))
+    if hit and time.monotonic() - hit[0] < _DEDUP_WINDOW and hit[1].lstrip().startswith("✅"):
+        return ("✅ Уже сделано секунду назад — повторный вызов пропущен, ничего не выполнялось второй раз. "
+                "Не повторяй действие и не пересказывай ответ заново. Прошлый результат: " + hit[1][:300])
+    return None
+
+
+def _remember_call(name: str, args: dict, result: str) -> None:
+    if name in _DEDUP_TOOLS:
+        now = time.monotonic()
+        _recent_calls[_call_key(name, args)] = (now, result)
+        for key in [k for k, v in _recent_calls.items() if now - v[0] > 60]:
+            _recent_calls.pop(key, None)
 
 
 AGENT_READY_FILE = CONFIG_BASE_DIR / "agent_ready.txt"

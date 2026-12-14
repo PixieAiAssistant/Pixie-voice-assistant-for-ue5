@@ -51,9 +51,10 @@ agent/ue_temp_scripts/
 deploy/_upload/
 agent/agent_ready.txt
 
-# PixieBridge (UE editor plugin): build output goes to agent/ue_versions/<ver>/plugin via
-# ue_plugin/build_plugin.ps1 and is bundled into the installer, not committed.
-agent/ue_versions/*/plugin/
+# PixieBridge (UE editor plugin): ue_plugin/build_plugin.ps1 puts the built plugin into
+# agent/ue_versions/<ver>/plugin. It IS committed: the GitHub build machine has no Unreal Engine,
+# and without it the installer shipped no plugin (the "Install plugin" button had nothing to install).
+agent/ue_versions/*/plugin/**/Intermediate/
 ue_plugin/PixieBridge/Binaries/
 ue_plugin/PixieBridge/Intermediate/
 ue_plugin/Tests/.work/

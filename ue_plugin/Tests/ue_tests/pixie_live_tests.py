@@ -214,6 +214,76 @@ def set_property_reports_unknown_property():
     check(text.startswith("❌") or "error" in text.lower(), "bad property not reported", text)
 
 
+@test
+def spawn_basic_shapes_blueprint_paths_and_class_names():
+    for word, mesh in (("cone", "Cone"), ("sphere", "Sphere"), ("plane", "Plane")):
+        text = ok(spawn("SH_" + word, word, "[0,0,300]"))
+        a = actor("SH_" + word)
+        check(a is not None and isinstance(a, unreal.StaticMeshActor), "shape not spawned", word, text)
+        sm = a.static_mesh_component.get_editor_property("static_mesh")
+        check(sm is not None and sm.get_name() == mesh, "wrong mesh", word, sm)
+    ok(spawn("SH_path", "/Engine/BasicShapes/Cone.Cone"))
+    check(actor("SH_path") is not None, "mesh path not spawned")
+    bp = "/Engine/EngineSky/BP_Sky_Sphere"
+    if EAL.does_asset_exist(bp):
+        ok(spawn("SH_bp_c", bp + ".BP_Sky_Sphere_C"))
+        check(actor("SH_bp_c") is not None, "Blueprint _C path not spawned")
+    ok(spawn("SH_script", "/Script/Engine.PointLight"))
+    ok(spawn("SH_dotted", "Engine.PointLight"))
+    check(isinstance(actor("SH_dotted"), unreal.PointLight), "Engine.PointLight not resolved")
+    err(spawn("SH_bad", "/Game/Nope/BP_Nothing.BP_Nothing_C"), "ue_find_assets")
+
+
+@test
+def details_panel_property_names_resolve():
+    ok(spawn("PL_sun", "DirectionalLight"))
+    ok(ue_tools.ue_set_component_property("PL_sun", "AtmosphereSunLight", "false", "", "DirectionalLightComponent"))
+    comp = actor("PL_sun").get_component_by_class(unreal.DirectionalLightComponent)
+    check(comp.get_editor_property("atmosphere_sun_light") is False, "AtmosphereSunLight not set")
+    text = ue_tools.ue_set_component_property("PL_sun", "AtmosphereSunLite", "false", "", "DirectionalLightComponent")
+    check(text.startswith("❌") and "atmosphere_sun_light" in text, "typo hint missing", text)
+
+
+@test
+def asset_search_sees_classes_and_engine_shapes():
+    found = data_of(ok(ue_tools.ue_find_assets("cone", "StaticMesh")))
+    check(any(r["path"].startswith("/Engine/BasicShapes/Cone") for r in found["assets"]), "Cone not found", found)
+    sky = data_of(ok(ue_tools.ue_list_assets("/Engine/BasicShapes", "", "StaticMesh", True, 20)))
+    check(sky["folder"] == "/Engine/BasicShapes" and sky["count"] >= 4, "engine folder rewritten", sky)
+
+
+@test
+def bsp_brushes_are_built_and_undoable():
+    for shape, params in (("box", '{"X":400,"Y":300,"Z":200}'), ("cone", '{"Z":300,"OuterRadius":150,"Sides":12}'),
+                          ("sphere", ""), ("linear_stairs", '{"NumSteps":6}'), ("spiral_stairs", "")):
+        label = "BR_" + shape
+        text = ok(call("ue_add_brush", ue_tools.ue_add_brush, shape, "[0,0,500]", "", "additive", params, label,
+                       _args={"shape": shape, "label": label}))
+        a = actor(label)
+        check(a is not None and isinstance(a, unreal.Brush), "brush not created", shape, text)
+        box = a.get_actor_bounds(False)[1]
+        check(box.x > 10 and box.z > 10, "brush has no geometry", shape, box)
+    err(ue_tools.ue_add_brush("box", "", "", "additive", '{"Nonsense":1}', "BR_bad"), "has no setting")
+    check(actor("BR_bad") is None, "bad brush was created")
+    ok(ue_undo.ue_undo_tool("undo"))
+    check(actor("BR_spiral_stairs") is None, "brush undo failed")
+
+
+@test
+def undo_without_plugin_uses_editor_history():
+    spawn("UN_np")
+    saved = unreal.PixieBlueprintLibrary
+    try:
+        delattr(unreal, "PixieBlueprintLibrary")
+        text = ok(ue_undo.ue_undo_tool("undo"))
+        check("PixieBridge" in text, "fallback note missing", text)
+        check(actor("UN_np") is None, "fallback undo did not remove the actor")
+        ok(ue_undo.ue_undo_tool("redo"))
+        check(actor("UN_np") is not None, "fallback redo failed")
+    finally:
+        unreal.PixieBlueprintLibrary = saved
+
+
 # ---------------------------------------------------------------------------
 # Undo / redo / rollback
 # ---------------------------------------------------------------------------
@@ -463,7 +533,7 @@ def _recipe_blocks():
 def recipes_runnable_ones_execute():
     ran = 0
     for name, text, block in _recipe_blocks():
-        if "Проверено тестом" not in text:
+        if "Verified by test" not in text:
             continue
         result = call("execute_unreal_python", guard.run_guarded, block)
         check(result.startswith("✅"), "recipe %s failed" % name, result)
@@ -474,7 +544,7 @@ def recipes_runnable_ones_execute():
 @test
 def recipes_fragments_use_real_api():
     for name, text, block in _recipe_blocks():
-        if "Проверено тестом" in text:
+        if "Verified by test" in text:
             continue
         result = guard.get_bridge().run_and_format(guard.guarded_script(block, check_only=True))
         check(result.startswith("✅"), "recipe %s uses API that does not exist" % name, result)
@@ -522,10 +592,14 @@ def _dump(started, running=None):
 
 def _clean():
     for a in EAS.get_all_level_actors():
-        if a.get_actor_label().startswith(("PL_", "UN_", "RB_", "GD_", "Pixie_")):
+        if a.get_actor_label().startswith(("PL_", "UN_", "RB_", "GD_", "Pixie_", "SH_", "BR_")):
             EAS.destroy_actor(a)
     if EAL.does_directory_exist(ROOT):
         EAL.delete_directory(ROOT)
+    # delete_directory silently keeps assets that are still referenced (left from an earlier run):
+    # remove them one by one, so tests that create IA_Dash etc. never see "already exists".
+    for path in EAL.list_assets(ROOT, True) if EAL.does_directory_exist(ROOT) else []:
+        EAL.delete_asset(path)
     EAL.make_directory(ROOT)
 
 

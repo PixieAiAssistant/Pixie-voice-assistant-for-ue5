@@ -1,11 +1,12 @@
-# UE 5.8 — Ассеты и пути
+# UE 5.8 — Assets and paths
 
 ```python
-# Пути всегда /Game/Folder/AssetName
+# Paths are always /Game/Folder/AssetName
 paths = unreal.EditorAssetLibrary.list_assets("/Game/Blueprints", recursive=True)
 asset = unreal.EditorAssetLibrary.load_asset("/Game/Blueprints/BP_Hero")
 
 registry = unreal.AssetRegistryHelpers.get_asset_registry()
 filt = unreal.ARFilter(recursive_paths=True, package_paths=[unreal.Name("/Game")])
 assets = registry.get_assets(filt)
+# Asset class (UE 5.1+): str(data.asset_class_path.asset_name) — data.asset_class is deprecated
 ```

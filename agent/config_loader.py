@@ -80,9 +80,9 @@ DEFAULTS: dict[str, Any] = {
     "license_auto_check": True,
     "audio_input_device": None,
     "audio_output_device": None,
-    "theme": "dark",
+    "theme": "light",
     # Плавающая панель и звук Пикси (control_pill.py / audio_control.py / hotkeys.py).
-    "pixie_volume": 100,
+    "pixie_volume": 60,
     "show_control_panel": True,
     "panel_pos": None,
     "mic_mute_hotkey": "ctrl+alt+m",

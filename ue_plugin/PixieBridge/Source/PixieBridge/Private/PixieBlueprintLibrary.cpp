@@ -7,7 +7,7 @@ namespace
 const TCHAR* const Commands[] = {
 	TEXT("info"), TEXT("describe"), TEXT("read_graph"), TEXT("find_nodes"), TEXT("edit_graph"),
 	TEXT("variables"), TEXT("functions"), TEXT("interfaces"), TEXT("compile"),
-	TEXT("undo"), TEXT("redo"), TEXT("history"), TEXT("revert_open"),
+	TEXT("undo"), TEXT("redo"), TEXT("history"), TEXT("revert_open"), TEXT("brush_add"),
 };
 
 FPixieJson Info()
@@ -54,6 +54,7 @@ FString UPixieBlueprintLibrary::Execute(const FString& RequestJson)
 	else if (Cmd == TEXT("redo"))            Result = PixieCmd::UndoRedo(Req, true);
 	else if (Cmd == TEXT("history"))         Result = PixieCmd::History(Req);
 	else if (Cmd == TEXT("revertopen"))      Result = PixieCmd::RevertOpen(Req);
+	else if (Cmd == TEXT("brushadd"))        Result = PixieCmd::BrushAdd(Req);
 	else
 	{
 		TArray<FString> Names;

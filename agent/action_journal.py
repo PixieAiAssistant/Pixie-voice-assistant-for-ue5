@@ -29,6 +29,7 @@ UNDOABLE_TOOLS: dict[str, str] = {
     "ue_set_actor_label": "act_actor",
     "ue_attach_actor": "act_actor",
     "ue_spawn_actor": "act_new_actor",
+    "ue_add_brush": "act_new_actor",
     "ue_delete_actor": "act_delete",
     "ue_duplicate_actor": "act_copy",
     "ue_set_blueprint_property": "act_blueprint",
@@ -62,7 +63,7 @@ CREATES_FILES_ACTIONS = {"create_action", "create_context", "duplicate"}
 
 # Откуда брать имя объекта для подписи: первый непустой аргумент.
 _TARGET_ARGS = ("label", "identifier", "child_identifier", "blueprint_path", "asset_path", "material_path",
-                "action_path", "context_path", "target", "level_path", "class_path", "name")
+                "action_path", "context_path", "target", "level_path", "class_path", "name", "shape")
 
 # Короткие английские названия для сводки, которую видит модель.
 _MODEL_NAMES = {

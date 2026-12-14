@@ -1,4 +1,4 @@
-# Сервер лицензий (VPS, Python 3.12). Версии = установленные на проде.
+# License server (VPS, Python 3.12). Versions match the ones installed in production.
 fastapi==0.168.0
 uvicorn[standard]==0.56.0
 cryptography==51.0.1

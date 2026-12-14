@@ -1,27 +1,27 @@
 name: Build Pixie Installer (PyInstaller + Inno Setup)
 
-# Собирает main.py в portable-папку через PyInstaller (--onedir), затем упаковывает
-# её в один Windows-установщик (PixieSetup.exe) через Inno Setup, и прикрепляет
-# его к GitHub Release. Именно этот .exe пользователь скачивает с сайта одной кнопкой.
+# Builds main.py into a portable folder with PyInstaller (--onedir), then packs it
+# into a single Windows installer (PixieSetup.exe) with Inno Setup and attaches it
+# to the GitHub Release. This is the .exe users download from the website with one click.
 #
-# Почему --onedir + Inno Setup, а не --onefile или Nuitka:
-#   - Nuitka: провалился на google.genai._gaos (см. историю в installer/installer.iss
-#     и коммиты репозитория) — компилятору C не хватало RAM/статический анализ
-#     не видел динамические импорты пакета Agent Builder SDK.
-#   - PyInstaller --onefile: единый самораспаковывающийся exe гораздо чаще ложно
-#     детектится антивирусами/SmartScreen как троян (распаковывает себя во временную
-#     папку при каждом запуске) — --onedir с обычным exe рядом с DLL почти никогда.
-#   - Голый --onedir как .zip неудобен для конечного пользователя (нет ярлыков,
-#     нет протокола pixie://, нужно руками распаковывать) — поэтому оборачиваем
-#     его в installer/installer.iss (Inno Setup), который даёт привычный UX
-#     "Далее → Далее → Готово" + ярлыки + регистрацию pixie:// для активации лицензии.
+# Why --onedir + Inno Setup and not --onefile or Nuitka:
+#   - Nuitka: failed on google.genai._gaos (see the history in installer/installer.iss
+#     and the repository commits) — the C compiler ran out of RAM / static analysis
+#     did not see the dynamic imports of the Agent Builder SDK package.
+#   - PyInstaller --onefile: a single self-extracting exe is far more often falsely
+#     flagged as a trojan by antivirus/SmartScreen (it unpacks itself into a temp
+#     folder on every start) — an --onedir exe next to its DLLs almost never is.
+#   - A bare --onedir .zip is inconvenient for end users (no shortcuts, no pixie://
+#     protocol, manual unpacking) — so we wrap it in installer/installer.iss
+#     (Inno Setup), which gives the familiar "Next → Next → Finish" UX + shortcuts +
+#     the pixie:// registration used for license activation.
 #
-# Запуск:
-#   - автоматически при пуше тега вида v1.0.0 → создаёт GitHub Release
-#     с приложенными PixieSetup.exe (фиксированное имя, для прямой ссылки
-#     .../releases/latest/download/PixieSetup.exe) и Pixie-vX.Y.Z-win64.zip (portable)
-#   - вручную через "Run workflow" (workflow_dispatch) → просто собирает
-#     артефакты (без релиза), доступны на вкладке Actions → Artifacts
+# Triggers:
+#   - automatically on pushing a tag like v1.0.0 → creates a GitHub Release
+#     with PixieSetup.exe (fixed name, for the direct link
+#     .../releases/latest/download/PixieSetup.exe) and Pixie-vX.Y.Z-win64.zip (portable)
+#   - manually via "Run workflow" (workflow_dispatch) → only builds the
+#     artifacts (no release), available under Actions → Artifacts
 
 on:
   push:
@@ -92,6 +92,7 @@ jobs:
             --hidden-import=ue_material_tools `
             --hidden-import=ue_input_tools `
             --hidden-import=gdd `
+            --hidden-import=win_apps `
             --hidden-import=ue_versions `
             --hidden-import=audio_control `
             --hidden-import=hotkeys `
@@ -125,13 +126,13 @@ jobs:
       - name: Package portable build into .zip archive
         run: |
           Compress-Archive -Path "dist\Pixie\*" -DestinationPath "dist\Pixie-v${{ steps.ver.outputs.version }}-win64.zip" -Force
-          # Файлы версий UE (справка, рецепты, плагин) кладём в архив рядом с Pixie.exe (как это делает установщик Inno).
+          # UE version files (API notes, recipes, plugin) go into the archive next to Pixie.exe (as the Inno installer does).
           Compress-Archive -Path "ue_versions" -DestinationPath "dist\Pixie-v${{ steps.ver.outputs.version }}-win64.zip" -Update
 
       - name: Build Windows installer with Inno Setup
         shell: pwsh
         run: |
-          # windows-latest уже включает Inno Setup 6 (ISCC.exe) в составе образа.
+          # windows-latest already includes Inno Setup 6 (ISCC.exe) in the image.
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $iscc)) {
             throw "ISCC.exe not found at expected path: $iscc"
