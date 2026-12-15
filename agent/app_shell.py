@@ -22,6 +22,7 @@ import claude_setup
 import licensing
 import ue_versions
 import ui_theme as theme
+import updates
 from config_loader import BASE_DIR, load_config, update_config
 from localization import _ as _loc, personality_label, project_label
 
@@ -121,12 +122,20 @@ def _kill_all_pixie_agents() -> bool:
 
 
 class Dashboard(ctk.CTk):
-    def __init__(self):
+    def __init__(self, app_version: str = ""):
         super().__init__()
         self.action = "exit"
         self.data = load_config()
         self._lang = self.data.get("language", "en")
         theme.apply_theme(self.data.get("theme", "light"))
+
+        # --- Update banner (new Pixie release and/or PixieBridge plugin) ---
+        self._app_version = str(app_version or "")
+        self._app_update: tuple[str, str] = ("", "")   # (new version, page url) from the last GitHub check
+        self._update_slot = None
+        self._update_banner = None
+        self._update_info = None
+        self._update_status_label = None
 
         # --- Agent state ---
         self._agent_proc: subprocess.Popen | None = None
@@ -143,6 +152,7 @@ class Dashboard(ctk.CTk):
 
         self._build_ui()
         self._refresh_agent_state()
+        self._refresh_update_banner(fetch_app=True)
 
     def _build_ui(self):
         # The home cards live in their own frame: the "Connect Claude" page replaces them in this window.
@@ -225,6 +235,10 @@ class Dashboard(ctk.CTk):
 
         theme.button(outer, _loc("exit_btn", self._lang), "ghost", height=32, font=theme.FONT_SMALL,
                      command=self._on_exit).pack(pady=(6, 0))
+
+        # --- Update banner slot: the lowest block of the home screen (empty while everything is current) ---
+        self._update_slot = ctk.CTkFrame(outer, fg_color="transparent")
+        self._update_slot.pack(fill="x", pady=(10, 0))
 
     # ------------------------------------------------------------------
     # Unreal Engine: version + PixieBridge plugin (Blueprint logic)
@@ -325,6 +339,112 @@ class Dashboard(ctk.CTk):
             self.ue_retry_btn.pack(fill="x", padx=16, pady=(4, 14))
         else:
             self.ue_status_label.pack_configure(pady=(4, 14))
+        if self._update_slot is not None:
+            self._refresh_update_banner()   # the plugin state may have changed (updated / locked / mismatch)
+        return result
+
+    # ------------------------------------------------------------------
+    # Update banner: a newer Pixie release and/or a newer PixieBridge plugin.
+    # It cannot be dismissed: while an update is pending the card stays; with everything current it is hidden.
+    # ------------------------------------------------------------------
+    def _refresh_update_banner(self, fetch_app: bool = False):
+        if self._update_slot is None:
+            return
+        cfg = dict(self.data)
+        if not fetch_app:
+            info = updates.collect_update_info(cfg, self._app_version, app=self._app_update)
+            self._show_update_banner(info)
+            return
+
+        def work():
+            try:
+                info = updates.collect_update_info(cfg, self._app_version)
+            except Exception:
+                info = updates.UpdateInfo()
+            try:
+                self.after(0, lambda: self._on_update_checked(info))
+            except Exception:
+                pass  # the window was closed while the check was running
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_checked(self, info):
+        if not self.winfo_exists():
+            return
+        self._app_update = (info.app_latest, info.app_url)
+        self._show_update_banner(info)
+
+    def _show_update_banner(self, info):
+        if self._update_slot is None or not self.winfo_exists():
+            return
+        self._update_info = info
+        self._update_status_label = None
+        if self._update_banner is not None:
+            try:
+                self._update_banner.destroy()
+            except Exception:
+                pass
+            self._update_banner = None
+        view = updates.banner_view(info, self._lang, self._app_version)
+        if view is None:
+            return
+        card = theme.card(self._update_slot)
+        card.pack(fill="x")
+        self._update_banner = card
+
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=(12, 2))
+        theme.section_title(row, view["title"]).pack(side="left")
+        ctk.CTkLabel(card, text=view["desc"], font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
+                     justify="left", anchor="w", wraplength=460).pack(fill="x", padx=16, pady=(4, 10))
+
+        buttons = ctk.CTkFrame(card, fg_color="transparent")
+        buttons.pack(fill="x", padx=16, pady=(0, 14))
+        kinds = view["buttons"]
+        if len(kinds) == 2:
+            buttons.grid_columnconfigure((0, 1), weight=1, uniform="half")
+            theme.button(buttons, _loc("update_app_btn", self._lang), "primary", height=32,
+                         command=self._on_update_app).grid(row=0, column=0, sticky="ew", padx=(0, 5))
+            theme.button(buttons, _loc("update_plugin_btn", self._lang), "secondary", height=32,
+                         command=self._on_update_plugin).grid(row=0, column=1, sticky="ew", padx=(5, 0))
+        elif kinds == ["app"]:
+            theme.button(buttons, _loc("update_app_btn", self._lang), "primary", height=32,
+                         command=self._on_update_app).pack(fill="x")
+        else:
+            theme.button(buttons, _loc("update_plugin_btn", self._lang), "primary", height=32,
+                         command=self._on_update_plugin).pack(fill="x")
+
+        self._update_status_label = ctk.CTkLabel(
+            card, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_DANGER,
+            justify="left", anchor="w", wraplength=460,
+        )
+
+    def _set_update_status(self, text: str, color=None):
+        label = self._update_status_label
+        if label is None:
+            return
+        label.configure(text=text, text_color=color or theme.COLOR_DANGER)
+        label.pack(fill="x", padx=16, pady=(0, 14))
+
+    def _on_update_app(self):
+        info = self._update_info
+        url = (info.app_url if info else "") or updates.RELEASES_PAGE
+        try:
+            webbrowser.open(url)
+        except Exception:
+            self._set_update_status(_loc("update_status_failed", self._lang))
+            return
+        self._set_update_status(_loc("update_app_opened", self._lang), theme.COLOR_TEXT_DIM)
+
+    def _on_update_plugin(self):
+        result = self._ensure_plugin(force_note=True)   # also rebuilds this banner when the state changed
+        code = getattr(result, "code", "")
+        if code in ("installed_now", "up_to_date"):
+            return
+        if code == "locked":
+            self._set_update_status(_loc("update_status_locked", self._lang))
+        else:
+            self._set_update_status(_loc("update_status_failed", self._lang))
 
     # ------------------------------------------------------------------
     # Claude: the second agent for heavy tasks (Claude Code CLI with the user's subscription)
@@ -637,14 +757,15 @@ class Dashboard(ctk.CTk):
         self.destroy()
 
 
-def run_dashboard() -> str:
+def run_dashboard(app_version: str = "") -> str:
     """Shows the home screen. Returns 'start' or 'exit'.
 
     If the user opened Settings, the dashboard is shown again after the wizard closes
-    (without restarting the process).
+    (without restarting the process). app_version is the running APP_VERSION (main.py) —
+    it is compared with the newest GitHub release for the update banner.
     """
     while True:
-        dash = Dashboard()
+        dash = Dashboard(app_version)
         dash.mainloop()
         if dash.action == "settings_done":
             continue

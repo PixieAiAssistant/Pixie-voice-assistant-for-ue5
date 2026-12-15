@@ -6,6 +6,7 @@ import json
 
 from ue_bridge import get_bridge
 import licensing
+from resource_locks import truthy
 
 
 GET_PROJECT_CONTEXT_SCRIPT = """
@@ -817,7 +818,7 @@ def ue_list_assets(folder_path: str = "/Game", query: str = "", class_filter: st
         folder_path=folder_path,
         query=query,
         class_filter=class_filter,
-        recursive=recursive,
+        recursive=truthy(recursive),
         limit=max(1, min(limit, 200)),
     )
 
@@ -1049,7 +1050,7 @@ else:
 def ue_load_level(level_path: str, create: bool = False, template: str = "basic") -> str:
     if not level_path.strip():
         return "❌ Give level_path, e.g. /Game/Variant_Combat/Lvl_Combat"
-    return _run(LOAD_LEVEL_SCRIPT, level_path=level_path.strip(), create=bool(create), template=template or "basic")
+    return _run(LOAD_LEVEL_SCRIPT, level_path=level_path.strip(), create=truthy(create), template=template or "basic")
 
 
 @licensing.requires_pro("UE actor tools")
@@ -1066,7 +1067,6 @@ def ue_teleport_actor(identifier: str, location: str = "", rotation: str = "", r
                 rotation=rotation or "", relative_to="", placement="above", gap=0.0)
 
 
-@licensing.requires_pro("UE actor tools")
 def _default_gap(placement: str, gap) -> float:
     """Touching when stacked on top; a small gap beside or below."""
     if gap not in (None, ""):
@@ -1077,6 +1077,7 @@ def _default_gap(placement: str, gap) -> float:
     return 0.0 if str(placement or "above").lower() in ("above", "on_top", "on", "top", "над", "сверху") else 10.0
 
 
+@licensing.requires_pro("UE actor tools")
 def ue_spawn_actor(class_path: str, location: str = "", rotation: str = "", label: str = "",
                    relative_to: str = "", placement: str = "above", gap: float | None = None) -> str:
     if not class_path.strip():
@@ -1109,7 +1110,7 @@ def ue_duplicate_actor(identifier: str, offset: str = "", label: str = "") -> st
 
 @licensing.requires_pro("UE tools")
 def ue_save_level(save_all: bool = False) -> str:
-    return _run(SAVE_LEVEL_SCRIPT, save_all=bool(save_all))
+    return _run(SAVE_LEVEL_SCRIPT, save_all=truthy(save_all))
 
 
 @licensing.requires_pro("UE tools")

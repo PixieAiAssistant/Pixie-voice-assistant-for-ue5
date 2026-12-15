@@ -289,7 +289,7 @@ def tool_resources(name: str, args: dict | None) -> list[str]:
         return []
     if name in _EDITOR_TOOLS:
         return [] if action == "history" else [EDITOR]
-    if name == "ue_save_level" and _truthy(args.get("save_all")):
+    if name == "ue_save_level" and truthy(args.get("save_all")):
         return [EDITOR]  # saves every modified package, including assets a background task is editing
     if name == "ue_play":
         return [LEVEL]
@@ -312,10 +312,27 @@ def tool_resources(name: str, args: dict | None) -> list[str]:
     return []
 
 
-def _truthy(value) -> bool:
+_TRUE_WORDS = ("1", "true", "yes", "y", "on", "да", "так", "ja", "oui", "si", "sí", "是")
+
+
+def truthy(value) -> bool:
+    """Boolean from a tool argument or config value: only a real True/'true'/'1'/'yes' is True.
+
+    Models and MCP clients send flags as strings ('false', '0'): the built-in bool('false') is True,
+    which used to create levels and save everything when the user asked for the opposite.
+    None, '', 'false', '0', 'no', 'off' and anything unknown are False.
+    """
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
     if isinstance(value, str):
-        return value.strip().lower() in ("1", "true", "yes", "on")
+        return value.strip().lower() in _TRUE_WORDS
     return bool(value)
+
+
+# Older callers (and tests) use the private name.
+_truthy = truthy
 
 
 def terminal_conflict(command: str, owner: str | None = None, manager: LockManager | None = None) -> Conflict | None:

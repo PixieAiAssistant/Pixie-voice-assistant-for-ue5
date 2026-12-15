@@ -6,7 +6,7 @@ import threading
 import queue
 
 # App version
-APP_VERSION = "1.3.5"
+APP_VERSION = "1.3.6"
 
 
 # =========================================================================
@@ -441,7 +441,7 @@ _is_agent_mode = any(arg == "--agent" for arg in sys.argv)
 if not _is_agent_mode:
     try:
         from app_shell import run_dashboard
-        _dashboard_action = run_dashboard()
+        _dashboard_action = run_dashboard(APP_VERSION)
     except BaseException as _dashboard_exc:
         _fatal_startup_error(_dashboard_exc)
 
@@ -1086,8 +1086,7 @@ def ue_set_property(identifier: str, property_name: str, value: str, component_c
     )
 
 def ue_select_or_focus(identifiers: str, focus=False) -> str:
-    focus = focus if isinstance(focus, bool) else str(focus).strip().lower() in ("1", "true", "yes")
-    return ue_focus_actors(identifiers) if focus else ue_select_actors(identifiers)
+    return ue_focus_actors(identifiers) if resource_locks.truthy(focus) else ue_select_actors(identifiers)
 
 
 def ue_set_property_any(identifier: str, property_name: str, value: str, component_name: str = "", component_class: str = "") -> str:
@@ -1875,7 +1874,8 @@ def _build_router() -> ToolRouter:
     r.register("ue_compile_blueprint", lambda a: ue_compile_blueprint(a.get("blueprint_path", "")))
     r.register("ue_open_asset", lambda a: ue_open_asset(a.get("asset_path", "")))
     def _load_level(a):
-        result = ue_load_level(a.get("level_path", ""), bool(a.get("create", False)), str(a.get("template") or "basic"))
+        result = ue_load_level(a.get("level_path", ""), resource_locks.truthy(a.get("create", False)),
+                               str(a.get("template") or "basic"))
         if str(result).startswith("✅"):
             _UE_STATE["level"] = str(a.get("level_path", ""))
         return result
@@ -1892,7 +1892,7 @@ def _build_router() -> ToolRouter:
                                                      a.get("brush_type", "additive"), a.get("params", ""), a.get("label", "")))
     r.register("ue_delete_actor", lambda a: ue_delete_actor(a.get("identifier", "")))
     r.register("ue_duplicate_actor", lambda a: ue_duplicate_actor(a.get("identifier", ""), a.get("offset", ""), a.get("label", "")))
-    r.register("ue_save_level", lambda a: ue_save_level(bool(a.get("save_all", False))))
+    r.register("ue_save_level", lambda a: ue_save_level(resource_locks.truthy(a.get("save_all", False))))
     r.register("ue_play_in_editor", lambda a: ue_play_in_editor())
     r.register("ue_stop_play_in_editor", lambda a: ue_stop_play_in_editor())
     r.register("ue_play", lambda a: ue_play(a.get("action", "start")))

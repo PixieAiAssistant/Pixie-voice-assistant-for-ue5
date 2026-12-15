@@ -22,6 +22,7 @@ import re
 from typing import Any, Callable
 
 import licensing
+from resource_locks import truthy
 from ue_bridge import UNDO_TITLE, _needs_plain_run, _normalize_ue_output, _payload_error_from_text, format_failure, get_bridge
 from ue_tools import _prepare_script
 
@@ -614,10 +615,7 @@ def _s(args: dict, key: str, default: str = "") -> str:
 def _flag(args: dict, key: str) -> bool | None:
     if key not in args or args[key] is None or args[key] == "":
         return None
-    value = args[key]
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in ("1", "true", "yes", "on", "да")
+    return truthy(args[key])
 
 
 def _json_value(raw: Any) -> Any:
@@ -685,6 +683,23 @@ def _keep_install_note(plugin_result: str, fallback: str) -> str:
 
 
 _LEVEL_NAME = re.compile(r"/(lvl|l|map|level)_[^/]*$", re.IGNORECASE)
+_LEVEL_DIRS = ("/maps/", "/levels/", "/level/")
+_LEVEL_PARENTS = ("world", "level", "map", "umap", "worldsettings")
+
+
+def _level_path_reason(path: str, parent: str) -> str:
+    """Why this ue_bp_create call is really a level ('' when it is an ordinary Blueprint path)."""
+    if parent in _LEVEL_PARENTS:
+        return f"parent_class={parent}"
+    low = (path or "").replace("\\", "/").strip().lower()
+    if low.endswith(".umap"):
+        return ".umap"
+    for folder in _LEVEL_DIRS:
+        if folder in low:
+            return folder.strip("/")
+    if _LEVEL_NAME.search(low):
+        return "level name"
+    return ""
 
 
 @licensing.requires_pro("UE Blueprint tools")
@@ -693,10 +708,12 @@ def ue_bp_create(args: dict) -> str:
         return "❌ Give asset_path, e.g. /Game/Blueprints/BP_Door."
     parent = _s(args, "parent_class", "Actor").strip().lower()
     path = _s(args, "asset_path")
-    if parent in ("world", "level", "map", "umap") or (parent in ("", "actor") and "/maps/" in path.lower()
-                                                         and _LEVEL_NAME.search(path)):
-        return ("❌ This is a level, not a Blueprint: nothing was created. Make a new level with "
-                f"ue_load_level level_path={path} create=true (template basic or empty).")
+    reason = _level_path_reason(path, parent)
+    if reason:
+        return ("❌ This is a level, not a Blueprint: nothing was created "
+                f"(looks like a level: {reason}). Put Blueprints outside Maps/Levels folders "
+                "(e.g. /Game/Blueprints/BP_Name), or make a new level with "
+                f"ue_load_level level_path={path} create=true (template basic, empty or open_world).")
     return _run(
         CREATE_BLUEPRINT_SCRIPT,
         asset_path=_s(args, "asset_path"),

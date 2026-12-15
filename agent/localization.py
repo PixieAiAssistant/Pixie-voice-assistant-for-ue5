@@ -1427,6 +1427,118 @@ for _lang_code, _texts in _UE_CARD.items():
     UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
 del _lang_code, _texts
 
+# Плашка обновлений внизу главного экрана (app_shell.py + updates.py): новая версия Pixie и/или PixieBridge.
+_UPDATE: dict[str, dict[str, str]] = {
+    "en": {
+        "update_title_app": "Update available",
+        "update_title_plugin": "Plugin update",
+        "update_title_both": "Update available",
+        "update_desc_app": "Pixie {version} is out — you have {current}.",
+        "update_desc_plugin": "PixieBridge {version} is ready for {project}.",
+        "update_desc_both": "Pixie {version} and PixieBridge {plugin} are ready to update.",
+        "update_app_btn": "⬇  Download update",
+        "update_plugin_btn": "⬇  Update plugin",
+        "update_app_opened": "The download page is open in your browser.",
+        "update_status_locked": "Close Unreal Editor: the plugin files are in use. Pixie updates the plugin as soon as they are free.",
+        "update_status_failed": "Could not update. Details are in the Unreal Engine card.",
+    },
+    "ru": {
+        "update_title_app": "Доступно обновление",
+        "update_title_plugin": "Обновление плагина",
+        "update_title_both": "Доступно обновление",
+        "update_desc_app": "Вышла Pixie {version} — у вас {current}.",
+        "update_desc_plugin": "Для {project} готов PixieBridge {version}.",
+        "update_desc_both": "Готовы к обновлению Pixie {version} и PixieBridge {plugin}.",
+        "update_app_btn": "⬇  Скачать обновление",
+        "update_plugin_btn": "⬇  Обновить плагин",
+        "update_app_opened": "Страница загрузки открыта в браузере.",
+        "update_status_locked": "Закройте Unreal Editor: файлы плагина заняты. Pixie обновит плагин сама, как только они освободятся.",
+        "update_status_failed": "Не удалось обновить. Подробности — в карточке Unreal Engine.",
+    },
+    "uk": {
+        "update_title_app": "Доступне оновлення",
+        "update_title_plugin": "Оновлення плагіна",
+        "update_title_both": "Доступне оновлення",
+        "update_desc_app": "Вийшла Pixie {version} — у вас {current}.",
+        "update_desc_plugin": "Для {project} готовий PixieBridge {version}.",
+        "update_desc_both": "Готові до оновлення Pixie {version} і PixieBridge {plugin}.",
+        "update_app_btn": "⬇  Завантажити оновлення",
+        "update_plugin_btn": "⬇  Оновити плагін",
+        "update_app_opened": "Сторінка завантаження відкрита в браузері.",
+        "update_status_locked": "Закрийте Unreal Editor: файли плагіна зайняті. Pixie оновить плагін сама, щойно вони звільняться.",
+        "update_status_failed": "Не вдалося оновити. Подробиці — у картці Unreal Engine.",
+    },
+    "es": {
+        "update_title_app": "Actualización disponible",
+        "update_title_plugin": "Actualización del plugin",
+        "update_title_both": "Actualización disponible",
+        "update_desc_app": "Ya salió Pixie {version}; tienes {current}.",
+        "update_desc_plugin": "PixieBridge {version} está listo para {project}.",
+        "update_desc_both": "Pixie {version} y PixieBridge {plugin} están listos para actualizarse.",
+        "update_app_btn": "⬇  Descargar actualización",
+        "update_plugin_btn": "⬇  Actualizar plugin",
+        "update_app_opened": "La página de descarga está abierta en tu navegador.",
+        "update_status_locked": "Cierra Unreal Editor: los archivos del plugin están en uso. Pixie lo actualizará sola en cuanto se liberen.",
+        "update_status_failed": "No se pudo actualizar. Los detalles están en la tarjeta de Unreal Engine.",
+    },
+    "zh": {
+        "update_title_app": "有可用更新",
+        "update_title_plugin": "插件更新",
+        "update_title_both": "有可用更新",
+        "update_desc_app": "Pixie {version} 已发布——你当前是 {current}。",
+        "update_desc_plugin": "PixieBridge {version} 已可用于 {project}。",
+        "update_desc_both": "Pixie {version} 和 PixieBridge {plugin} 均可更新。",
+        "update_app_btn": "⬇  下载更新",
+        "update_plugin_btn": "⬇  更新插件",
+        "update_app_opened": "下载页面已在浏览器中打开。",
+        "update_status_locked": "请关闭 Unreal Editor：插件文件正被占用。编辑器关闭后 Pixie 会自动更新插件。",
+        "update_status_failed": "更新失败。详情见 Unreal Engine 卡片。",
+    },
+    "hi": {
+        "update_title_app": "अपडेट उपलब्ध है",
+        "update_title_plugin": "प्लगइन अपडेट",
+        "update_title_both": "अपडेट उपलब्ध है",
+        "update_desc_app": "Pixie {version} आ गया है — आपके पास {current} है।",
+        "update_desc_plugin": "{project} के लिए PixieBridge {version} तैयार है।",
+        "update_desc_both": "Pixie {version} और PixieBridge {plugin} अपडेट के लिए तैयार हैं।",
+        "update_app_btn": "⬇  अपडेट डाउनलोड करें",
+        "update_plugin_btn": "⬇  प्लगइन अपडेट करें",
+        "update_app_opened": "डाउनलोड पेज ब्राउज़र में खुल गया है।",
+        "update_status_locked": "Unreal Editor बंद करें: प्लगइन की फ़ाइलें उपयोग में हैं। फ़ाइलें खाली होते ही Pixie प्लगइन अपने-आप अपडेट कर देगी।",
+        "update_status_failed": "अपडेट नहीं हो सका। विवरण Unreal Engine कार्ड में है।",
+    },
+    "fr": {
+        "update_title_app": "Mise à jour disponible",
+        "update_title_plugin": "Mise à jour du plugin",
+        "update_title_both": "Mise à jour disponible",
+        "update_desc_app": "Pixie {version} est sortie — vous avez {current}.",
+        "update_desc_plugin": "PixieBridge {version} est prêt pour {project}.",
+        "update_desc_both": "Pixie {version} et PixieBridge {plugin} sont prêts à être mis à jour.",
+        "update_app_btn": "⬇  Télécharger la mise à jour",
+        "update_plugin_btn": "⬇  Mettre à jour le plugin",
+        "update_app_opened": "La page de téléchargement est ouverte dans votre navigateur.",
+        "update_status_locked": "Fermez Unreal Editor : les fichiers du plugin sont utilisés. Pixie le mettra à jour d'elle-même dès qu'ils seront libérés.",
+        "update_status_failed": "Impossible de mettre à jour. Les détails sont dans la carte Unreal Engine.",
+    },
+    "de": {
+        "update_title_app": "Update verfügbar",
+        "update_title_plugin": "Plugin-Update",
+        "update_title_both": "Update verfügbar",
+        "update_desc_app": "Pixie {version} ist da — du hast {current}.",
+        "update_desc_plugin": "PixieBridge {version} ist für {project} bereit.",
+        "update_desc_both": "Pixie {version} und PixieBridge {plugin} können aktualisiert werden.",
+        "update_app_btn": "⬇  Update herunterladen",
+        "update_plugin_btn": "⬇  Plugin aktualisieren",
+        "update_app_opened": "Die Downloadseite ist im Browser geöffnet.",
+        "update_status_locked": "Schließe Unreal Editor: Die Plugin-Dateien sind in Verwendung. Pixie aktualisiert das Plugin selbst, sobald sie frei sind.",
+        "update_status_failed": "Aktualisierung fehlgeschlagen. Details stehen in der Unreal-Engine-Karte.",
+    },
+}
+
+for _lang_code, _texts in _UPDATE.items():
+    UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
+del _lang_code, _texts
+
 # Плавающая панель Пикси (control_pill.py): меню по правому клику и окно смены горячей клавиши.
 _PILL: dict[str, dict[str, str]] = {
     "en": {

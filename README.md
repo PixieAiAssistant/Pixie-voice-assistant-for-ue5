@@ -14,7 +14,7 @@ Every change it makes can be undone.
 [![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
 [![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
-[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-133)
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-136)
 
 <img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
@@ -110,6 +110,13 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "What does the design doc say about enemy health?"
 > "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
 > "Ask Claude to write a C++ health component for the hero." *(runs in the background; keep talking to Pixie)*
+
+## What's new in 1.3.6
+
+* **Update banner on the home screen:** a card below the Exit button (it cannot be dismissed) appears when a newer Pixie release is out or when the project's PixieBridge plugin can be updated. One click either opens the release download page or updates the plugin; if Unreal Editor is holding the old files, Pixie says so and updates the plugin as soon as the editor is closed. The GitHub check runs in the background and stays silent when offline.
+* **Plugin updates are detected reliably:** PixieBridge is now 1.2.0, and a rebuilt plugin is recognised as an update even if its version number did not change (the binaries are compared). A newer plugin installed by hand is never rolled back.
+* **Fixes:** "spawn actor" is covered by the Pro check again (the license guard had slipped onto a helper function); creating a Blueprint at a level path is refused for any `Maps`/`Levels` folder, `.umap` file or level-style name, with a hint to use `ue_load_level create=true`; flags sent as strings (`"false"`, `"0"`) are no longer treated as true, so "do not create / do not save all / do not recurse" do what they say.
+* **Tests:** 27 new tests (update banner, its texts in all 8 languages, Pro guard on every Unreal tool, level guard, boolean flags), 185 in total.
 
 ## What's new in 1.3.5
 

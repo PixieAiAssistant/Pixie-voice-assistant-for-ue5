@@ -55,6 +55,16 @@ class MainSmokeTest(unittest.TestCase):
         self.assertEqual(self.report["unknown"], "Unknown tool: no_such_tool")
         self.assertIn("project_dir", self.report["claude_context_keys"])
 
+    def test_router_parses_string_booleans(self):
+        self.assertIs(self.report["router_create_false"], False, 'create="false" must not create a level')
+        self.assertIs(self.report["router_save_all_false"], False, 'save_all="false" must not save everything')
+
+    def test_pro_tools_refuse_without_a_license_in_main(self):
+        for key in ("pro_guard_list_actors", "pro_guard_python", "pro_guard_spawn", "pro_guard_undo"):
+            text = str(self.report.get(key, ""))
+            self.assertTrue(text.startswith("❌"), f"{key}: {text}")
+            self.assertIn("Pixie Pro", text, key)
+
 
 if __name__ == "__main__":
     unittest.main()

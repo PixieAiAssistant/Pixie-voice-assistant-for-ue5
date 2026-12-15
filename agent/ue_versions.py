@@ -8,6 +8,7 @@ a connection to Unreal: it works with files, so it is used both by the main scre
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -159,6 +160,31 @@ def _read_uplugin(folder: Path) -> dict:
         return {}
 
 
+def plugin_fingerprint(folder: Path) -> str:
+    """Short hash of the plugin binaries: a rebuilt DLL is a new build even with the same VersionName.
+
+    Only Binaries/ is hashed: Unreal may add Intermediate/ and the installed .uplugin differs from the
+    source one (Installed/EngineVersion), which is not a new plugin.
+    """
+    binaries = folder / "Binaries"
+    if not binaries.is_dir():
+        return ""
+    digest = hashlib.sha256()
+    try:
+        files = sorted(p for p in binaries.rglob("*") if p.is_file())
+    except OSError:
+        return ""
+    if not files:
+        return ""
+    for path in files:
+        digest.update(path.relative_to(folder).as_posix().lower().encode("utf-8"))
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            return ""
+    return digest.hexdigest()[:16]
+
+
 # ---------------------------------------------------------------------------
 # Plugin status and installation
 # ---------------------------------------------------------------------------
@@ -170,10 +196,22 @@ class PluginState:
     project_version: str = ""
     installed_version: str = ""
     package_version: str = ""
+    installed_fingerprint: str = ""
+    package_fingerprint: str = ""
 
     @property
     def can_install(self) -> bool:
         return self.code in ("not_installed", "outdated", "wrong_engine")
+
+
+def _plugin_outdated(installed_version: str, package_version: str,
+                     installed_fingerprint: str, package_fingerprint: str) -> bool:
+    """Newer VersionName, or the same version with a different build (a rebuilt DLL)."""
+    installed_key, package_key = _version_key(installed_version), _version_key(package_version)
+    if installed_key != package_key:
+        return installed_key < package_key
+    return bool(installed_fingerprint and package_fingerprint
+                and installed_fingerprint != package_fingerprint)
 
 
 def plugin_state(project_path: str | os.PathLike | None, version: str) -> PluginState:
@@ -184,14 +222,18 @@ def plugin_state(project_path: str | os.PathLike | None, version: str) -> Plugin
     package = plugin_package(version)
     if package is not None:
         state.package_version = str(_read_uplugin(package).get("VersionName", ""))
+        state.package_fingerprint = plugin_fingerprint(package)
     installed = uproject.parent / "Plugins" / PLUGIN_NAME
     if (installed / f"{PLUGIN_NAME}.uplugin").exists():
         info = _read_uplugin(installed)
         state.installed_version = str(info.get("VersionName", ""))
+        state.installed_fingerprint = plugin_fingerprint(installed)
         installed_engine = major_minor(str(info.get("EngineVersion", "")))
         if installed_engine and installed_engine != major_minor(version):
             state.code = "wrong_engine"
-        elif package is not None and _version_key(state.installed_version) < _version_key(state.package_version):
+        elif package is not None and _plugin_outdated(
+                state.installed_version, state.package_version,
+                state.installed_fingerprint, state.package_fingerprint):
             state.code = "outdated"
         else:
             state.code = "installed"

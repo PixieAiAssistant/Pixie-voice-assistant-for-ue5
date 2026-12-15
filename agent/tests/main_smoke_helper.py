@@ -130,6 +130,31 @@ else:
     report["template_list_ok"] = res.startswith("✅ Blueprint templates")
     res = asyncio.run(main.ROUTER.dispatch("no_such_tool", {}))
     report["unknown"] = res
+
+    # --- BUG-6: string booleans from the model must not turn into True in the router ---
+    seen = {}
+    orig_load, orig_save = main.ue_load_level, main.ue_save_level
+    main.ue_load_level = lambda *args: (seen.setdefault("load", args), "✅ ok")[1]
+    main.ue_save_level = lambda *args: (seen.setdefault("save", args), "✅ ok")[1]
+    try:
+        asyncio.run(main.ROUTER.dispatch("ue_load_level", {"level_path": "/Game/Maps/A", "create": "false"}))
+        asyncio.run(main.ROUTER.dispatch("ue_save_level", {"save_all": "false"}))
+    finally:
+        main.ue_load_level, main.ue_save_level = orig_load, orig_save
+    report["router_create_false"] = seen["load"][1] if "load" in seen else "not called"
+    report["router_save_all_false"] = seen["save"][0] if "save" in seen else "not called"
+
+    # --- BUG-2: every guarded tool in main.py must refuse without an active Pro license ---
+    orig_pro = main.licensing.is_pro_active
+    main.licensing.is_pro_active = lambda *a, **k: False
+    try:
+        report["pro_guard_list_actors"] = asyncio.run(main.ROUTER.dispatch("ue_list_actors", {"query": "x"}))
+        report["pro_guard_python"] = asyncio.run(main.ROUTER.dispatch(
+            "execute_unreal_python", {"script_code": "print(1)"}))
+        report["pro_guard_spawn"] = asyncio.run(main.ROUTER.dispatch("ue_spawn_actor", {"class_path": "cube"}))
+        report["pro_guard_undo"] = asyncio.run(main.ROUTER.dispatch("ue_undo", {"action": "undo"}))
+    finally:
+        main.licensing.is_pro_active = orig_pro
 report["stubbed"] = sorted(set(m.split(".")[0] for m in finder.stubbed))
 sys.stdout.write("\n@@REPORT@@" + json.dumps(report, ensure_ascii=False) + "\n")
 sys.stdout.flush()
