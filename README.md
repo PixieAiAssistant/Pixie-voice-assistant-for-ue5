@@ -111,7 +111,7 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
 > "Ask Claude to write a C++ health component for the hero." *(runs in the background; keep talking to Pixie)*
 
-## What's new (next release)
+## What's new in 1.3.4
 
 * **Claude for heavy tasks:** connect Claude Code on the home screen (one click: install and sign in with your Claude Pro/Max subscription, no API key). Pixie hands C++, debugging, refactoring and builds to Claude, which works **in the background** while you keep talking. Claude gets the running editor through Pixie's own tools, and its edits are undoable steps. API keys in your environment are hidden from it, so it never switches to per-token billing by itself.
 * **No conflicts:** the files and assets of a Claude task are locked. If you ask Pixie to change them meanwhile, she says Claude is working on that part. When the task ends, Pixie tells you the result.
