@@ -191,7 +191,7 @@ if not EXPECT_PLUGIN:
     @test
     def fallback_graph_edit_explains_plugin():
         text, _ = edit(bp_path("BP_NoPlugin"), [{"op": "add_node", "kind": "branch"}])
-        err_text(text, "PixieBridge", "Install plugin")
+        err_text(text, "PixieBridge", "installs it automatically", "restarted")
 
     @test
     def fallback_simple_variable_still_works():
@@ -657,6 +657,78 @@ else:
         ok_text(text)
         text, _ = tool("ue_bp_manage", blueprint_path=dst, action="add_interface", interface="NoSuchInterfaceQQ")
         err_text(text, "interface")
+
+    # --- 1.3.5 regressions (QA report on 1.3.4 + live tests) ---------------------------------------
+    @test
+    def regress_onlanded_is_an_event():
+        path = fresh_bp("BP_Lander", "Character")
+        text, data = edit(path, [{"op": "add_node", "ref": "ld", "kind": "event", "event": "OnLanded"}])
+        ok_text(text)
+        find_node(graph(path), event="OnLanded")
+        res = plugin({"cmd": "find_nodes", "query": "OnLanded", "blueprint": path})
+        kinds = [r.get("kind") for r in res.get("results", []) if "OnLanded" in (r.get("event"), r.get("function"))]
+        check(kinds and all(k == "event" for k in kinds), "OnLanded is offered as an event", res)
+
+    @test
+    def regress_fall_damage_template_on_character():
+        path = fresh_bp("BP_FallChar", "Character")
+        text, data = tool("ue_bp_template", template="fall_damage", blueprint_path=path)
+        check(text.startswith("\u2705"), "fall_damage applies and compiles", text)
+        find_node(graph(path), event="OnLanded")
+
+    @test
+    def regress_component_event_asked_as_plain_event():
+        path = fresh_bp("BP_Zone")
+        ok_text(tool("ue_bp_components", blueprint_path=path, action="add", component_class="BoxComponent",
+                     component_name="Trigger")[0])
+        text, data = edit(path, [{"op": "add_node", "ref": "ov", "kind": "event", "event": "OnComponentBeginOverlap"},
+                                 {"op": "add_node", "ref": "pr", "kind": "call_function", "function": "PrintString"},
+                                 {"op": "connect", "from": "ov.then", "to": "pr.execute"}])
+        ok_text(text)
+        find_node(graph(path), event="OnComponentBeginOverlap")
+        check(compile_status(data) in (None, "ok", "warnings"), "compiles", data)
+
+    @test
+    def regress_vector_pin_from_string():
+        path = fresh_bp("BP_Launch", "Character")
+        text, data = edit(path, [
+            {"op": "add_node", "ref": "lc", "kind": "call_function", "function": "Character.LaunchCharacter"},
+            {"op": "set_pin", "pin": "lc.LaunchVelocity", "value": "[0,0,1800]"},
+            {"op": "add_node", "ref": "lc2", "kind": "call_function", "function": "Character.LaunchCharacter"},
+            {"op": "set_pin", "pin": "lc2.LaunchVelocity", "value": "X=10 Y=-5 Z=1800.5"},
+        ])
+        ok_text(text)
+        values = sorted(str(pin(n, "LaunchVelocity").get("v")) for n in graph(path)["nodes"]
+                        if str(n.get("function", "")).lower().endswith(".launchcharacter"))
+        check(len(values) == 2 and all("1800" in v for v in values), "vector defaults stored", values)
+        check(any(v.startswith("10") and "-5" in v for v in values), "named components parsed", values)
+
+    @test
+    def regress_private_rollback_of_linked_nodes_does_not_crash():
+        path = fresh_bp("BP_RollLinked", "Character")
+        ok_text(tool("ue_bp_variables", blueprint_path=path, action="add", name="X", type="float")[0])
+        ok_text(edit(path, [{"op": "add_node", "ref": "ev", "kind": "event", "event": "BeginPlay"},
+                            {"op": "add_node", "ref": "pr", "kind": "call_function", "function": "PrintString"},
+                            {"op": "connect", "from": "ev.then", "to": "pr.execute"}])[0])
+        before = graph(path)
+        res = plugin({"cmd": "edit_graph", "blueprint": path, "graph": "EventGraph", "debug_private_undo": True, "ops": [
+            {"op": "add_node", "ref": "cm", "kind": "variable_get", "variable": "CharacterMovement"},
+            {"op": "add_node", "ref": "isf", "kind": "call_function", "function": "CharacterMovementComponent.IsFalling"},
+            {"op": "connect", "from": "cm.CharacterMovement", "to": "isf.self"},
+            {"op": "add_node", "ref": "x", "kind": "variable_get", "variable": "X"},
+            {"op": "add_node", "ref": "mul", "kind": "call_function", "function": "KismetMathLibrary.Multiply_DoubleDouble"},
+            {"op": "connect", "from": "x.X", "to": "mul.A"},
+            {"op": "add_node", "ref": "bp", "kind": "event", "event": "BeginPlay"},
+            {"op": "add_node", "ref": "b", "kind": "branch"},
+            {"op": "disconnect", "pin": "bp.then"},
+            {"op": "connect", "from": "bp.then", "to": "b.execute"},
+            {"op": "connect", "from": "b.then", "to": "b.NoSuchPin"},
+        ]})
+        check(not res.get("ok"), "the batch fails", res)
+        after = graph(path)
+        check(after["total_nodes"] == before["total_nodes"], "new nodes removed", before["total_nodes"], after["total_nodes"])
+        ev = find_node(after, event="ReceiveBeginPlay")
+        check(pin(ev, "then").get("to"), "the old BeginPlay wire is back", ev)
 
     @test
     def saved_to_disk():

@@ -29,9 +29,19 @@ from pathlib import Path
 from typing import Any, Callable
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-INSTALL_PS = "irm https://claude.ai/install.ps1 | iex"
+INSTALL_PS = "irm https://claude.ai/install.ps1 | iex"  # the official installer (used by INSTALL_SCRIPT)
 SUBSCRIPTION_METHODS = {"claude.ai", "oauth_token"}
 _STRIP_IN_SUBSCRIPTION = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+# Pixie's own secrets never reach child processes (Claude runs shell commands on its own).
+SECRET_ENV = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_API_KEY", "PIXIE_LICENSE_KEY")
+
+
+def scrub_env(env: dict | None = None) -> dict[str, str]:
+    """A copy of the environment without Pixie's secrets: for every process Pixie starts."""
+    out = dict(os.environ if env is None else env)
+    for key in SECRET_ENV:
+        out.pop(key, None)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -68,7 +78,7 @@ def find_cli(config: dict | None = None) -> str | None:
 
 def child_env(config: dict | None = None, extra: dict | None = None) -> dict[str, str]:
     """Environment for the claude process. Subscription mode strips API keys (see the module docstring)."""
-    env = dict(os.environ)
+    env = scrub_env()
     if auth_mode(config) == "subscription":
         for key in _STRIP_IN_SUBSCRIPTION:
             env.pop(key, None)
@@ -104,9 +114,14 @@ def parse_auth_status(rc: int, text: str) -> tuple[bool, str]:
             method = str(data.get("authMethod") or data.get("auth_method") or "")
             if "loggedIn" in data:
                 return bool(data["loggedIn"]) and method != "none", method
+            return rc == 0 and bool(method) and method != "none", method
         except (json.JSONDecodeError, AttributeError):
             pass
-    return rc == 0 and method != "none", method
+    # No JSON (an older CLI or an unexpected message): trust only an explicit "logged in".
+    low = text.lower()
+    if rc != 0 or "not logged" in low or "logged out" in low or "not authenticated" in low:
+        return False, ""
+    return ("logged in" in low or "authenticated" in low), ""
 
 
 @dataclass
@@ -142,7 +157,7 @@ def check_status(config: dict | None, use_cache: bool = True, max_age: float = 1
             return cached
     rc, text = (runner or _run_quick)([cli, "auth", "status"], child_env(cfg), 25.0)
     logged_in, method = parse_auth_status(rc, text)
-    if not logged_in and "unknown command" in text.lower():
+    if not logged_in and ("unknown command" in text.lower() or (rc == 0 and "{" not in text)):
         # An older CLI without `auth status`: fall back to the stored subscription credentials.
         creds = Path(os.environ.get("USERPROFILE") or Path.home()) / ".claude" / ".credentials.json"
         logged_in, method = creds.is_file(), ("claude.ai" if creds.is_file() else "")
@@ -161,18 +176,62 @@ def forget_status() -> None:
         _status_cache.clear()
 
 
+# Shown in a visible window. The official installer prints nothing while it downloads (~1-3 min), which looked
+# like an empty, frozen PowerShell window: say what is happening first, report failures, keep the window open.
+INSTALL_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+try { $Host.UI.RawUI.WindowTitle = 'Pixie: installing Claude Code' } catch {}
+Write-Host 'Pixie: installing Claude Code with the official installer from claude.ai.' -ForegroundColor Cyan
+Write-Host 'Downloading... this takes 1-3 minutes, the window may stay quiet meanwhile.' -ForegroundColor Cyan
+Write-Host ''
+$ok = $true
+try { irm https://claude.ai/install.ps1 | iex } catch {
+    $ok = $false
+    Write-Host ('Install failed: ' + $_) -ForegroundColor Red
+    Write-Host 'Check the internet connection and press the button in Pixie again.' -ForegroundColor Yellow
+    Write-Host 'Alternative: install Node.js 18+, then run:  npm install -g @anthropic-ai/claude-code' -ForegroundColor Yellow
+}
+if ($ok) {
+    $c = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
+    if (-not (Test-Path $c)) { $c = (Get-Command claude -ErrorAction SilentlyContinue).Source }
+    if ($c) {
+        Write-Host ''
+        Write-Host 'Claude Code is installed. Sign in with your Claude Pro/Max account in the browser:' -ForegroundColor Green
+        $ErrorActionPreference = 'Continue'
+        & $c auth login
+        Write-Host ''
+        Write-Host 'Done: Pixie picks it up by itself in a few seconds.' -ForegroundColor Green
+    } else {
+        Write-Host 'The installer finished but claude.exe was not found. Restart Pixie and try again.' -ForegroundColor Yellow
+    }
+}
+Write-Host ''
+Read-Host 'Press Enter to close this window'
+"""
+
+
+def encoded_powershell(script: str) -> list[str]:
+    """PowerShell -EncodedCommand: no quoting problems whatever the script contains."""
+    import base64
+    return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+            base64.b64encode(script.encode("utf-16-le")).decode("ascii")]
+
+
 def open_install_console() -> bool:
     """Opens a visible PowerShell window with the official Claude Code installer (the user watches it)."""
-    script = (f"{INSTALL_PS}; Write-Host ''; Write-Host 'Claude Code is installed. Now sign in:' -ForegroundColor Green; "
-              "$c = Join-Path $env:USERPROFILE '.local\\bin\\claude.exe'; if (Test-Path $c) { & $c auth login } "
-              "else { claude auth login }; Read-Host 'Press Enter to close'")
-    return _open_console(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+    return _open_console(encoded_powershell(INSTALL_SCRIPT))
 
 
 def open_login_console(cli: str) -> bool:
     """Opens a visible console where the user signs in to their Claude subscription in the browser."""
-    script = f"& '{cli}' auth login; Write-Host ''; Read-Host 'Done. Press Enter to close'"
-    return _open_console(["powershell", "-NoProfile", "-Command", script])
+    safe = str(cli).replace("'", "''")
+    script = ("try { $Host.UI.RawUI.WindowTitle = 'Pixie: Claude sign-in' } catch {}\n"
+              "Write-Host 'Sign in with your Claude Pro/Max account in the browser that opens...' -ForegroundColor Cyan\n"
+              f"& '{safe}' auth login\n"
+              "Write-Host ''\nRead-Host 'Done. Press Enter to close'\n")
+    return _open_console(encoded_powershell(script))
 
 
 def _open_console(cmd: list[str]) -> bool:
@@ -203,6 +262,7 @@ Rules:
   Every edit you make there is one undoable step in the editor ("Claude task #N").
 - C++ changes: keep them compiling. If you build, use the project's own engine (path in the task). If the editor is
   open, prefer Live Coding (ue_run_console "LiveCoding.Compile") or explain that the editor must be closed to build.
+- The engine folder is READ-ONLY reference (headers, sources): never edit, write or delete files there.
 - Do not commit, push, delete user data or touch anything outside the project unless the task explicitly says so.
 - FINAL MESSAGE: Pixie reads it out loud. Write it in {language}, plain spoken words, at most 6 short sentences:
   what you changed (file / asset names), whether it compiles/works, and what the user must do next (if anything).
@@ -257,6 +317,11 @@ def build_command(cli: str, config: dict, mcp_config_path: str | None, system_fi
     if config.get("claude_allow_shell", True):
         allowed += ["Bash", "PowerShell"]
     cmd += ["--allowedTools", *allowed]
+    # Extra folders (the engine) are reference material: readable, never edited.
+    denied = [f"{tool}({_rule_path(folder)}/**)" for folder in (add_dirs or []) if folder and os.path.isdir(folder)
+              for tool in ("Edit", "Write")]
+    if denied:
+        cmd += ["--disallowedTools", *denied]
     if mcp_config_path:
         cmd += ["--mcp-config", mcp_config_path]
     turns = int(config.get("claude_max_turns") or 0)
@@ -269,6 +334,14 @@ def build_command(cli: str, config: dict, mcp_config_path: str | None, system_fi
         if folder and os.path.isdir(folder):
             cmd += ["--add-dir", folder]
     return cmd
+
+
+def _rule_path(folder: str) -> str:
+    """An absolute folder as a Claude Code permission-rule path: D:/UE_5.8 -> //d/UE_5.8 (POSIX form, '//' = root)."""
+    path = os.path.abspath(folder).replace(os.sep, "/").replace("\\", "/").rstrip("/")
+    if len(path) > 1 and path[1] == ":":
+        path = "/" + path[0].lower() + path[2:]
+    return "/" + path
 
 
 def write_mcp_config(folder: str, url: str, token: str) -> str:
@@ -366,6 +439,8 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
         mcp_path = write_mcp_config(tmp, mcp["url"], mcp["token"]) if mcp else None
         cmd = build_command(cli, config, mcp_path, system_file, add_dirs)
         env = child_env(config, {"PIXIE_TASK_ID": job.id})
+        if getattr(job, "cancel_requested", False):
+            return False, "cancelled by the user"
         try:
             proc = popen(cmd, cwd=cwd if cwd and os.path.isdir(cwd) else None, env=env,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -373,6 +448,9 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
         except OSError as exc:
             return False, f"Could not start Claude Code: {exc}"
         job.proc = proc
+        if getattr(job, "cancel_requested", False):  # cancel() came before the process was registered
+            from job_manager import kill_tree
+            kill_tree(proc)
         stderr_tail: list[str] = []
 
         def pump_stderr():

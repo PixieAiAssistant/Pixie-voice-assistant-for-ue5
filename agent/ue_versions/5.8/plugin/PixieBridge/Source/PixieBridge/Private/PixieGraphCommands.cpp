@@ -14,6 +14,7 @@
 #include "Engine/Blueprint.h"
 #include "Engine/SCS_Node.h"
 #include "Engine/SimpleConstructionScript.h"
+#include "Components/ActorComponent.h"
 #include "GameFramework/Actor.h"
 #include "InputCoreTypes.h"
 #include "K2Node_AddDelegate.h"
@@ -310,14 +311,39 @@ TArray<UFunction*> EventCandidates(UBlueprint* Blueprint)
 
 bool HasOutputs(const UFunction* Function)
 {
+	// Same rule as Signature(): a const-ref parameter (ACharacter::OnLanded(const FHitResult& Hit)) carries
+	// CPF_OutParm too, but it is an input. Only a return value or a by-value out param makes it a function.
 	for (TFieldIterator<FProperty> It(Function); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
 	{
-		if (It->HasAnyPropertyFlags(CPF_ReturnParm | CPF_OutParm))
+		if (It->HasAnyPropertyFlags(CPF_ReturnParm) ||
+			(It->HasAnyPropertyFlags(CPF_OutParm) && !It->HasAnyPropertyFlags(CPF_ReferenceParm)))
 		{
 			return true;
 		}
 	}
 	return false;
+}
+
+// Components of the Blueprint (own and inherited) that have a Blueprint-assignable event with this name.
+TArray<FString> ComponentsWithEvent(UBlueprint* Blueprint, const FString& EventName)
+{
+	TArray<FString> Out;
+	const FString N = Normalize(EventName);
+	UClass* Class = SelfClass(Blueprint);
+	if (!Class || N.IsEmpty()) return Out;
+	for (TFieldIterator<FObjectProperty> It(Class, EFieldIteratorFlags::IncludeSuper); It; ++It)
+	{
+		if (!It->PropertyClass || !It->PropertyClass->IsChildOf(UActorComponent::StaticClass())) continue;
+		for (TFieldIterator<FMulticastDelegateProperty> D(It->PropertyClass, EFieldIteratorFlags::IncludeSuper); D; ++D)
+		{
+			if (D->HasAnyPropertyFlags(CPF_BlueprintAssignable) && Normalize(D->GetName()) == N)
+			{
+				Out.AddUnique(It->GetName());
+				break;
+			}
+		}
+	}
+	return Out;
 }
 
 UFunction* ResolveEvent(UBlueprint* Blueprint, const FString& InName, TArray<FString>& OutHints)
@@ -423,6 +449,49 @@ UFunction* NativeStructFunction(UScriptStruct* Struct, const FName& MetaKey)
 // Pin defaults
 // ------------------------------------------------------------------------------------
 
+// "[0,0,1800]", "(X=0,Y=0,Z=1800)", "x: 0 y: 0 z: 1800", "0 0 1800" -> "0,0,1800" (the K2 default text of
+// vector/rotator pins). Keys are the field names in order: X,Y,Z / Pitch,Yaw,Roll (P,Y,R accepted).
+FString NormalizeTupleText(const FString& In, const TArray<FString>& Keys)
+{
+	FString S = In;
+	for (const TCHAR C : { TEXT('['), TEXT(']'), TEXT('('), TEXT(')'), TEXT('{'), TEXT('}'), TEXT('"'), TEXT('\'') })
+	{
+		S.ReplaceCharInline(C, TEXT(' '));
+	}
+	S.ReplaceInline(TEXT(":"), TEXT("="));
+	S.ReplaceInline(TEXT(","), TEXT(" "));
+	S.ReplaceInline(TEXT(";"), TEXT(" "));
+	while (S.ReplaceInline(TEXT(" ="), TEXT("=")) > 0) {}
+	while (S.ReplaceInline(TEXT("= "), TEXT("=")) > 0) {}
+	TArray<FString> Tokens;
+	S.ParseIntoArrayWS(Tokens);
+	TArray<FString> Values;
+	Values.Init(TEXT("0"), Keys.Num());
+	int32 Positional = 0;
+	for (const FString& Token : Tokens)
+	{
+		FString Key, Num = Token;
+		if (Token.Split(TEXT("="), &Key, &Num))
+		{
+			Key = Key.ToLower();
+			int32 Index = INDEX_NONE;
+			for (int32 K = 0; K < Keys.Num(); ++K)
+			{
+				const FString Full = Keys[K].ToLower();
+				if (Key == Full || (Key.Len() == 1 && Full.StartsWith(Key))) { Index = K; break; }
+			}
+			if (Index == INDEX_NONE || !FCString::IsNumeric(*Num)) return In;
+			Values[Index] = Num;
+		}
+		else
+		{
+			if (!FCString::IsNumeric(*Num) || Positional >= Keys.Num()) return In;
+			Values[Positional++] = Num;
+		}
+	}
+	return Tokens.Num() > 0 ? FString::Join(Values, TEXT(",")) : In;
+}
+
 bool SetPinDefault(UEdGraphPin* Pin, const TSharedPtr<FJsonValue>& Value, FString& OutError)
 {
 	const FName Cat = Pin->PinType.PinCategory;
@@ -490,6 +559,22 @@ bool SetPinDefault(UEdGraphPin* Pin, const TSharedPtr<FJsonValue>& Value, FStrin
 	{
 		V = (V.Equals(TEXT("true"), ESearchCase::IgnoreCase) || V == TEXT("1")) ? TEXT("true") : TEXT("false");
 	}
+	if (Cat == UEdGraphSchema_K2::PC_Struct && !(Value.IsValid() && Value->Type == EJson::Array))
+	{
+		const UObject* Struct = Pin->PinType.PinSubCategoryObject.Get();
+		if (Struct == TBaseStructure<FVector>::Get())
+		{
+			V = NormalizeTupleText(V, { TEXT("X"), TEXT("Y"), TEXT("Z") });
+		}
+		else if (Struct == TBaseStructure<FRotator>::Get())
+		{
+			V = NormalizeTupleText(V, { TEXT("Pitch"), TEXT("Yaw"), TEXT("Roll") });
+		}
+		else if (Struct == TBaseStructure<FVector2D>::Get())
+		{
+			V = NormalizeTupleText(V, { TEXT("X"), TEXT("Y") });
+		}
+	}
 	if (Cat == UEdGraphSchema_K2::PC_Struct && Value.IsValid() && Value->Type == EJson::Array)
 	{
 		const UObject* Struct = Pin->PinType.PinSubCategoryObject.Get();
@@ -524,6 +609,157 @@ struct FEditContext
 	TArray<TSharedPtr<FJsonValue>> Created;
 	TArray<FString> Warnings;
 	int32 Applied = 0;
+};
+
+// Exact state of a graph's nodes, pins and links, restored by hand. Used instead of FTransaction::Apply for
+// edits recorded in a PRIVATE transaction (commandlets, an outer transaction open): applying such a transaction
+// over freshly created and linked nodes crashes the editor in UEdGraphPin::SerializePinArray.
+struct FGraphSnapshot
+{
+	struct FLink
+	{
+		TWeakObjectPtr<UEdGraphNode> Node;
+		FGuid PinId;
+		FName PinName;
+	};
+	struct FPinState
+	{
+		FGuid PinId;
+		FName Name;
+		EEdGraphPinDirection Direction = EGPD_Input;
+		FString DefaultValue;
+		TWeakObjectPtr<UObject> DefaultObject;
+		FText DefaultText;
+		TArray<FLink> Links;
+	};
+	struct FNodeState
+	{
+		TWeakObjectPtr<UEdGraphNode> Node;
+		int32 X = 0;
+		int32 Y = 0;
+		FString Comment;
+		bool bCommentBubble = false;
+		ENodeEnabledState Enabled = ENodeEnabledState::Enabled;
+		TArray<FPinState> Pins;
+	};
+
+	UBlueprint* Blueprint = nullptr;
+	UEdGraph* Graph = nullptr;
+	TArray<FNodeState> Nodes;
+
+	void Capture(UBlueprint* InBlueprint, UEdGraph* InGraph)
+	{
+		Blueprint = InBlueprint;
+		Graph = InGraph;
+		Nodes.Reset();
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			if (!Node) continue;
+			FNodeState& State = Nodes.AddDefaulted_GetRef();
+			State.Node = Node;
+			State.X = Node->NodePosX;
+			State.Y = Node->NodePosY;
+			State.Comment = Node->NodeComment;
+			State.bCommentBubble = Node->bCommentBubbleVisible;
+			State.Enabled = Node->GetDesiredEnabledState();
+			for (UEdGraphPin* Pin : Node->Pins)
+			{
+				if (!Pin) continue;
+				FPinState& P = State.Pins.AddDefaulted_GetRef();
+				P.PinId = Pin->PinId;
+				P.Name = Pin->PinName;
+				P.Direction = Pin->Direction;
+				P.DefaultValue = Pin->DefaultValue;
+				P.DefaultObject = Pin->DefaultObject;
+				P.DefaultText = Pin->DefaultTextValue;
+				for (UEdGraphPin* Other : Pin->LinkedTo)
+				{
+					if (Other && Other->GetOwningNodeUnchecked())
+					{
+						P.Links.Add({ Other->GetOwningNode(), Other->PinId, Other->PinName });
+					}
+				}
+			}
+		}
+	}
+
+	static UEdGraphPin* FindPin(UEdGraphNode* Node, const FGuid& Id, const FName& Name, EEdGraphPinDirection Direction)
+	{
+		if (!Node) return nullptr;
+		for (UEdGraphPin* Pin : Node->Pins)
+		{
+			if (Pin && Pin->PinId == Id) return Pin;
+		}
+		for (UEdGraphPin* Pin : Node->Pins)
+		{
+			if (Pin && Pin->PinName == Name && (Direction == EGPD_MAX || Pin->Direction == Direction)) return Pin;
+		}
+		return nullptr;
+	}
+
+	void Restore()
+	{
+		TSet<UEdGraphNode*> Known;
+		for (const FNodeState& State : Nodes)
+		{
+			if (State.Node.IsValid()) Known.Add(State.Node.Get());
+		}
+		// 1) nodes created by the edit go away
+		TArray<UEdGraphNode*> Created;
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			if (Node && !Known.Contains(Node)) Created.Add(Node);
+		}
+		for (UEdGraphNode* Node : Created)
+		{
+			Node->BreakAllNodeLinks();
+			FBlueprintEditorUtils::RemoveNode(Blueprint, Node, true);
+		}
+		// 2) nodes removed by the edit come back
+		for (const FNodeState& State : Nodes)
+		{
+			UEdGraphNode* Node = State.Node.Get();
+			if (Node && !Graph->Nodes.Contains(Node) && Node->GetOuter() == Graph)
+			{
+				Graph->AddNode(Node, false, false);
+			}
+		}
+		// 3) pins, links, values and node fields as they were
+		for (const FNodeState& State : Nodes)
+		{
+			UEdGraphNode* Node = State.Node.Get();
+			if (!Node || !Graph->Nodes.Contains(Node)) continue;
+			Node->NodePosX = State.X;
+			Node->NodePosY = State.Y;
+			Node->NodeComment = State.Comment;
+			Node->bCommentBubbleVisible = State.bCommentBubble;
+			Node->SetEnabledState(State.Enabled, false);
+			for (const FPinState& P : State.Pins)
+			{
+				UEdGraphPin* Pin = FindPin(Node, P.PinId, P.Name, P.Direction);
+				if (!Pin) continue;
+				Pin->DefaultValue = P.DefaultValue;
+				Pin->DefaultObject = P.DefaultObject.Get();
+				Pin->DefaultTextValue = P.DefaultText;
+				TArray<UEdGraphPin*> Wanted;
+				for (const FLink& Link : P.Links)
+				{
+					UEdGraphNode* OtherNode = Link.Node.Get();
+					if (!OtherNode || !Graph->Nodes.Contains(OtherNode)) continue;
+					if (UEdGraphPin* Other = FindPin(OtherNode, Link.PinId, Link.PinName, EGPD_MAX)) Wanted.Add(Other);
+				}
+				for (UEdGraphPin* Other : TArray<UEdGraphPin*>(Pin->LinkedTo))
+				{
+					if (Other && !Wanted.Contains(Other)) Pin->BreakLinkTo(Other);
+				}
+				for (UEdGraphPin* Other : Wanted)
+				{
+					if (!Pin->LinkedTo.Contains(Other)) Pin->MakeLinkTo(Other);
+				}
+			}
+		}
+		Graph->NotifyGraphChanged();
+	}
 };
 
 FVector2D InitialPosition(UEdGraph* Graph)
@@ -656,9 +892,33 @@ UEdGraphNode* AddNode(FEditContext& Ctx, const FPixieJson& Op, FString& OutError
 {
 	UBlueprint* Blueprint = Ctx.Blueprint;
 	UEdGraph* Graph = Ctx.Graph;
-	const FString Kind = Normalize(GetStr(Op, TEXT("kind"), TEXT("call_function")));
+	FString Kind = Normalize(GetStr(Op, TEXT("kind"), TEXT("call_function")));
 	UEdGraphNode* Node = nullptr;
 	bool bExisting = false;
+	FString Component = GetStr(Op, TEXT("component"));
+	if (Kind == TEXT("event"))
+	{
+		// "OnComponentBeginOverlap" is not an event of the actor but of one of its components:
+		// models often ask for it as a plain event. Route it to component_event when that is unambiguous.
+		TArray<FString> Ignored;
+		const FString EventName = GetStr(Op, TEXT("event"));
+		if (!Component.IsEmpty() || !ResolveEvent(Blueprint, EventName, Ignored))
+		{
+			const TArray<FString> Owners = ComponentsWithEvent(Blueprint, EventName);
+			if (Component.IsEmpty() && Owners.Num() > 1)
+			{
+				OutError = FString::Printf(TEXT("'%s' is an event of several components (%s): add \"component\": \"<name>\""),
+					*EventName, *FString::Join(Owners, TEXT(", ")));
+				OutHints = Owners;
+				return nullptr;
+			}
+			if (!Component.IsEmpty() || Owners.Num() == 1)
+			{
+				if (Component.IsEmpty()) Component = Owners[0];
+				Kind = TEXT("componentevent");
+			}
+		}
+	}
 
 	if (Kind == TEXT("callfunction") || Kind == TEXT("function") || Kind == TEXT("call"))
 	{
@@ -722,7 +982,6 @@ UEdGraphNode* AddNode(FEditContext& Ctx, const FPixieJson& Op, FString& OutError
 	}
 	else if (Kind == TEXT("componentevent"))
 	{
-		const FString Component = GetStr(Op, TEXT("component"));
 		const FString EventName = GetStr(Op, TEXT("event"));
 		FObjectProperty* CompProp = CastField<FObjectProperty>(FindMemberProperty(Blueprint, SelfClass(Blueprint), Component));
 		if (!CompProp)
@@ -1400,20 +1659,35 @@ FPixieJson PixieCmd::EditGraph(const FPixieJson& Req)
 		// atomic (default): the whole batch is one edit. atomic=false: every op is its own edit,
 		// so earlier ops stay but the failing op itself is still reverted (never half a node).
 		TUniquePtr<FAtomicEdit> Batch = bAtomic ? MakeUnique<FAtomicEdit>(Title, bForcePrivate) : nullptr;
+		FGraphSnapshot Snapshot; // filled only for a private transaction (see FGraphSnapshot)
 		if (Batch)
 		{
 			Blueprint->Modify();
 			Graph->Modify();
 			bUndoable = Batch->IsUndoableByUser();
+			if (!bUndoable) Snapshot.Capture(Blueprint, Graph);
 		}
+		// Reverts one edit: the engine transaction in a normal editor, the snapshot otherwise.
+		auto Revert = [&RollbackProblem](FAtomicEdit& Edit, FGraphSnapshot& Snap) -> bool
+		{
+			if (Edit.IsUndoableByUser() || !Snap.Graph)
+			{
+				return Edit.Rollback(RollbackProblem);
+			}
+			Edit.Discard();
+			Snap.Restore();
+			return true;
+		};
 		for (int32 Index = 0; Index < Ops->Num(); ++Index)
 		{
 			TUniquePtr<FAtomicEdit> Step = bAtomic ? nullptr : MakeUnique<FAtomicEdit>(Title, bForcePrivate);
+			FGraphSnapshot StepSnapshot;
 			if (Step)
 			{
 				Blueprint->Modify();
 				Graph->Modify();
 				bUndoable = Step->IsUndoableByUser();
+				if (!bUndoable) StepSnapshot.Capture(Blueprint, Graph);
 			}
 			const FPixieJson Op = (*Ops)[Index]->AsObject();
 			FString OpError;
@@ -1433,7 +1707,7 @@ FPixieJson PixieCmd::EditGraph(const FPixieJson& Req)
 			FailHints = OpHints;
 			if (Step)
 			{
-				Step->Rollback(RollbackProblem);
+				Revert(*Step, StepSnapshot);
 			}
 			break;
 		}
@@ -1441,7 +1715,7 @@ FPixieJson PixieCmd::EditGraph(const FPixieJson& Req)
 		{
 			if (FailedIndex != INDEX_NONE)
 			{
-				bRolledBack = Batch->Rollback(RollbackProblem);
+				bRolledBack = Revert(*Batch, Snapshot);
 			}
 			else
 			{

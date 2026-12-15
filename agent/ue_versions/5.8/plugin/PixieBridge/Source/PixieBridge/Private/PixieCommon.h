@@ -117,6 +117,10 @@ namespace Pixie
 		/** Rolls back and returns Error, noting that nothing was changed. */
 		FPixieJson Fail(const FPixieJson& Error);
 		bool IsUndoableByUser() const { return Scoped.IsValid(); }
+		/** Ends the edit WITHOUT applying the recorded changes back: for a caller that has already
+		 *  restored the previous state itself (FTransaction::Apply of linked new graph nodes is unsafe
+		 *  in a private transaction: it crashes in UEdGraphPin::SerializePinArray). */
+		void Discard();
 
 	private:
 		TUniquePtr<FScopedTransaction> Scoped;

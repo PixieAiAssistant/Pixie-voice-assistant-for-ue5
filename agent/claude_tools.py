@@ -22,6 +22,9 @@ with ue_bp_template or a couple of ue_bp_graph_edit batches, materials, input, l
 DELEGATE to Claude: C++ (new classes, components, edits, compile errors), debugging crashes/log errors, refactoring,
 multi-file or project-wide changes, builds and checks, big Blueprint systems that need many graphs, or a Blueprint task
 that already failed twice for you. If the user explicitly asks for Claude, delegate.
+ASK FIRST: Claude changes project files on its own. Unless the user explicitly asked for Claude in this request,
+first say in ONE short sentence what you would hand to Claude and ask if that is OK; call claude_delegate only after
+a yes. (A "no" means: do it yourself or explain what is possible.)
 How to delegate well:
 - `task`: a complete, self-contained brief IN ENGLISH: goal, exact files/classes/assets (real paths from your tools),
   constraints, and what "done" means. Claude cannot see this conversation — include everything it needs.
@@ -52,8 +55,14 @@ def zone_for(args: dict, project_dir: str) -> list[str]:
     import os
     zone: list[str] = []
     for item in _split(args.get("files")):
-        path = item if os.path.isabs(item) or not project_dir else os.path.join(project_dir, item)
-        zone.append(resource_locks.file_key(path))
+        if os.path.isabs(item) or project_dir:
+            zone.append(resource_locks.file_key(item if os.path.isabs(item) else os.path.join(project_dir, item)))
+        else:
+            # No project folder known: never resolve against Pixie's own working folder. The relative path
+            # still matches the shell commands and files that mention it.
+            rel = item.replace("\\", "/").strip("/").lower()
+            if rel:
+                zone.append("file:" + rel)
     for item in _split(args.get("assets")):
         zone.append(resource_locks.asset_key(item))
     kind = str(args.get("kind") or "cpp").lower()
@@ -84,6 +93,9 @@ def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[]
         return ("❌ Give `task`: a complete brief in English (goal, exact files/assets, constraints, what done means). "
                 "Claude cannot see this conversation.")
     status = (status_check or claude_agent.check_status)(config)
+    if not status.ready and status_check is None:
+        # The cached answer may predate a sign-in from the Pixie home screen (another process).
+        status = claude_agent.check_status(config, use_cache=False)
     if not status.ready:
         return not_ready_text(status)
     ctx = dict(context() or {})
@@ -139,7 +151,9 @@ def background_tasks(args: dict, *, jobs: JobManager) -> str:
             task_id = active[0].id
         return jobs.cancel(task_id)
     if action in ("status", "result"):
-        job = jobs.get(task_id) if task_id not in (None, "") else (jobs.list() or [None])[-1]
+        if task_id not in (None, "") and jobs.get(str(task_id).strip().lstrip("#")) is None:
+            return "❌ No such background task (task_id is the number from background_tasks action=list)."
+        job = jobs.get(str(task_id).strip().lstrip("#")) if task_id not in (None, "") else (jobs.list() or [None])[-1]
         if job is None:
             return "❌ No such background task."
         data = job.short()

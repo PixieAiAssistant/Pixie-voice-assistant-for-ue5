@@ -464,6 +464,54 @@ else:
 """
 
 
+# Placement next to another actor by its real bounds (the model guessed heights from coordinates and spawned
+# "above" objects inside them). Directions left/right/front/behind follow the editor camera, like the user sees it.
+PLACE_HELPER = r"""
+def _pixie_target(ident):
+    ident = (ident or "").strip()
+    if not ident:
+        return None
+    if ident.lower() in ("selection", "selected", "выделенный", "выделение", "выделенное"):
+        _sel = list(_eas().get_selected_level_actors())
+        return _sel[0] if _sel else None
+    return _find_actor(ident)
+
+def _pixie_view_axes():
+    import math
+    _yaw = 0.0
+    try:
+        _info = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_level_viewport_camera_info()
+        if _info and _info[1] is not None:
+            _yaw = float(_info[1].yaw)
+    except Exception:
+        pass
+    _r = math.radians(_yaw)
+    _fwd = (math.cos(_r), math.sin(_r))
+    return _fwd, (-_fwd[1], _fwd[0])
+
+def _pixie_placed_location(actor, target, placement, gap):
+    _to, _te = target.get_actor_bounds(False)
+    _ao, _ae = actor.get_actor_bounds(False)
+    _loc = actor.get_actor_location()
+    _off = (_ao.x - _loc.x, _ao.y - _loc.y, _ao.z - _loc.z)
+    _p = (placement or "above").strip().lower()
+    _cx, _cy = _to.x, _to.y
+    if _p in ("above", "on_top", "on", "top", "над", "сверху"):
+        _cz = _to.z + _te.z + _ae.z + gap
+    elif _p in ("below", "under", "под", "снизу"):
+        _cz = _to.z - _te.z - _ae.z - gap
+    else:
+        _fwd, _right = _pixie_view_axes()
+        _d = {"front": (-_fwd[0], -_fwd[1]), "in_front": (-_fwd[0], -_fwd[1]), "behind": _fwd, "back": _fwd,
+              "right": _right, "left": (-_right[0], -_right[1])}.get(_p)
+        if _d is None:
+            return None
+        _reach = abs(_d[0]) * (_te.x + _ae.x) + abs(_d[1]) * (_te.y + _ae.y) + gap
+        _cx, _cy = _to.x + _d[0] * _reach, _to.y + _d[1] * _reach
+        _cz = _to.z - _te.z + _ae.z  # stands on the same level as the target's bottom
+    return unreal.Vector(_cx - _off[0], _cy - _off[1], _cz - _off[2])
+"""
+
 SPAWN_ACTOR_SCRIPT = r"""
 _class_path = (class_path or "").strip()
 if not _class_path:
@@ -493,7 +541,21 @@ else:
         return None, None
 
     key = _class_path.lower().strip()
-    if key in _BASIC:
+    _HUMAN = {"human", "person", "man", "woman", "npc", "mannequin", "manny", "quinn", "humanoid", "человек",
+              "человечек", "персонаж", "манекен", "нпс", "нпц"}
+    if key in _HUMAN:
+        # A placed figure: the third-person character (animated in Play) or the mannequin mesh. Never the
+        # FirstPerson character: in the editor it shows its first-person and third-person bodies overlapped.
+        _reg = unreal.AssetRegistryHelpers.get_asset_registry()
+        _found = {}
+        for _d in _reg.get_assets(unreal.ARFilter(package_paths=["/Game"], recursive_paths=True)):
+            _found.setdefault(str(_d.asset_name).lower(), str(_d.package_name) + "." + str(_d.asset_name))
+        for _want in ("bp_thirdpersoncharacter", "skm_manny_simple", "skm_manny", "skm_quinn_simple", "skm_quinn"):
+            if _want in _found:
+                actor_class, mesh = _from_asset(_found[_want])
+                if actor_class or mesh:
+                    break
+    elif key in _BASIC:
         mesh = unreal.EditorAssetLibrary.load_asset(f"/Engine/BasicShapes/{_BASIC[key]}.{_BASIC[key]}")
     elif _class_path.startswith("/Script/") or (not _class_path.startswith("/") and "." in _class_path and "/" not in _class_path):
         # /Script/Engine.PointLight, Engine.PointLight → PointLight
@@ -515,7 +577,11 @@ else:
     if mesh is not None:
         actor_class = unreal.SkeletalMeshActor if isinstance(mesh, unreal.SkeletalMesh) else unreal.StaticMeshActor
 
-    if not actor_class:
+    _target = _pixie_target(relative_to) if relative_to else None
+    if relative_to and _target is None:
+        _output({"error": f"Reference actor not found: {relative_to}. Nothing was spawned. 'selection' = the actor "
+                          "selected in the editor (select one first), or give its name/label from ue_list_actors."})
+    elif not actor_class:
         _output({"error": f"Class/Blueprint not found: {_class_path}. Find the exact path with ue_find_assets "
                           "(a project Blueprint is /Game/.../BP_Name), an engine class is a short name (PointLight), "
                           "basic shapes are cube/sphere/cylinder/cone/plane."})
@@ -548,14 +614,30 @@ else:
                     actor.set_actor_label(label)
                 except Exception:
                     pass
-            _output({
-                "spawned": True,
+            _result = {"spawned": True}
+            if _target is not None:
+                _placed = _pixie_placed_location(actor, _target, placement, float(gap))
+                if _placed is not None:
+                    actor.set_actor_location(_placed, False, True)
+                    new_loc = _placed
+                    _result["placed"] = f"{placement or 'above'} {_safe_label(_target)} (by its bounds)"
+                else:
+                    _result["placement_error"] = "placement must be above, below, left, right, front or behind"
+            try:
+                _skel = list(actor.get_components_by_class(unreal.SkeletalMeshComponent))
+                if len(_skel) > 1 and any(c.get_editor_property("only_owner_see") for c in _skel):
+                    _result["note"] = ("First-person character: in the editor its first-person and third-person bodies "
+                                       "overlap (in Play it is one body). For a human/NPC figure spawn class_path=human.")
+            except Exception:
+                pass
+            _result.update({
                 "mesh": mesh.get_path_name() if mesh is not None else None,
                 "name": actor.get_name(),
                 "label": _safe_label(actor),
                 "class": actor.get_class().get_name(),
                 "location": [round(new_loc.x, 2), round(new_loc.y, 2), round(new_loc.z, 2)],
             })
+            _output(_result)
 """
 
 DELETE_ACTOR_SCRIPT = r"""
@@ -868,6 +950,17 @@ def ue_inspect_properties(target: str, properties: str, component_name: str = ""
 
 
 LOAD_LEVEL_SCRIPT = """
+import gc as _gc
+import __main__ as _main
+# Python references to actors of the current world make the editor abort the map change ("World Memory Leaks"):
+# drop the ones left in the shared __main__ by older scripts or the user's own console, then collect.
+for _k, _v in list(vars(_main).items()):
+    if not _k.startswith("__") and isinstance(_v, unreal.Object) and not isinstance(_v, (unreal.Class, unreal.Package)):
+        try:
+            delattr(_main, _k)
+        except Exception:
+            pass
+_gc.collect()
 level_path = _normalize_game_path(level_path)
 if not level_path:
     _output({"error": "level_path is empty"})
@@ -875,22 +968,49 @@ else:
     les = _les()
     if not les:
         _output({"error": "LevelEditorSubsystem not found"})
+    elif create:
+        templates = {"basic": "/Engine/Maps/Templates/Template_Default", "open_world": "/Engine/Maps/Templates/OpenWorld",
+                     "empty": ""}
+        tpl = templates.get(str(template or "basic").lower(), "/Engine/Maps/Templates/Template_Default")
+        if unreal.EditorAssetLibrary.does_asset_exist(level_path):
+            _output({"error": "A level or asset already exists at this path: open it (create=false) or pick another name",
+                     "level_path": level_path})
+        else:
+            try:
+                ok = les.new_level_from_template(level_path, tpl) if tpl else les.new_level(level_path)
+                if ok:
+                    _output({"created": True, "opened": True, "level_path": level_path, "template": template or "basic",
+                             "note": "The new level is open. It is saved; spawn actors with ue_spawn_actor."})
+                else:
+                    _output({"error": "Unreal could not create the level (check that the folder is under /Game)",
+                             "level_path": level_path})
+            except Exception as exc:
+                _output({"error": f"Level creation failed: {exc}"})
     else:
-        try:
-            loaded = les.load_level(level_path)
-            if loaded:
-                _output({"loaded": True, "level_path": level_path, "level_name": loaded.get_name() if hasattr(loaded, 'get_name') else None})
-            else:
-                _output({"error": "Could not load the level", "level_path": level_path})
-        except Exception as exc:
-            _output({"error": f"Level load failed: {exc}"})
+        if not unreal.EditorAssetLibrary.does_asset_exist(level_path):
+            _output({"error": "No level at this path. To make a NEW level call ue_load_level with create=true; "
+                              "to find existing ones use ue_find_assets with class World.", "level_path": level_path})
+        else:
+            try:
+                loaded = les.load_level(level_path)
+                if loaded:
+                    _output({"loaded": True, "level_path": level_path})
+                else:
+                    _output({"error": "Could not load the level", "level_path": level_path})
+            except Exception as exc:
+                _output({"error": f"Level load failed: {exc}"})
 """
 
 TELEPORT_ACTOR_SCRIPT = """
 identifier = identifier.strip()
-actor = _find_actor(identifier)
+actor = _pixie_target(identifier)
+_target = _pixie_target(relative_to) if relative_to else None
 if not actor:
     _output({"error": "Actor not found", "identifier": identifier})
+elif relative_to and _target is None:
+    _output({"error": f"Reference actor not found: {relative_to}. Nothing was moved."})
+elif _target is not None and _target == actor:
+    _output({"error": "The actor cannot be placed relative to itself: name the other actor."})
 else:
     loc = _parse_value(location)
     rot = _parse_value(rotation)
@@ -899,7 +1019,15 @@ else:
     actor.modify()
     if actor.root_component:
         actor.root_component.modify()
-    if isinstance(loc, (list, tuple)) and len(loc) == 3:
+    if _target is not None:
+        _placed = _pixie_placed_location(actor, _target, placement, float(gap))
+        if _placed is None:
+            result["location_error"] = "placement must be above, below, left, right, front or behind"
+        else:
+            actor.set_actor_location(_placed, False, True)
+            result["location"] = [round(_placed.x, 2), round(_placed.y, 2), round(_placed.z, 2)]
+            result["placed"] = f"{placement or 'above'} {_safe_label(_target)} (by its bounds)"
+    elif isinstance(loc, (list, tuple)) and len(loc) == 3:
         new_loc = unreal.Vector(float(loc[0]), float(loc[1]), float(loc[2]))
         try:
             actor.set_actor_location(new_loc, False, True)
@@ -918,30 +1046,50 @@ else:
 
 
 @licensing.requires_pro("UE tools")
-def ue_load_level(level_path: str) -> str:
+def ue_load_level(level_path: str, create: bool = False, template: str = "basic") -> str:
     if not level_path.strip():
         return "❌ Give level_path, e.g. /Game/Variant_Combat/Lvl_Combat"
-    return _run(LOAD_LEVEL_SCRIPT, level_path=level_path.strip())
+    return _run(LOAD_LEVEL_SCRIPT, level_path=level_path.strip(), create=bool(create), template=template or "basic")
 
 
 @licensing.requires_pro("UE actor tools")
-def ue_teleport_actor(identifier: str, location: str = "", rotation: str = "") -> str:
+def ue_teleport_actor(identifier: str, location: str = "", rotation: str = "", relative_to: str = "",
+                      placement: str = "above", gap: float | None = None) -> str:
 
     if not identifier.strip():
         return "❌ Give the actor identifier."
-    return _run(TELEPORT_ACTOR_SCRIPT, identifier=identifier.strip(), location=location or "", rotation=rotation or "")
+    if relative_to.strip():
+        return _run(PLACE_HELPER + TELEPORT_ACTOR_SCRIPT, identifier=identifier.strip(), location="",
+                    rotation=rotation or "", relative_to=relative_to.strip(), placement=placement or "above",
+                    gap=_default_gap(placement, gap))
+    return _run(PLACE_HELPER + TELEPORT_ACTOR_SCRIPT, identifier=identifier.strip(), location=location or "",
+                rotation=rotation or "", relative_to="", placement="above", gap=0.0)
 
 
 @licensing.requires_pro("UE actor tools")
-def ue_spawn_actor(class_path: str, location: str = "", rotation: str = "", label: str = "") -> str:
+def _default_gap(placement: str, gap) -> float:
+    """Touching when stacked on top; a small gap beside or below."""
+    if gap not in (None, ""):
+        try:
+            return float(gap)
+        except (TypeError, ValueError):
+            pass
+    return 0.0 if str(placement or "above").lower() in ("above", "on_top", "on", "top", "над", "сверху") else 10.0
+
+
+def ue_spawn_actor(class_path: str, location: str = "", rotation: str = "", label: str = "",
+                   relative_to: str = "", placement: str = "above", gap: float | None = None) -> str:
     if not class_path.strip():
         return "❌ Give class_path, e.g. StaticMeshActor, PointLight or /Game/Blueprints/BP_Enemy."
     return _run(
-        SPAWN_ACTOR_SCRIPT,
+        PLACE_HELPER + SPAWN_ACTOR_SCRIPT,
         class_path=class_path.strip(),
         location=location or "",
         rotation=rotation or "",
         label=label.strip(),
+        relative_to=(relative_to or "").strip(),
+        placement=placement or "above",
+        gap=_default_gap(placement, gap),
     )
 
 

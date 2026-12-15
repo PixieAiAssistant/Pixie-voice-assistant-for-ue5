@@ -1069,6 +1069,22 @@ bool FAtomicEdit::Rollback(FString& OutProblem)
 	return true;
 }
 
+void FAtomicEdit::Discard()
+{
+	if (bFinished) return;
+	bFinished = true;
+	if (Private)
+	{
+		Private->EndOperation();
+		GUndo = PreviousUndo;
+	}
+	if (Scoped)
+	{
+		Scoped->Cancel();
+		Scoped.Reset();
+	}
+}
+
 FPixieJson FAtomicEdit::Fail(const FPixieJson& Error)
 {
 	FString Problem;

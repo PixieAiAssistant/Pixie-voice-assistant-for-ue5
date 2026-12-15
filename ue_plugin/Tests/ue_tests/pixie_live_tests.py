@@ -154,6 +154,36 @@ def spawn(label, cls="PointLight", loc="[0,0,100]"):
 # ---------------------------------------------------------------------------
 
 @test
+def regress_spawn_above_selection_by_bounds():
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cube", "[0,2000,50]", "", "RG_Base", _args={"label": "RG_Base"}))
+    base = actor("RG_Base")
+    base.set_actor_scale3d(unreal.Vector(2.0, 2.0, 3.0))
+    EAS.set_selected_level_actors([base])
+    text = ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "sphere", "", "", "RG_Top", "selection", "above",
+                   _args={"label": "RG_Top"}))
+    check("placed" in text, "placement reported", text)
+    top = actor("RG_Top")
+    b_o, b_e = base.get_actor_bounds(False)
+    t_o, t_e = top.get_actor_bounds(False)
+    check(abs((t_o.z - t_e.z) - (b_o.z + b_e.z)) < 1.0, "sits exactly on top", b_o, b_e, t_o, t_e)
+    check(abs(t_o.x - b_o.x) < 1.0 and abs(t_o.y - b_o.y) < 1.0, "centered over the base", b_o, t_o)
+    text = ok(call("ue_teleport_actor", ue_tools.ue_teleport_actor, "RG_Top", "", "", "RG_Base", "right",
+                   _args={"identifier": "RG_Top"}))
+    t_o, t_e = top.get_actor_bounds(False)
+    gap = ((t_o.x - b_o.x) ** 2 + (t_o.y - b_o.y) ** 2) ** 0.5
+    check(gap > b_e.x and gap > t_e.x, "moved beside the base, not into it", gap, b_e, t_e)
+    err(ue_tools.ue_spawn_actor("cube", "", "", "RG_X", "NoSuchActor_123", "above"), "Reference actor not found")
+
+
+@test
+def regress_scripts_leave_no_python_globals():
+    import __main__
+    ok(ue_tools.ue_get_project_context())
+    leaked = [k for k in ("actor", "loaded", "les", "result", "data") if k in vars(__main__)]
+    check(not leaked, "tool scripts must not leave variables in __main__", leaked)
+
+
+@test
 def old_actor_tools_full_cycle():
     ok(spawn("PL_A"))
     ok(spawn("PL_B", "StaticMeshActor", "[300,0,0]"))
@@ -602,6 +632,19 @@ def _clean():
         EAL.delete_asset(path)
     EAL.make_directory(ROOT)
 
+
+
+# Last on purpose: it switches the editor to a new level.
+@test
+def regress_new_level_create_and_switch_does_not_crash():
+    ok(spawn("RG_BeforeSwitch"))
+    path = "/Game/PixieTests/Lvl_RegressNew"
+    if unreal.EditorAssetLibrary.does_asset_exist(path):
+        unreal.EditorAssetLibrary.delete_asset(path)
+    text = ok(call("ue_load_level", ue_tools.ue_load_level, path, True, "basic", _args={"level_path": path}))
+    check(unreal.EditorAssetLibrary.does_asset_exist(path), "level asset created", text)
+    err(ue_tools.ue_load_level(path, True), "already exists")
+    err(ue_tools.ue_load_level("/Game/PixieTests/Lvl_NoSuchLevel"), "No level at this path")
 
 def main():
     started = time.time()

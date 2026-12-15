@@ -15,6 +15,17 @@ from unittest import mock
 
 import _boot  # noqa: F401  (agent on sys.path, config.json redirected, licensing offline)
 
+# A finished setup in the TEMP config: main.py must never open the real onboarding window (it would when
+# customtkinter is installed), and the fake key never leaves this process.
+import os  # noqa: E402
+
+os.environ["GEMINI_API_KEY"] = "AIzaTEST_not_a_real_key_0000000000000000"
+_boot.config_loader.CONFIG_PATH.write_text(json.dumps({"onboarding_complete": True, "config_version": 2}),
+                                           encoding="utf-8")
+_onboarding = types.ModuleType("onboarding")
+_onboarding.run_onboarding = lambda *a, **k: _boot.config_loader.load_config()
+sys.modules["onboarding"] = _onboarding
+
 try:
     ctypes.windll.user32.MessageBoxW = lambda *a, **k: 0  # never block the test on an error dialog
 except Exception:

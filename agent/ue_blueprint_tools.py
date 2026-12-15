@@ -18,6 +18,7 @@ Architecture (why it works this way instead of through execute_unreal_python):
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Callable
 
 import licensing
@@ -563,28 +564,43 @@ def protect_existing_links(ops: list[dict], nodes_loader) -> tuple[list[dict], l
     if not nodes:
         return ops, []
     by_id = {str(n.get("id", "")).lower(): n for n in nodes}
-    out, notes, done = list(ops), [], set()
+    out, notes = list(ops), []
     inserts: list[tuple[int, list[dict]]] = []
+    # Group the connects by the wired exec output they start from: one output may feed several new nodes.
+    groups: dict[tuple[str, str], dict] = {}
     for index, node_part, pin_part, added in candidates:
         node = by_id.get(node_part.lower()) if added is None else next(
             (n for n in nodes if _event_matches(n, added)), None)
         if node is None:
             continue
         wired = _exec_out_links(node, pin_part)
-        key = (str(node.get("id")), _norm(pin_part))
-        if not wired or key in done:
+        if not wired:
             continue
-        done.add(key)
-        pin_name, links = wired
-        seq = f"pxseq{len(done)}_{node_part}".lower()
+        key = (str(node.get("id")), _norm(pin_part))
+        group = groups.setdefault(key, {"node": node, "node_part": node_part, "wired": wired, "indexes": []})
+        group["indexes"].append(index)
+    for number, group in enumerate(groups.values(), start=1):
+        node, node_part = group["node"], group["node_part"]
+        pin_name, links = group["wired"]
+        indexes = group["indexes"]
+        # Outputs needed: the old wire + every new connect. A chain of Sequences gives as many as needed:
+        # seq0.then_0 = old, seq0.then_1 -> seq1 ... the last Sequence's then_1 = the last new connect.
+        count = len(indexes) + 1
+        seqs = [f"pxseq{number}_{i}_{node_part}".lower() for i in range(count - 1)]
         pos = node.get("pos") or [0, 0]
-        pre = [{"op": "add_node", "ref": seq, "kind": "sequence", "pos": [pos[0] + 240, pos[1] + 120]},
-               {"op": "connect", "from": f"{node_part}.{pin_name}", "to": f"{seq}.execute"}]
-        pre += [{"op": "connect", "from": f"{seq}.then_0", "to": target} for target in links[:1]]
-        out[index] = {**out[index], "from": f"{seq}.then_1"}
-        inserts.append((index, pre))
+        pre = []
+        for i, seq in enumerate(seqs):
+            pre.append({"op": "add_node", "ref": seq, "kind": "sequence", "pos": [pos[0] + 240 + 220 * i, pos[1] + 120]})
+        pre.append({"op": "connect", "from": f"{node_part}.{pin_name}", "to": f"{seqs[0]}.execute"})
+        for i in range(len(seqs) - 1):
+            pre.append({"op": "connect", "from": f"{seqs[i]}.then_1", "to": f"{seqs[i + 1]}.execute"})
+        pre += [{"op": "connect", "from": f"{seqs[0]}.then_0", "to": target} for target in links[:1]]
+        for j, index in enumerate(indexes, start=1):
+            slot = f"{seqs[j]}.then_0" if j < len(seqs) else f"{seqs[-1]}.then_1"
+            out[index] = {**out[index], "from": slot}
+        inserts.append((indexes[0], pre))
         notes.append(f"{node.get('title') or node_part}.{pin_name} was already wired: kept the old logic "
-                     f"(Sequence: then_0 = old, then_1 = new)")
+                     f"(Sequence: then_0 = old, the next outputs = new)")
     for index, pre in sorted(inserts, reverse=True):
         out[index:index] = pre
     return out, notes
@@ -661,10 +677,26 @@ def _require_bp(args: dict) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def _keep_install_note(plugin_result: str, fallback: str) -> str:
+    """The fallback answer replaces the plugin's, but the auto-install note must reach the model."""
+    marker = "[Pixie auto-install of PixieBridge:"
+    idx = plugin_result.find(marker)
+    return fallback if idx == -1 else f"{fallback}\n{plugin_result[idx:]}"
+
+
+_LEVEL_NAME = re.compile(r"/(lvl|l|map|level)_[^/]*$", re.IGNORECASE)
+
+
 @licensing.requires_pro("UE Blueprint tools")
 def ue_bp_create(args: dict) -> str:
     if not _s(args, "asset_path"):
         return "❌ Give asset_path, e.g. /Game/Blueprints/BP_Door."
+    parent = _s(args, "parent_class", "Actor").strip().lower()
+    path = _s(args, "asset_path")
+    if parent in ("world", "level", "map", "umap") or (parent in ("", "actor") and "/maps/" in path.lower()
+                                                         and _LEVEL_NAME.search(path)):
+        return ("❌ This is a level, not a Blueprint: nothing was created. Make a new level with "
+                f"ue_load_level level_path={path} create=true (template basic or empty).")
     return _run(
         CREATE_BLUEPRINT_SCRIPT,
         asset_path=_s(args, "asset_path"),
@@ -680,7 +712,7 @@ def ue_bp_describe(args: dict) -> str:
     path = _s(args, "blueprint_path")
     result = _plugin({"cmd": "describe", "blueprint": path})
     if PLUGIN_MISSING[:40] in result:
-        return _run(DESCRIBE_FALLBACK_SCRIPT, blueprint_path=path)
+        return _keep_install_note(result, _run(DESCRIBE_FALLBACK_SCRIPT, blueprint_path=path))
     return result
 
 
@@ -718,8 +750,8 @@ def ue_bp_variables(args: dict) -> str:
         return "❌ Give the variable name."
     result = _plugin(req, save_after=action != "list")
     if PLUGIN_MISSING[:40] in result:
-        return _run(VARIABLES_FALLBACK_SCRIPT, blueprint_path=req["blueprint"], action=action,
-                    name=req.get("name", ""), var_type=req.get("type", ""))
+        return _keep_install_note(result, _run(VARIABLES_FALLBACK_SCRIPT, blueprint_path=req["blueprint"], action=action,
+                                               name=req.get("name", ""), var_type=req.get("type", "")))
     return result
 
 
@@ -743,8 +775,8 @@ def ue_bp_functions(args: dict) -> str:
         return "❌ Give the name of the function/dispatcher/graph."
     result = _plugin(req, save_after=action != "list")
     if PLUGIN_MISSING[:40] in result:
-        return _run(FUNCTIONS_FALLBACK_SCRIPT, blueprint_path=req["blueprint"], action=action,
-                    name=req.get("name", ""), new_name=req.get("new_name", ""))
+        return _keep_install_note(result, _run(FUNCTIONS_FALLBACK_SCRIPT, blueprint_path=req["blueprint"], action=action,
+                                               name=req.get("name", ""), new_name=req.get("new_name", "")))
     return result
 
 
@@ -1051,8 +1083,8 @@ def build_declarations(types: Any) -> list:
         F(
             name="ue_bp_template",
             description=(
-                "Ready-made, verified game mechanics in ONE call (variables + components + graph, compiled; rolled back completely "
-                "on any error). Use it FIRST whenever the request matches one: fall_damage ('урон от падения с высоты N' — Character), "
+                "Ready-made, verified game mechanics in ONE call (variables + components + graph, then compiled; if any step "
+                "fails nothing is changed; a compile warning is reported with what to fix). Use it FIRST whenever the request matches one: fall_damage ('урон от падения с высоты N' — Character), "
                 "health_system (Health/MaxHealth + damage + death), damage_zone (lava/spikes/kill box), rotator (spinning actor), "
                 "key_toggle_visibility (key toggles a light/mesh), print_message (text on start). template=list shows params."
             ),

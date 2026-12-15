@@ -81,16 +81,20 @@ $env:PIXIE_TEST_RESULTS = $results
 $env:PIXIE_TEST_FILTER = $Filter
 $env:PIXIE_TEST_EXPECT_PLUGIN = if ($NoPlugin) { "0" } else { "1" }
 $script = Join-Path $here "ue_tests\pixie_bridge_tests.py"
+# Never the developer's own agent\config.json: a throw-away one inside .work.
+$env:PIXIE_CONFIG_PATH = Join-Path $work "config.json"
 
 Write-Host "UE $version, project $uproject" -ForegroundColor Cyan
 $started = Get-Date
 if ($Live) {
     # The PythonScript commandlet has no undo buffer, so undo/rollback tests need the full editor
     # (still headless). The editor may crash while quitting; results.json is written before that.
-    $script = Join-Path $here "ue_tests\pixie_live_tests.py"
+    $script = (Join-Path $here "ue_tests\pixie_live_tests.py") -replace '\\', '/'
     $p = Start-Process -FilePath $editor -PassThru -Wait -ArgumentList @("`"$uproject`"", "-ExecutePythonScript=`"$script`"",
         "-unattended", "-nop4", "-nosplash", "-NullRHI", "-nosound", "`"-abslog=$log`"")
 } else {
+    # Forward slashes: UE's command-line parser reads "\u..." in "-script=...\ue_plugin\..." as an escape.
+    $script = $script -replace '\\', '/'
     & $editor $uproject -run=pythonscript "-script=$script" `
         -unattended -nop4 -nosplash -NullRHI -nosound -stdout -FullStdOutLogOutput "-abslog=$log" | Out-Null
 }

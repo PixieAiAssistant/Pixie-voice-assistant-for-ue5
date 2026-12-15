@@ -6,7 +6,7 @@ import threading
 import queue
 
 # App version
-APP_VERSION = "1.3.4"
+APP_VERSION = "1.3.5"
 
 
 # =========================================================================
@@ -468,9 +468,9 @@ except Exception:
     APP_LANGUAGE_LABEL = "English"
 # The key comes from the GEMINI_API_KEY environment variable if it is set, otherwise from config.json
 # (stored encrypted with Windows DPAPI, see config_loader). It is never written to logs.
+# The key stays in this process (passed to genai.Client directly): it is NOT put into os.environ, so terminal
+# commands and Claude's own shell never inherit it.
 _clean_key = _config_api_key(APP_CONFIG)
-if _clean_key:
-    os.environ.setdefault("GEMINI_API_KEY", _clean_key)
 
 # ---------- PROXY: HTTP_PROXY / HTTPS_PROXY ----------
 # The Gemini Live API uses websockets and google.genai.Client().
@@ -1256,6 +1256,7 @@ def execute_terminal_command(command: str) -> str:
             encoding="utf-8",
             errors="replace",
             creationflags=subprocess.CREATE_NO_WINDOW,
+            env=claude_agent.scrub_env(),  # Pixie's own keys never reach the commands she runs
         )
         try:
             out, _ = proc.communicate(timeout=TERMINAL_QUICK_TIMEOUT)
@@ -1558,22 +1559,33 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_load_level",
-            description=f"Load a UE{UE_VERSION} level/map by its /Game/... path.",
+            description=(f"Open a UE{UE_VERSION} level/map by its /Game/... path. create=true makes a NEW level there and "
+                         "opens it (levels are never made with ue_bp_create). template: basic (floor, sky, light; default) | "
+                         "empty | open_world."),
             parameters=types.Schema(
                 type="OBJECT",
-                properties={"level_path": types.Schema(type="STRING")},
+                properties={
+                    "level_path": types.Schema(type="STRING", description="/Game/... e.g. /Game/Maps/Lvl_Arena"),
+                    "create": types.Schema(type="BOOLEAN"),
+                    "template": types.Schema(type="STRING", format="enum", enum=["basic", "empty", "open_world"]),
+                },
                 required=["level_path"],
             ),
         ),
         types.FunctionDeclaration(
             name="ue_teleport_actor",
-            description="Teleport an actor to the given location/rotation in the current level.",
+            description=("Move an actor to a location/rotation in the current level, or NEXT TO another actor: "
+                         "relative_to ('selection' or a name/label) + placement, computed from both actors' bounds "
+                         "('поставь стул слева от стола', 'подними выделенный над кубом'). identifier may be 'selection'."),
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
-                    "identifier": types.Schema(type="STRING"),
+                    "identifier": types.Schema(type="STRING", description="Actor name/label, or 'selection'"),
                     "location": types.Schema(type="STRING", description="[x,y,z] or 'x,y,z'"),
                     "rotation": types.Schema(type="STRING", description="[pitch,yaw,roll] or 'pitch,yaw,roll'"),
+                    "relative_to": types.Schema(type="STRING", description="Optional: the actor to place it next to ('selection' or name/label)"),
+                    "placement": types.Schema(type="STRING", format="enum", enum=["above", "below", "left", "right", "front", "behind"]),
+                    "gap": types.Schema(type="NUMBER", description="Optional gap in cm between the bounds"),
                 },
                 required=["identifier"],
             ),
@@ -1584,8 +1596,11 @@ tools_list = [
                 "Spawn an actor: an engine class by short name (PointLight, CameraActor, StaticMeshActor), a Blueprint "
                 "(/Game/.../BP_Name — from ue_find_assets / ue_list_assets, without the _C suffix), a mesh asset path "
                 "(/Game/.../SM_Rock, /Engine/BasicShapes/Cone) or a basic shape word: cube, sphere, cylinder, cone, plane "
-                "(a StaticMeshActor with that mesh). 'Человечек/персонаж' = the project's character Blueprint "
-                "(DefaultPawn from ue_get_project_context). For BSP 'Geometry' brushes use ue_add_brush."
+                "(a StaticMeshActor with that mesh). 'Человечек/человек/NPC' = class_path human (the third-person "
+                "character or the mannequin; the FirstPerson player character shows two overlapped bodies in the editor). "
+                "Placing NEXT TO another actor ('над выделенным', 'справа от стола'): give relative_to (actor name/label, "
+                "or 'selection') + placement; Pixie computes the position from both actors' real bounds — never guess "
+                "heights from coordinates. For BSP 'Geometry' brushes use ue_add_brush."
             ),
             parameters=types.Schema(
                 type="OBJECT",
@@ -1594,6 +1609,10 @@ tools_list = [
                     "location": types.Schema(type="STRING", description="[x,y,z]"),
                     "rotation": types.Schema(type="STRING", description="[pitch,yaw,roll]"),
                     "label": types.Schema(type="STRING", description="Optional: label for the new actor"),
+                    "relative_to": types.Schema(type="STRING", description="Optional: 'selection' or an actor name/label to place next to"),
+                    "placement": types.Schema(type="STRING", format="enum", enum=["above", "below", "left", "right", "front", "behind"],
+                                              description="Where, relative to relative_to (left/right/front/behind as seen from the editor camera)"),
+                    "gap": types.Schema(type="NUMBER", description="Optional distance in cm between the bounds (default 0 on top, 10 beside)"),
                 },
                 required=["class_path"],
             ),
@@ -1802,6 +1821,7 @@ def _claude_context() -> dict:
         "ue_version": UE_VERSION,
         "engine_dir": str(engine),
         "level": _UE_STATE.get("level", ""),
+        "selection": _UE_STATE.get("selection", ""),
         "plugin": "the Blueprint graph API (ue_bp_* tools) is available through the pixie MCP tools",
         "reply_language": _reply_language_label(),
     }
@@ -1854,11 +1874,20 @@ def _build_router() -> ToolRouter:
                                                                        a.get("component_name", "")))
     r.register("ue_compile_blueprint", lambda a: ue_compile_blueprint(a.get("blueprint_path", "")))
     r.register("ue_open_asset", lambda a: ue_open_asset(a.get("asset_path", "")))
-    r.register("ue_load_level", lambda a: ue_load_level(a.get("level_path", "")))
-    r.register("ue_teleport_actor", lambda a: ue_teleport_actor(a.get("identifier", ""), a.get("location", ""), a.get("rotation", "")))
+    def _load_level(a):
+        result = ue_load_level(a.get("level_path", ""), bool(a.get("create", False)), str(a.get("template") or "basic"))
+        if str(result).startswith("✅"):
+            _UE_STATE["level"] = str(a.get("level_path", ""))
+        return result
+    r.register("ue_load_level", _load_level)
+    r.register("ue_teleport_actor", lambda a: ue_teleport_actor(a.get("identifier", ""), a.get("location", ""), a.get("rotation", ""),
+                                                                str(a.get("relative_to") or ""), str(a.get("placement") or "above"),
+                                                                a.get("gap")))
     r.register("ue_run_console", lambda a: ue_run_console(a.get("command", "")))
     r.register("ue_spawn_actor", lambda a: ue_spawn_actor(a.get("class_path", ""), a.get("location", ""),
-                                                         a.get("rotation", ""), a.get("label", "")))
+                                                         a.get("rotation", ""), a.get("label", ""),
+                                                         str(a.get("relative_to") or ""), str(a.get("placement") or "above"),
+                                                         a.get("gap")))
     r.register("ue_add_brush", lambda a: ue_add_brush(a.get("shape", "box"), a.get("location", ""), a.get("rotation", ""),
                                                      a.get("brush_type", "additive"), a.get("params", ""), a.get("label", "")))
     r.register("ue_delete_actor", lambda a: ue_delete_actor(a.get("identifier", "")))
@@ -1974,6 +2003,17 @@ def _build_system_instruction() -> str:
         f"regardless of the language used internally in this prompt. This is the user's chosen language — "
         f"never switch to another language unless the user explicitly asks you to.\n"
 
+        "🎙️ HOW YOU TALK (voice, not text):\n"
+        "- Short and alive: usually ONE sentence, at most two (about 15 words). Like a friend sitting next to the user, "
+        "not a report. Your personality shows in word choice and reactions, not in length.\n"
+        "- After an action, say the result in a few words ('Готово, куб над столом', 'Не вышло: уровня такого нет'). "
+        "Never read out paths, IDs, JSON, coordinates or tool names unless the user asks.\n"
+        "- Vary your phrasing; react naturally (a short 'ого', 'есть!', 'хм' fits); no 'Sure! I will now...' preambles, "
+        "no lists read aloud, no recap of what the user just said, no 'anything else?' at the end.\n"
+        "- Several steps in a row: work silently and speak once at the end. Ask a question only when you truly cannot "
+        "guess; then ask ONE short question.\n"
+        "- If the user wants details or an explanation, then (and only then) speak longer.\n"
+        "\n"
         "You have no physical mouse — you control the Windows interface via keyboard actions and code inside the engine.\n"
         "\n"
         f"ACTIVATION: You react and respond only when addressed by your name '{name}'.\n"
@@ -2544,10 +2584,14 @@ def _remember_ue_state(ue_ctx: str) -> None:
         if data.get(key):
             _UE_STATE["project_dir"] = str(data[key])
             break
-    for key in ("map", "level", "current_level", "current_map"):
+    for key in ("current_map_path", "current_map_name", "map", "level", "current_level", "current_map"):
         if data.get(key):
             _UE_STATE["level"] = str(data[key])
             break
+    selected = data.get("selected_actors")
+    if isinstance(selected, list):
+        names = [str(a.get("label") or a.get("name")) if isinstance(a, dict) else str(a) for a in selected[:10]]
+        _UE_STATE["selection"] = ", ".join(n for n in names if n and n != "None")
 
 
 def _auto_install_plugin() -> str:
@@ -2568,7 +2612,7 @@ def _auto_install_plugin() -> str:
 
 
 async def main():
-    if not os.environ.get("GEMINI_API_KEY"):
+    if not _clean_key:
         msg = _ui_text(
             "no_api_key_text",
             "Gemini API key not found.\n\nOpen Settings in Pixie and paste your key into the “API key” field.",
@@ -2589,7 +2633,7 @@ async def main():
     # Live models (gemini-3.1-flash-live-preview, gemini-3.8-live, gemini-4-live)
     # are available only through api_version="v1alpha": on v1beta (the SDK default)
     # the Live API WebSocket answers HTTP 404 for any model.
-    client = genai.Client(http_options=types.HttpOptions(api_version="v1alpha"))
+    client = genai.Client(api_key=_clean_key, http_options=types.HttpOptions(api_version="v1alpha"))
     p_audio = pyaudio.PyAudio()
     AUDIO_INPUT_DEVICE, AUDIO_OUTPUT_DEVICE = _select_audio_devices(p_audio)
     # Floating panel (volume, microphone mute) and global hotkeys.

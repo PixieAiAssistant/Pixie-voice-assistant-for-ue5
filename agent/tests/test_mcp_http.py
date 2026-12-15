@@ -140,6 +140,7 @@ class EndToEndTest(unittest.TestCase):
     def test_claude_call_through_router(self):
         locks = LockManager()
         jobs = JobManager(locks)
+        jobs.is_active_owner = lambda owner: True  # the calls come from a running Claude task
         router = ToolRouter(None, locks, jobs)
         router.register("ue_spawn_actor", lambda a: "✅ spawned " + str(a.get("n")))
         router.register("ue_list_actors", lambda a: "✅ [actors]")

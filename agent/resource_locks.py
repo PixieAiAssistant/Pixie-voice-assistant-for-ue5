@@ -267,7 +267,7 @@ _ASSET_TOOLS = {
     "ue_bp_template": ("blueprint_path",),
     "ue_material_create": ("material_path", "asset_path"),
     "ue_material_edit": ("material_path",),
-    "ue_input": ("action_path", "context_path", "blueprint_path"),
+    "ue_input": ("action_path", "context_path", "blueprint_path", "asset_path"),
 }
 # The whole editor: free-form code and undo can touch anything.
 _EDITOR_TOOLS = {"execute_unreal_python", "ue_undo"}
@@ -285,8 +285,14 @@ def tool_resources(name: str, args: dict | None) -> list[str]:
         return []
     if name == "ue_bp_manage" and action in ("plugin_status", "install_plugin"):
         return []
+    if name == "ue_bp_template" and str(args.get("template") or "").strip().lower() in ("", "list", "help"):
+        return []
     if name in _EDITOR_TOOLS:
         return [] if action == "history" else [EDITOR]
+    if name == "ue_save_level" and _truthy(args.get("save_all")):
+        return [EDITOR]  # saves every modified package, including assets a background task is editing
+    if name == "ue_play":
+        return [LEVEL]
     if name in _LEVEL_TOOLS:
         return [LEVEL]
     if name == "ue_configure_camera":
@@ -304,6 +310,12 @@ def tool_resources(name: str, args: dict | None) -> list[str]:
     if name == "manage_file" and action == "write":
         return [file_key(str(args.get("path") or ""))]
     return []
+
+
+def _truthy(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
 
 
 def terminal_conflict(command: str, owner: str | None = None, manager: LockManager | None = None) -> Conflict | None:

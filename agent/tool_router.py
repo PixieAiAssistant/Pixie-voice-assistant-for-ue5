@@ -32,9 +32,12 @@ DEDUP_TOOLS = {
     "open_app", "open_url", "type_text", "execute_terminal_command", "manage_file", "window_control",
     "ue_spawn_actor", "ue_add_brush", "ue_duplicate_actor", "ue_delete_actor", "ue_undo", "ue_set_property",
     "ue_teleport_actor", "ue_attach_actor", "ue_bp_graph_edit", "ue_material_edit", "ue_input", "ue_bp_template",
-    "claude_delegate",
+    "claude_delegate", "ue_load_level", "ue_play", "ue_save_level",
 }
 DEDUP_WINDOW = 6.0
+UE_DOWN_WINDOW = 12.0   # after "Unreal is not reachable", further UE calls answer at once instead of retrying
+_UE_DOWN_MARKERS = ("ue5 not found", "unreal editor is not running", "connection refused", "connection reset",
+                    "forcibly closed", "timed out waiting for", "no reply from unreal")
 
 
 @dataclass
@@ -52,6 +55,8 @@ class ToolRouter:
         self.undo_title = undo_title
         self._handlers: dict[str, _Handler] = {}
         self._recent: dict[str, tuple[float, str]] = {}
+        self._inflight: dict[str, asyncio.Future] = {}
+        self._ue_down: tuple[float, str] | None = None
         self._seq = 0
         self.on_blocked: Callable[[str, Conflict], None] | None = None
 
@@ -78,10 +83,39 @@ class ToolRouter:
         if name not in DEDUP_TOOLS:
             return None
         hit = self._recent.get(self._key(owner, name, args))
-        if hit and time.monotonic() - hit[0] < DEDUP_WINDOW and hit[1].lstrip().startswith("✅"):
+        if not hit or time.monotonic() - hit[0] >= DEDUP_WINDOW:
+            return None
+        if hit[1].lstrip().startswith("✅"):
             return ("✅ Already done a second ago: repeated call skipped, nothing was run a second time. "
                     "Do not repeat the action and do not say the answer again. Previous result: " + hit[1][:300])
+        if hit[1].lstrip().startswith(("❌", "⛔")):
+            return ("❌ This exact call failed a few seconds ago, so it was NOT run again. Do not retry it unchanged: "
+                    "tell the user once what went wrong, or change the arguments. Previous result: " + hit[1][:300])
         return None
+
+    @staticmethod
+    def _is_ue_tool(name: str) -> bool:
+        return name.startswith("ue_") or name == "execute_unreal_python"
+
+    def _ue_unreachable(self, name: str) -> str | None:
+        if not self._is_ue_tool(name) or self._ue_down is None:
+            return None
+        since, text = self._ue_down
+        if time.monotonic() - since >= UE_DOWN_WINDOW:
+            self._ue_down = None
+            return None
+        return ("❌ Unreal Editor is not reachable right now (it was closed or crashed seconds ago), so nothing was run. "
+                "Tell the user ONCE, in one short sentence, and do not retry or repeat your previous answer until they "
+                "say the editor is open again. Details: " + text[:200])
+
+    def _note_ue_health(self, name: str, result: str) -> None:
+        if not self._is_ue_tool(name):
+            return
+        low = result.lower()
+        if result.lstrip().startswith("❌") and any(m in low for m in _UE_DOWN_MARKERS):
+            self._ue_down = (time.monotonic(), result)
+        elif result.lstrip().startswith("✅"):
+            self._ue_down = None
 
     def _remember(self, owner: str, name: str, args: dict, result: str) -> None:
         if name not in DEDUP_TOOLS:
@@ -126,14 +160,54 @@ class ToolRouter:
                 "Do not touch it; finish the rest of your task and mention this in your summary.")
 
     # ------------------------------------------------------------------ dispatch
+    def _owner_gone(self, owner: str) -> bool:
+        """A background task's call that arrives after the task ended (a late MCP request)."""
+        if owner == PIXIE or self.jobs is None or not hasattr(self.jobs, "is_active_owner"):
+            return False
+        return not self.jobs.is_active_owner(owner)
+
+    def _release_transient(self, transient: str) -> None:
+        self.locks.release(transient)
+        if self.jobs is not None:
+            self.jobs._schedule()
+
     async def dispatch(self, name: str, args: dict | None, owner: str = PIXIE) -> str:
         args = dict(args or {})
         handler = self._handlers.get(name)
         if handler is None:
             return f"Unknown tool: {name}"
+        if self._owner_gone(owner):
+            return f"❌ Refused: background task {owner} has already finished; this late call was not run."
         dup = self._duplicate(owner, name, args)
         if dup is not None:
             return dup
+        key = self._key(owner, name, args) if name in DEDUP_TOOLS else None
+        running = self._inflight.get(key) if key else None
+        if running is not None:
+            # The Live model re-sent a call that is still running (typical after a reconnect): wait for it.
+            previous = await asyncio.shield(running)
+            return ("✅ This exact call was already running; it was not started twice. Do not repeat the action "
+                    "or the answer. Its result: " + str(previous)[:300])
+        down = self._ue_unreachable(name)
+        if down is not None:
+            return down
+        future = asyncio.get_running_loop().create_future() if key else None
+        if key:
+            self._inflight[key] = future
+        try:
+            result = await self._dispatch(handler, name, args, owner)
+        except BaseException:
+            if future is not None and not future.done():
+                future.set_result("❌ interrupted")
+            raise
+        finally:
+            if key and self._inflight.get(key) is future:
+                self._inflight.pop(key, None)
+        if future is not None and not future.done():
+            future.set_result(result)
+        return result
+
+    async def _dispatch(self, handler: "_Handler", name: str, args: dict, owner: str) -> str:
 
         resources = resource_locks.tool_resources(name, args)
         transient = None
@@ -158,8 +232,11 @@ class ToolRouter:
         elif owner != PIXIE and resources:
             title = f"Claude task #{owner.split(':', 1)[-1]}: {name}"
         token = self.undo_title.set(title) if self.undo_title is not None else None
+        # A worker thread cannot be cancelled: it releases Pixie's transient lock itself when the edit really ends,
+        # so a cancelled call (reconnect, stop) does not open its zone to Claude while Unreal is still being changed.
+        thread_owned = bool(transient) and handler.mode == "thread"
         try:
-            result = await self._call(handler, args)
+            result = await self._call(handler, args, transient if thread_owned else None)
         except Exception as exc:  # a tool must never crash the session
             result = f"❌ {name}: Pixie internal error: {exc}"
         finally:
@@ -168,11 +245,12 @@ class ToolRouter:
                     self.undo_title.reset(token)
                 except ValueError:  # the task was cancelled and is being closed in another context
                     pass
-            if transient:
-                self.locks.release(transient)
-                if self.jobs is not None:
-                    self.jobs._schedule()
+            if transient and not thread_owned:
+                self._release_transient(transient)
+            if owner != PIXIE and resources and self._owner_gone(owner):
+                self.locks.release(owner)  # the task ended while this call ran: no orphan locks
         result = str(result)
+        self._note_ue_health(name, result)
         self._remember(owner, name, args, result)
         if entry is not None or (owner == PIXIE and self.journal is not None):
             self.journal.finish(entry, result)
@@ -186,13 +264,20 @@ class ToolRouter:
                 result = "\n".join(notes) + "\n" + result
         return result
 
-    async def _call(self, handler: _Handler, args: dict) -> Any:
+    async def _call(self, handler: _Handler, args: dict, release: str | None = None) -> Any:
         if handler.mode == "async":
             return await handler.fn(args)
         if handler.mode == "inline":
             value = handler.fn(args)
             return await value if isinstance(value, Awaitable) else value
-        return await asyncio.to_thread(handler.fn, args)
+
+        def work():
+            try:
+                return handler.fn(args)
+            finally:
+                if release:
+                    self._release_transient(release)
+        return await asyncio.to_thread(work)
 
     def call_from_thread(self, loop: asyncio.AbstractEventLoop, name: str, args: dict, owner: str,
                          timeout: float = 900.0) -> str:

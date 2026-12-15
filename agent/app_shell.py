@@ -371,11 +371,20 @@ class Dashboard(ctk.CTk):
                "not_logged_in": "claude_status_not_logged_in", "ready": "claude_status_ready",
                "api_billing": "claude_status_api_billing"}.get(status.code, "claude_status_not_installed")
         color = theme.COLOR_SUCCESS if status.code == "ready" else theme.COLOR_TEXT_DIM
+        # While the install/sign-in window is open, keep saying so: re-showing "not installed" on every poll
+        # looked like the button did nothing.
+        waiting = status.code in ("not_installed", "not_logged_in") and time.time() < self._claude_poll_until
+        if waiting:
+            key, color = "claude_waiting_console", theme.ACCENT
+        elif status.code not in ("not_installed", "not_logged_in"):
+            self._claude_poll_until = 0.0
         self.claude_status_label.configure(text=_loc(key, self._lang), text_color=color)
         self.claude_btn.pack_forget()
         action = {"not_installed": "claude_install_btn", "not_logged_in": "claude_login_btn"}.get(status.code)
         if action:
-            self.claude_btn.configure(text=_loc(action, self._lang))
+            recently = time.time() - getattr(self, "_claude_clicked_at", 0.0) < 20
+            self.claude_btn.configure(text=_loc(action, self._lang),
+                                      state="disabled" if waiting and recently else "normal")
             self.claude_status_label.pack_configure(pady=(4, 4))
             self.claude_btn.pack(fill="x", padx=16, pady=(4, 14))
         else:
@@ -387,11 +396,17 @@ class Dashboard(ctk.CTk):
         status = self._claude_state
         if status is None:
             return
+        opened = False
         if status.code == "not_installed":
-            claude_agent.open_install_console()
+            opened = claude_agent.open_install_console()
         elif status.code == "not_logged_in" and status.cli:
-            claude_agent.open_login_console(status.cli)
-        self._claude_poll_until = time.time() + 300
+            opened = claude_agent.open_login_console(status.cli)
+        if not opened:
+            self.claude_status_label.configure(text="PowerShell could not be started.", text_color=theme.COLOR_TEXT_DIM)
+            return
+        self._claude_clicked_at = time.time()
+        self.claude_btn.configure(state="disabled")
+        self._claude_poll_until = time.time() + 600
         self.claude_status_label.configure(text=_loc("claude_waiting_console", self._lang))
         self.after(CLAUDE_POLL_MS, lambda: self._refresh_claude(use_cache=False))
 

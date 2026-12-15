@@ -126,7 +126,7 @@ def fall_damage(args: dict) -> Plan:
             link("br2.then", "seth.execute"), link("floor.ReturnValue", "seth." + health),
         ]
         last = "seth.then"
-    if args.get("print_debug", True) not in (False, "false", "0", 0):
+    if str(args.get("print_debug", True)).strip().lower() not in ("false", "0", "no", "off"):
         ops += [add("pr", "call_function", (1600, 600), function="KismetSystemLibrary.PrintString",
                     pins={"InString": "Fall damage!"}), link(last, "pr.execute")]
     plan.ops = ops
@@ -317,6 +317,7 @@ def ue_bp_template(args: dict, tools: Any = None) -> str:
 
     created_vars: list[str] = []
     created_comps: list[str] = []
+    warnings: list[str] = []
 
     def rollback() -> None:
         for var in reversed(created_vars):
@@ -336,7 +337,9 @@ def ue_bp_template(args: dict, tools: Any = None) -> str:
         for prop, value in (comp.get("properties") or {}).items():
             set_prop = getattr(tools, "set_component_default", None)
             if set_prop is not None:
-                set_prop(bp, comp["name"], prop, value)
+                got = str(set_prop(bp, comp["name"], prop, value) or "")
+                if _failed(got):
+                    warnings.append(f"{comp['name']}.{prop} kept its default ({got[:160]})")
 
     for var in plan.variables:
         if var["name"].lower() in existing_vars:
@@ -354,11 +357,19 @@ def ue_bp_template(args: dict, tools: Any = None) -> str:
         return (f"❌ Template '{name}' not applied, the Blueprint is unchanged (rolled back). Plugin said: {res}\n"
                 "Fix: if a name is wrong for this Blueprint (e.g. it is not a Character), build the logic by hand with "
                 "ue_bp_find_nodes + ue_bp_graph_edit, or delegate it.")
-    head = "✅" if res.lstrip().startswith("✅") else "⚠️"
+    head = "✅" if res.lstrip().startswith("✅") and not warnings else "⚠️"
     added = []
     if created_vars:
         added.append("variables " + ", ".join(created_vars))
     if created_comps:
         added.append("components " + ", ".join(created_comps))
     extra = f" Added {'; '.join(added)}." if added else ""
+    if warnings:
+        extra += " Not set: " + "; ".join(warnings) + "."
+    if "not compile" in res.lower() or "does not compile" in res.lower():
+        extra += (" The graph was added but the Blueprint does NOT compile yet: fix the reported node (or ue_undo once "
+                  "to remove the graph part) before playing.")
+    undo_steps = 1 + len(created_vars) + len(created_comps)
+    if undo_steps > 1:
+        extra += f" Voice undo removes it all at once; with Ctrl+Z in the editor it is {undo_steps} steps."
     return f"{head} Template '{name}' applied to {bp}: {plan.title}.{extra}\n{res}"

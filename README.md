@@ -77,7 +77,7 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 ### Unreal Engine setup
 
 1. In the editor, open **Edit → Project Settings → Plugins → Python** and enable **Remote Execution**. Then restart the editor.
-2. That's it: Pixie installs **PixieBridge** into your project's `Plugins` folder by itself as soon as it knows the project (the **Unreal Engine** card follows the project's engine version; there is no button to press). If the editor has an older plugin loaded, the card waits and installs the update when the editor closes. If this Pixie build has no plugin for your engine version, the card says so and nothing is touched. You need the plugin you need it for Blueprint graphs, Enhanced Input nodes and undo history. Without the plugin, Pixie still handles actors, assets, properties and simple Blueprint changes. If you ask for something that needs the plugin, it tells you.
+2. That's it: Pixie installs **PixieBridge** into your project's `Plugins` folder by itself as soon as it knows the project (the **Unreal Engine** card follows the project's engine version; there is no button to press). If the editor has an older plugin loaded, the card waits and installs the update when the editor closes. If this Pixie build has no plugin for your engine version, the card says so and nothing is touched. You need the plugin for Blueprint graphs, Enhanced Input nodes and undo history. Without the plugin, Pixie still handles actors, assets, properties and simple Blueprint changes. If you ask for something that needs the plugin, it tells you.
 
 ### Requirements
 
@@ -110,6 +110,17 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "What does the design doc say about enemy health?"
 > "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
 > "Ask Claude to write a C++ health component for the hero." *(runs in the background; keep talking to Pixie)*
+
+## What's new in 1.3.5
+
+* **New levels by voice:** "make a new level" creates and opens one (basic, empty or open world template). Switching levels no longer crashes the editor with "World Memory Leaks": Pixie's scripts no longer keep references to the old level's actors.
+* **Placing next to things:** "put a sphere on top of the selected cube" or "move the chair to the left of the table" uses the real size of both objects, with left and right as you see them in the viewport.
+* **Human figures:** "spawn a human" places the third-person character or the mannequin, not the first-person character that shows two overlapped bodies in the editor.
+* **Fall damage template works on Characters**, overlap events of components are found when asked as plain events, and vector values like `[0,0,1800]` are accepted.
+* **Shorter, livelier replies:** one or two sentences, and every personality was tuned to match.
+* **After an editor crash** Pixie says once that Unreal is not responding instead of repeating the last action and answer.
+* **Claude:** Pixie asks before handing work to Claude, the engine folder is read-only for it, and your Gemini key is never passed to it or to terminal commands. The Claude Code install window now shows what it is doing.
+* **Fixes:** safe rollback of Blueprint edits in headless runs, background task cancel and lock races, damaged config values, unit tests in the release build.
 
 ## What's new in 1.3.4
 

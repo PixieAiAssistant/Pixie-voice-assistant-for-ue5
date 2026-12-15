@@ -43,6 +43,7 @@ class RouterTest(unittest.TestCase):
         self.journal = FakeJournal()
         self.title = contextvars.ContextVar("t", default=None)
         self.r = ToolRouter(self.journal, self.locks, self.jobs, self.title)
+        self.jobs.is_active_owner = lambda owner: True  # "claude:N" calls below come from running tasks
         self.calls = []
 
         def spawn(args):
@@ -71,10 +72,15 @@ class RouterTest(unittest.TestCase):
         res = run(self.r.dispatch("open_app", {"name": "a"}))
         self.assertIn("Already done", res)
         self.assertIn("✅", run(self.r.dispatch("open_app", {"name": "b"})))
-        # A failed call is not deduplicated.
-        self.r.register("ue_delete_actor", lambda a: "❌ nope")
+        # A failed call repeated unchanged is not run again (the Live model loops on errors), but says why.
+        attempts = []
+        self.r.register("ue_delete_actor", lambda a: attempts.append(1) or "❌ nope")
         run(self.r.dispatch("ue_delete_actor", {"n": 1}))
-        self.assertEqual(run(self.r.dispatch("ue_delete_actor", {"n": 1})), "❌ nope")
+        again = run(self.r.dispatch("ue_delete_actor", {"n": 1}))
+        self.assertIn("NOT run again", again)
+        self.assertIn("❌ nope", again)
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(run(self.r.dispatch("ue_delete_actor", {"n": 2})), "❌ nope", "other arguments do run")
         # Dedup is per owner: Claude may repeat what Pixie just did.
         self.assertEqual(run(self.r.dispatch("open_app", {"name": "a"}, owner="claude:1")), "✅ opened")
 

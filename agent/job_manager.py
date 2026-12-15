@@ -126,6 +126,7 @@ class JobManager:
             self._jobs[job.id] = job
             if conflict is not None:
                 job.add_progress(f"waiting: {conflict.describe()}")
+            self._prune()
         self._emit(job)
         self._schedule()
         return job
@@ -138,10 +139,38 @@ class JobManager:
             self._next_id += 1
             job.proc = proc
             self._jobs[job.id] = job
-            self.locks.acquire(job.owner, job.resources, title)
+            # The process is already running, so it cannot wait in the queue: a busy zone is only noted.
+            conflict = self.locks.acquire(job.owner, job.resources, title)
+            if conflict is not None:
+                job.add_progress(f"started without its lock: {conflict.describe()}")
             self._start(job)
+            self._prune()
         self._emit(job)
         return job
+
+    def _prune(self, keep: int = 100) -> None:
+        """Forgets the oldest finished jobs so a long session does not grow without limit."""
+        done = sorted((j for j in self._jobs.values() if j.state in FINAL_STATES), key=lambda j: j.id)
+        for job in done[:max(0, len(done) - keep)]:
+            self._jobs.pop(job.id, None)
+
+    def attach_process(self, job: Job, proc: subprocess.Popen) -> bool:
+        """Registers the job's process. False (and the process is killed) if the job was cancelled meanwhile."""
+        with self._lock:
+            job.proc = proc
+            cancelled = job.cancel_requested
+        if cancelled:
+            kill_tree(proc)
+        return not cancelled
+
+    def is_active_owner(self, owner: str) -> bool:
+        """True while the job behind a lock owner ("claude:3") is queued or running."""
+        kind, _, raw = str(owner or "").partition(":")
+        try:
+            job = self._jobs.get(int(raw))
+        except ValueError:
+            return False
+        return job is not None and job.kind == kind and job.active
 
     def _running(self, kind: str) -> int:
         return sum(1 for j in self._jobs.values() if j.kind == kind and j.state == "running")
@@ -201,8 +230,12 @@ class JobManager:
 
     # ------------------------------------------------------------------ control / queries
     def cancel(self, job_id: int) -> str:
+        try:
+            job_id = int(str(job_id).strip().lstrip("#"))
+        except (TypeError, ValueError):
+            return f"❌ No background task #{job_id}: task_id is the number from background_tasks action=list."
         with self._lock:
-            job = self._jobs.get(int(job_id))
+            job = self._jobs.get(job_id)
             if job is None:
                 return f"❌ No background task #{job_id}."
             if job.state in FINAL_STATES:

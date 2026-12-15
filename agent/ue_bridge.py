@@ -69,19 +69,39 @@ if __pixie_tx_failed is not None:
 '''
 
 
+# Every script runs in its OWN namespace that is emptied afterwards. Remote Execution runs code in the editor's
+# shared __main__, so variables like `actor = ...` used to stay there between calls: Python then held actors of
+# the current world, and loading another level crashed the editor with "World Memory Leaks" (EditorServer.cpp).
+_ISOLATED_RUNNER = """
+def __pixie_isolated(__pixie_src):
+    __pixie_ns = {"__name__": "__pixie__", "__builtins__": __builtins__}
+    try:
+        exec(compile(__pixie_src, "<pixie>", "exec"), __pixie_ns)
+    finally:
+        __pixie_ns.clear()
+"""
+
+
 def build_remote_script(script_body: str, transact: bool | None = None) -> str:
-    """The full text sent to Unreal: helpers + (if needed) an undoable transaction.
+    """The full text sent to Unreal: helpers + (if needed) an undoable transaction, run in an isolated namespace.
     The tests run this same text inside the editor, so the logic is shared."""
     title = UNDO_TITLE.get() if transact is not False else None
     if title and (transact or not _needs_plain_run(script_body)):
         script_body = _wrap_in_transaction(script_body, title)
-    return (
+    inner = (
         "import unreal\n"
         "import json\n"
         "import warnings\n"
         "warnings.filterwarnings('ignore')\n"
         f"{PIXIE_COMMON_HELPERS}\n"
         f"{script_body}\n"
+    )
+    return (
+        f"{_ISOLATED_RUNNER}\n"
+        "try:\n"
+        f"    __pixie_isolated({inner!r})\n"
+        "finally:\n"
+        "    del __pixie_isolated\n"
     )
 
 
@@ -160,7 +180,7 @@ class UEBridge:
         if not nodes:
             remote.stop()
             raise RuntimeError(
-                "UE5 not found. Enable Python Remote Execution in the project settings "
+                "UE5 not found: Unreal Editor is not running (closed or crashed), or Python Remote Execution is off "
                 "(Edit → Project Settings → Plugins → Python → Enable Remote Execution)."
             )
 

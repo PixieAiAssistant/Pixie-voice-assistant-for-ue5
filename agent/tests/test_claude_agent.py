@@ -31,7 +31,11 @@ class AuthStatusTest(unittest.TestCase):
         self.assertEqual(ca.parse_auth_status(0, '{"authMethod": "none"}'), (False, "none"))
         self.assertEqual(ca.parse_auth_status(0, "Logged in"), (True, ""))
         self.assertEqual(ca.parse_auth_status(1, "not logged in"), (False, ""))
-        self.assertEqual(ca.parse_auth_status(0, "{broken json"), (True, ""))
+        # No usable JSON and no explicit "logged in": not trusted (an unknown CLI answer is not a sign-in).
+        self.assertEqual(ca.parse_auth_status(0, "{broken json"), (False, ""))
+        self.assertEqual(ca.parse_auth_status(0, ""), (False, ""))
+        self.assertEqual(ca.parse_auth_status(0, "You are logged out"), (False, ""))
+        self.assertEqual(ca.parse_auth_status(0, '{"something": 1}'), (False, ""))
 
     def test_check_status_codes(self):
         cli = sys.executable  # any existing file

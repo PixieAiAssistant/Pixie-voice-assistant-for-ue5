@@ -84,7 +84,8 @@ def is_model_unavailable_error(text: str) -> bool:
 
 
 BASE_DIR = get_base_dir()
-CONFIG_PATH = BASE_DIR / "config.json"
+# PIXIE_CONFIG_PATH: tests (and the in-editor plugin tests) point Pixie at a throw-away config.
+CONFIG_PATH = Path(os.environ["PIXIE_CONFIG_PATH"]) if os.environ.get("PIXIE_CONFIG_PATH") else BASE_DIR / "config.json"
 
 DEFAULTS: dict[str, Any] = {
     "gemini_api_key": "",
@@ -186,7 +187,13 @@ def _clean_key(value: Any) -> str:
 def _migrate(data: dict[str, Any]) -> bool:
     """One-time upgrades of an existing config. Returns True if something changed."""
     changed = False
-    version = int(data.get("config_version") or 1)
+    try:
+        version = int(str(data.get("config_version") or 1).strip().lstrip("vV") or 1)
+    except (TypeError, ValueError):
+        version = 1  # a hand-edited / damaged value: migrate again (the steps are idempotent)
+    if version >= 2 and data.get("config_version") != version:
+        data["config_version"] = version  # "v2" / "2" -> 2
+        changed = True
     if version < 2:
         if not data.get("live_model_user_set") and data.get("live_model") in _OLD_DEFAULT_MODELS:
             data["live_model"] = DEFAULT_LIVE_MODEL
