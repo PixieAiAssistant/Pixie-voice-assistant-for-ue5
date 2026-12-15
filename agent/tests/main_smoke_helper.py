@@ -1,0 +1,126 @@
+"""Imports main.py with stand-ins for the hardware/cloud libraries and prints a JSON report.
+
+Run by test_main_smoke in a separate process (main.py installs global hooks at import).
+Third-party modules that are not installed are replaced by permissive stubs; google.genai.types gets
+small record classes so the tool declarations keep their names and schemas.
+"""
+
+import ctypes
+import importlib.abc
+import importlib.machinery
+import json
+import sys
+import types
+from unittest import mock
+
+import _boot  # noqa: F401  (agent on sys.path, config.json redirected, licensing offline)
+
+try:
+    ctypes.windll.user32.MessageBoxW = lambda *a, **k: 0  # never block the test on an error dialog
+except Exception:
+    pass
+
+
+class _Record:
+    def __init__(self, *args, **kwargs):
+        self.__dict__.update(kwargs)
+
+    def __getattr__(self, name):
+        return None
+
+    @classmethod
+    def from_text(cls, text=""):
+        return cls(text=text)
+
+
+genai_types = types.ModuleType("google.genai.types")
+genai_types.__getattr__ = lambda name: type(name, (_Record,), {})
+genai = types.ModuleType("google.genai")
+genai.types = genai_types
+genai.Client = mock.MagicMock()
+google = types.ModuleType("google")
+google.__path__ = []
+google.genai = genai
+sys.modules.update({"google": google, "google.genai": genai, "google.genai.types": genai_types})
+
+
+class _StubModule(types.ModuleType):
+    __path__ = []
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        value = mock.MagicMock(name=f"{self.__name__}.{name}")
+        setattr(self, name, value)
+        return value
+
+
+class _StubFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Last resort: a module nobody else can import becomes a stub (pyaudio, mss, PIL, ...)."""
+    stubbed = []
+
+    def find_spec(self, fullname, path, target=None):
+        if fullname.split(".")[0] in {"pyaudio", "mss", "pyperclip", "PIL", "pypdf", "pyautogui", "customtkinter",
+                                      "keyboard", "pycaw", "comtypes", "win32gui", "win32con", "win32api", "psutil",
+                                      "numpy", "dotenv", "requests", "pystray", "sounddevice", "websockets"}:
+            return importlib.machinery.ModuleSpec(fullname, self)
+        return None
+
+    def create_module(self, spec):
+        self.stubbed.append(spec.name)
+        return _StubModule(spec.name)
+
+    def exec_module(self, module):
+        pass
+
+
+def _really_missing(name):
+    try:
+        return importlib.util.find_spec(name) is None
+    except (ImportError, ValueError):
+        return True
+
+
+import importlib.util  # noqa: E402
+
+finder = _StubFinder()
+sys.meta_path.append(finder)
+
+report = {}
+sys.argv = ["main.py", "--agent"]
+try:
+    import main  # noqa: E402
+except SystemExit as exc:
+    report["error"] = f"SystemExit {exc.code}"
+except BaseException as exc:  # report everything
+    import traceback
+    report["error"] = "".join(traceback.format_exception(exc))
+else:
+    decls = main.tools_list[0].function_declarations
+    names = [d.name for d in decls]
+    report["declared"] = names
+    report["duplicates"] = sorted({n for n in names if names.count(n) > 1})
+    report["registered"] = sorted(main.ROUTER.names())
+    report["missing_handler"] = sorted(set(names) - main.ROUTER.names())
+    report["handler_without_declaration"] = sorted(main.ROUTER.names() - set(names) - {"gdd_search"})
+    report["mcp_tools"] = [t["name"] for t in main.MCP_TOOLS]
+    report["mcp_schema_types"] = sorted({t["inputSchema"].get("type", "?") for t in main.MCP_TOOLS})
+    report["system_instruction_has_delegation"] = "claude_delegate" in main.SYSTEM_INSTRUCTION
+    report["system_instruction_has_templates"] = "ue_bp_template" in main.SYSTEM_INSTRUCTION
+    low = main.SYSTEM_INSTRUCTION.lower()
+    report["install_button_mentions"] = low.count("install plugin button") + low.count("press install plugin")
+    report["model"] = main.load_config().get("live_model")
+    import asyncio
+    ctx = main._claude_context()
+    report["claude_context_keys"] = sorted(ctx)
+    res = asyncio.run(main.ROUTER.dispatch("background_tasks", {"action": "list"}))
+    report["background_tasks_list"] = res
+    res = asyncio.run(main.ROUTER.dispatch("ue_bp_template", {"template": "list"}))
+    report["template_list_ok"] = res.startswith("✅ Blueprint templates")
+    res = asyncio.run(main.ROUTER.dispatch("no_such_tool", {}))
+    report["unknown"] = res
+report["stubbed"] = sorted(set(m.split(".")[0] for m in finder.stubbed))
+sys.stdout.write("\n@@REPORT@@" + json.dumps(report, ensure_ascii=False) + "\n")
+sys.stdout.flush()
+import os  # noqa: E402
+os._exit(0)  # skip main's atexit/threads

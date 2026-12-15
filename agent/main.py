@@ -177,7 +177,8 @@ try:
 except Exception:
     pass
 
-from config_loader import load_config, resolve_live_model, BASE_DIR as CONFIG_BASE_DIR
+from config_loader import (load_config, resolve_live_model, fallback_live_model, is_model_unavailable_error,
+                           api_key as _config_api_key, BASE_DIR as CONFIG_BASE_DIR)
 import licensing
 
 # ---------- Handling the pixie://license/<KEY> protocol from the launch arguments ----------
@@ -423,7 +424,7 @@ APP_CONFIG = load_config()
 # If the user has not finished setup yet (or no API key is set), show
 # the animated wizard (customtkinter): theme, API key, name/voice/personality, UE project, GDD.
 # The user does not need to open a console or edit config.json by hand.
-if not APP_CONFIG.get("onboarding_complete") or not APP_CONFIG.get("gemini_api_key"):
+if not APP_CONFIG.get("onboarding_complete") or not _config_api_key(APP_CONFIG):
     try:
         from onboarding import run_onboarding
         APP_CONFIG = run_onboarding(edit_mode=False)
@@ -465,10 +466,10 @@ except Exception:
     APP_LANGUAGE_CODE = "en-US"
     APP_SPEECH_LANGUAGE_CODE = "en-US"
     APP_LANGUAGE_LABEL = "English"
-if APP_CONFIG.get("gemini_api_key"):
-    # Strict API key cleanup before putting it into the environment
-    _raw_key = APP_CONFIG["gemini_api_key"]
-    _clean_key = _raw_key.strip().split("\n")[0].strip()
+# The key comes from the GEMINI_API_KEY environment variable if it is set, otherwise from config.json
+# (stored encrypted with Windows DPAPI, see config_loader). It is never written to logs.
+_clean_key = _config_api_key(APP_CONFIG)
+if _clean_key:
     os.environ.setdefault("GEMINI_API_KEY", _clean_key)
 
 # ---------- PROXY: HTTP_PROXY / HTTPS_PROXY ----------
@@ -985,6 +986,13 @@ from ue_tools import (
 )
 
 import ue_blueprint_tools
+import ue_bp_templates
+import claude_agent
+import claude_tools
+import resource_locks
+from job_manager import jobs
+from tool_router import ToolRouter
+from pixie_mcp_http import McpServer, declaration_to_tool
 import ue_material_tools
 import ue_input_tools
 import ue_versions
@@ -1228,6 +1236,9 @@ def manage_file(action: str, path: str, content: str = "") -> str:
         return "?"
     except Exception as e: return f"Error: {str(e)}"
 
+TERMINAL_QUICK_TIMEOUT = 5
+
+
 def execute_terminal_command(command: str) -> str:
     logger.info("Terminal command: %s", command)
     reason = terminal_block_reason(command)
@@ -1247,10 +1258,25 @@ def execute_terminal_command(command: str) -> str:
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         try:
-            out, _ = proc.communicate(timeout=3)
+            out, _ = proc.communicate(timeout=TERMINAL_QUICK_TIMEOUT)
         except subprocess.TimeoutExpired:
-            logger.info("Process (PID %d) still running after 3s — keeping alive", proc.pid)
-            return f"✅ Started (PID: {proc.pid})"
+            # Not finished quickly: it keeps running as a background job; its output is kept and a note
+            # reaches the model when it ends (a GUI program simply stays a quiet job until it is closed).
+            logger.info("Process (PID %d) still running after %ss: moved to background jobs", proc.pid,
+                        TERMINAL_QUICK_TIMEOUT)
+
+            def _wait(job, _proc=proc):
+                rest, _ = _proc.communicate()
+                rest = (rest or "").strip()
+                if len(rest) > 4000:
+                    rest = rest[-4000:]
+                job.add_progress(rest.splitlines()[-1] if rest else "")
+                return _proc.returncode == 0, f"exit code {_proc.returncode}. {rest}".strip()
+
+            job = jobs.adopt("shell", command, proc, _wait, announce=False)
+            return (f"✅ Started and still running (PID {proc.pid}) as background command #{job.id}. "
+                    "If it is a program window, it is open now. For a long CLI task its output will come as a "
+                    "note when it finishes (or ask background_tasks). Do not run it again.")
 
         out = (out or "").strip()
         if len(out) > 4000:
@@ -1722,10 +1748,11 @@ tools_list = [
             ),
         ),
         types.FunctionDeclaration(name="manage_file", description="Read, write or list files on disk. action: write (create/overwrite a file with content), read, list (folder listing). For writing code/python scripts, text files, configs.", parameters=types.Schema(type="OBJECT", properties={"action": types.Schema(type="STRING", description="write | read | list"), "path": types.Schema(type="STRING", description="Full path to the file or folder"), "content": types.Schema(type="STRING", description="Only for write: the file content")}, required=["action", "path"])),
-        types.FunctionDeclaration(name="execute_terminal_command", description="Run a command in the Windows system terminal (cmd). Quick CLI commands (dir, echo, git status, python -c) return their output. For GUI apps (notepad, explorer, browser) and long CLI tasks it starts them and returns the PID right away without blocking the agent (3 s timeout).", parameters=types.Schema(type="OBJECT", properties={"command": types.Schema(type="STRING", description="Command to run in cmd.exe (shell). Give the full path if needed.")}, required=["command"])),
+        types.FunctionDeclaration(name="execute_terminal_command", description="Run a command in the Windows system terminal (cmd). Quick CLI commands (dir, echo, git status, python -c) return their output. For GUI apps (notepad, explorer, browser) and long CLI tasks it starts them and returns after 5 s without blocking you: a long task keeps running as a background command and its output arrives as a note when it ends.", parameters=types.Schema(type="OBJECT", properties={"command": types.Schema(type="STRING", description="Command to run in cmd.exe (shell). Give the full path if needed.")}, required=["command"])),
         *ue_blueprint_tools.build_declarations(types),
         *ue_material_tools.build_declarations(types),
         *ue_input_tools.build_declarations(types),
+        *claude_tools.build_declarations(types),
     ])
 ]
 
@@ -1741,6 +1768,183 @@ def _gdd_declaration():
             required=["query"],
         ),
     )
+
+# ---------- TOOL ROUTER: name → handler (one place for Pixie and Claude) ----------
+def _i(value, default):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+# What the user's Unreal looked like at startup (filled in main(); used to brief Claude).
+_UE_STATE: dict = {}
+_MCP: "McpServer | None" = None
+
+
+def _reply_language_label() -> str:
+    try:
+        from presets import UI_LANGUAGES as _L
+        label = _L.get(load_config().get("language", "en"), {}).get("label", "English")
+        return label.split(" ", 1)[-1]
+    except Exception:
+        return "English"
+
+
+def _claude_context() -> dict:
+    """Everything Claude needs about the project, gathered without asking the user."""
+    cfg = load_config()
+    up = ue_versions.find_uproject(cfg.get("ue_project_path")) or ue_versions.find_uproject(_UE_STATE.get("project_file"))
+    engine = ue_versions.installed_engines().get(UE_VERSION) or cfg.get("ue_engine_path") or ""
+    return {
+        "project_file": str(up) if up else _UE_STATE.get("project_file", ""),
+        "project_dir": str(up.parent) if up else _UE_STATE.get("project_dir", ""),
+        "ue_version": UE_VERSION,
+        "engine_dir": str(engine),
+        "level": _UE_STATE.get("level", ""),
+        "plugin": "the Blueprint graph API (ue_bp_* tools) is available through the pixie MCP tools",
+        "reply_language": _reply_language_label(),
+    }
+
+
+def _build_router() -> ToolRouter:
+    r = ToolRouter(journal=journal, lock_manager=resource_locks.locks, job_manager=jobs, undo_title=UNDO_TITLE)
+    inline = "inline"
+    # Windows (quick, run on the loop like before)
+    r.register("focus_window", lambda a: focus_window(a.get("title_part", a.get("window_class", ""))), inline)
+    r.register("type_text", lambda a: type_text(str(a.get("text", "")), str(a.get("window", ""))), inline)
+    r.register("open_app", lambda a: win_apps.open_app(a.get("name", "")))
+    r.register("open_url", lambda a: win_apps.open_url(a.get("url", "")), inline)
+    r.register("press_key", lambda a: press_key(str(a.get("key", ""))), inline)
+    r.register("pixie_audio", lambda a: pixie_audio_tool(a.get("action", "status"), a.get("value")), inline)
+    r.register("minimize_current_window", lambda a: minimize_current_window(), inline)
+    r.register("close_current_window", lambda a: close_current_window(), inline)
+    r.register("close_window_by_name", lambda a: close_window_by_name(a.get("name", "")), inline)
+    r.register("show_desktop", lambda a: show_desktop(), inline)
+    r.register("window_control", lambda a: window_control(a.get("action", ""), a.get("name", "")), inline)
+    r.register("manage_file", lambda a: manage_file(a.get("action", ""), a.get("path", ""), a.get("content", "")))
+    r.register("execute_terminal_command", lambda a: execute_terminal_command(str(a.get("command", ""))))
+    r.register("gdd_search", lambda a: gdd.search(a.get("query", ""), _i(a.get("limit"), 3)), inline)
+    # Unreal (blocking calls through the bridge: run in worker threads)
+    r.register("ue_list_actors", lambda a: ue_list_actors(a.get("query", ""), a.get("class_filter", ""), _i(a.get("limit"), 40)))
+    r.register("ue_find_actors", lambda a: ue_find_actors(a.get("name_part", ""), a.get("label_part", ""), a.get("class_part", "")))
+    r.register("ue_get_actor_info", lambda a: ue_get_actor_info(a.get("identifier", ""), a.get("properties", "")))
+    r.register("ue_select_actors", lambda a: ue_select_or_focus(a.get("identifiers", ""), a.get("focus", False)))
+    r.register("ue_focus_actors", lambda a: ue_focus_actors(a.get("identifiers", "")))
+    r.register("ue_set_property", lambda a: ue_set_property_any(a.get("identifier", ""), a.get("property_name", ""),
+                                                               a.get("value", ""), a.get("component_name", ""),
+                                                               a.get("component_class", "")))
+    r.register("ue_get_selection", lambda a: ue_get_selection())
+    r.register("ue_get_project_context", lambda a: ue_get_project_context())
+    r.register("ue_list_assets", lambda a: ue_list_assets(a.get("folder_path", "/Game"), a.get("query", ""),
+                                                         a.get("class_filter", ""), a.get("recursive", True),
+                                                         _i(a.get("limit"), 60)))
+    r.register("ue_find_assets", lambda a: ue_find_assets(a.get("query", ""), a.get("class_filter", ""), _i(a.get("limit"), 40)))
+    r.register("ue_list_actor_components", lambda a: ue_list_actor_components(a.get("identifier", "")))
+    r.register("ue_get_blueprint_info", lambda a: ue_get_blueprint_info(a.get("blueprint_path", ""), a.get("class_properties", "")))
+    r.register("ue_set_blueprint_property", lambda a: ue_set_blueprint_property(
+        a.get("blueprint_path", ""), a.get("property_name", ""), a.get("value", ""), a.get("component_name", "")))
+    r.register("ue_configure_camera", lambda a: ue_configure_camera(
+        a.get("target", ""), a.get("mode", "custom"), a.get("apply_to", "both"), a.get("arm_length", ""),
+        a.get("camera_pitch", ""), a.get("camera_yaw", "")))
+    r.register("ue_set_component_property", lambda a: ue_set_component_property(
+        a.get("identifier", ""), a.get("property_name", ""), a.get("value", ""), a.get("component_name", ""),
+        a.get("component_class", "")))
+    r.register("ue_inspect_properties", lambda a: ue_inspect_properties(a.get("target", ""), a.get("properties", ""),
+                                                                       a.get("component_name", "")))
+    r.register("ue_compile_blueprint", lambda a: ue_compile_blueprint(a.get("blueprint_path", "")))
+    r.register("ue_open_asset", lambda a: ue_open_asset(a.get("asset_path", "")))
+    r.register("ue_load_level", lambda a: ue_load_level(a.get("level_path", "")))
+    r.register("ue_teleport_actor", lambda a: ue_teleport_actor(a.get("identifier", ""), a.get("location", ""), a.get("rotation", "")))
+    r.register("ue_run_console", lambda a: ue_run_console(a.get("command", "")))
+    r.register("ue_spawn_actor", lambda a: ue_spawn_actor(a.get("class_path", ""), a.get("location", ""),
+                                                         a.get("rotation", ""), a.get("label", "")))
+    r.register("ue_add_brush", lambda a: ue_add_brush(a.get("shape", "box"), a.get("location", ""), a.get("rotation", ""),
+                                                     a.get("brush_type", "additive"), a.get("params", ""), a.get("label", "")))
+    r.register("ue_delete_actor", lambda a: ue_delete_actor(a.get("identifier", "")))
+    r.register("ue_duplicate_actor", lambda a: ue_duplicate_actor(a.get("identifier", ""), a.get("offset", ""), a.get("label", "")))
+    r.register("ue_save_level", lambda a: ue_save_level(bool(a.get("save_all", False))))
+    r.register("ue_play_in_editor", lambda a: ue_play_in_editor())
+    r.register("ue_stop_play_in_editor", lambda a: ue_stop_play_in_editor())
+    r.register("ue_play", lambda a: ue_play(a.get("action", "start")))
+    r.register("ue_undo", lambda a: ue_undo_tool(a.get("action", "undo")))
+    r.register("ue_api_lookup", lambda a: ue_api_lookup(a.get("query", ""), _i(a.get("limit"), 12)))
+    r.register("ue_set_actor_label", lambda a: ue_set_actor_label(a.get("identifier", ""), a.get("new_label", "")))
+    r.register("ue_attach_actor", lambda a: ue_attach_actor(a.get("child_identifier", ""), a.get("parent_identifier", ""),
+                                                           a.get("socket_name", "")))
+    r.register("ue_library_search", lambda a: search_library(a.get("query", ""), _i(a.get("limit"), 6)))
+    r.register("ue_library_load_snippet", lambda a: load_snippet(a.get("script_id", ""), _i(a.get("max_chars"), 3500)))
+    r.register("execute_unreal_python", lambda a: _sync_execute_unreal(a.get("script_code", "")))
+    for _name in ue_blueprint_tools.HANDLERS:
+        r.register(_name, lambda a, n=_name: ue_blueprint_tools.run_tool(n, a))
+    for _name in ue_material_tools.HANDLERS:
+        r.register(_name, lambda a, n=_name: ue_material_tools.run_tool(n, a))
+    for _name in ue_input_tools.HANDLERS:
+        r.register(_name, lambda a, n=_name: ue_input_tools.run_tool(n, a))
+    # Claude and background tasks
+    r.register("claude_delegate", lambda a: claude_tools.delegate(a, config=load_config(), jobs=jobs,
+                                                                  context=_claude_context, mcp=_MCP))
+    r.register("background_tasks", lambda a: claude_tools.background_tasks(a, jobs=jobs), inline)
+
+    def _blocked(owner, conflict):
+        if owner == "pixie":
+            journal.show_flash("error", f"⛔ {resource_locks._pretty(conflict.held)}: Claude #{conflict.owner.split(':')[-1]}")
+    r.on_blocked = _blocked
+    return r
+
+
+ROUTER = _build_router()
+
+# Tools Claude may call through MCP: the Unreal side of Pixie (not Windows control, not undo, not delegation).
+_MCP_EXCLUDE = {"ue_undo", "ue_play", "ue_play_in_editor", "ue_stop_play_in_editor", "ue_select_actors", "ue_focus_actors"}
+MCP_TOOLS = [
+    declaration_to_tool(d) for d in tools_list[0].function_declarations
+    if (d.name.startswith("ue_") or d.name == "execute_unreal_python") and d.name not in _MCP_EXCLUDE
+]
+
+
+def _on_job_event(job) -> None:
+    """Background task status on the panel island."""
+    if job.kind != "claude":
+        return
+    if job.state == "running" and not job.meta.get("_shown_start"):
+        job.meta["_shown_start"] = True
+        journal.show_flash("info", f"Claude #{job.id}: {job.title}")
+    elif job.state in ("done", "failed", "cancelled") and not job.meta.get("_shown_end"):
+        job.meta["_shown_end"] = True
+        journal.show_flash("info" if job.state == "done" else "error", f"Claude #{job.id}: {job.state}")
+
+
+jobs.subscribe(_on_job_event)
+
+
+async def background_notifier(session, stop_event):
+    """Speaks up when a background task (Claude) finishes: waits until Pixie is idle, then sends the result
+    to the model as a system event so she tells the user by voice. Undelivered events survive reconnects."""
+    try:
+        while not stop_event.is_set():
+            await asyncio.sleep(0.5)
+            busy = (_PLAYBACK_STATE.get("tool_busy") or _PLAYBACK_STATE["generating"]
+                    or time.monotonic() < _PLAYBACK_STATE["speaking_until"] + 1.2)
+            if busy:
+                continue
+            items = jobs.take_announcements()
+            if not items:
+                continue
+            text = ("\n".join(items) + "\n[System event, not the user speaking: tell the user this result now in one or "
+                    "two short spoken sentences — what changed and what they should do next. Do not call tools for it.]")
+            try:
+                await session.send_client_content(
+                    turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
+                print(f"\n[Background]: {items[0][:200]}")
+                logger.info("Background announcement sent: %s", text[:500])
+            except Exception as exc:
+                jobs.requeue_announcements(items)
+                logger.warning("Could not send a background announcement: %s", exc)
+                await asyncio.sleep(2.0)
+    except asyncio.CancelledError:
+        pass
+
 
 # ---------- SYSTEM INSTRUCTION (English, name/language/personality/project from config.json) ----------
 def _build_system_instruction() -> str:
@@ -1874,6 +2078,7 @@ def _build_system_instruction() -> str:
         "custom movement) is Blueprint graph logic: build it with the ue_bp_* tools (🧩 section below). Never fake it with "
         "repeated execute_unreal_python calls — the stock Python API cannot create graph nodes.\n"
         f"{ue_blueprint_tools.BLUEPRINT_PROMPT}\n"
+        f"{claude_tools.DELEGATION_PROMPT}\n"
         "\n"
         f"{ue_material_tools.MATERIAL_PROMPT}\n"
         f"{ue_input_tools.INPUT_PROMPT}\n"
@@ -2253,207 +2458,13 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         for call in response.tool_call.function_calls:
                             logger.info("Tool call received: id=%s name=%s args=%s", call.id, call.name, call.args)
                             print(f"\n[Tool]: {call.name}")
-                            result = "?"
-                            _args = dict(call.args or {})
-                            # Action journal: modifying tools get an undoable transaction
-                            # title "Pixie #N: …" (ue_bridge reads it through a contextvar).
-                            _dup = _recent_duplicate(call.name, _args)
-                            _entry = journal.begin(call.name, _args) if _dup is None else None
-                            UNDO_TITLE.set(_entry.title if _entry is not None else None)
-
-                            if _dup is not None:
-                                logger.info("Duplicate call skipped: %s %s", call.name, _args)
-                                result = _dup
-                            elif call.name == "focus_window":
-                                result = focus_window(
-                                    call.args.get("title_part", call.args.get("window_class", ""))
-                                )
-                            elif call.name == "type_text": result = type_text(call.args["text"], _args.get("window", ""))
-                            elif call.name == "open_app": result = await asyncio.to_thread(win_apps.open_app, _args.get("name", ""))
-                            elif call.name == "open_url": result = win_apps.open_url(_args.get("url", ""))
-                            elif call.name == "press_key": result = press_key(call.args["key"])
-                            elif call.name == "pixie_audio": result = pixie_audio_tool(call.args.get("action", "status"), call.args.get("value"))
-                            elif call.name == "minimize_current_window": result = minimize_current_window()
-                            elif call.name == "close_current_window": result = close_current_window()
-                            elif call.name == "close_window_by_name": result = close_window_by_name(call.args.get("name", ""))
-                            elif call.name == "show_desktop": result = show_desktop()
-                            elif call.name == "window_control": result = window_control(_args.get("action", ""), _args.get("name", ""))
-                            elif call.name == "ue_list_actors":
-                                result = await ue_list_actors_async(
-                                    call.args.get("query", ""),
-                                    call.args.get("class_filter", ""),
-                                    call.args.get("limit", 40),
-                                )
-                            elif call.name == "ue_find_actors":
-                                result = await ue_find_actors_async(
-                                    call.args.get("name_part", ""),
-                                    call.args.get("label_part", ""),
-                                    call.args.get("class_part", ""),
-                                )
-                            elif call.name == "ue_get_actor_info":
-                                result = await ue_get_actor_info_async(
-                                    call.args["identifier"],
-                                    call.args.get("properties", ""),
-                                )
-                            elif call.name == "ue_select_actors":
-                                result = await _ue(ue_select_or_focus, call.args["identifiers"], _args.get("focus", False))
-                            elif call.name == "ue_focus_actors":
-                                result = await ue_focus_actors_async(call.args["identifiers"])
-                            elif call.name == "ue_set_property":
-                                result = await _ue(
-                                    ue_set_property_any,
-                                    call.args["identifier"],
-                                    call.args["property_name"],
-                                    call.args["value"],
-                                    _args.get("component_name", ""),
-                                    _args.get("component_class", ""),
-                                )
-                            elif call.name == "ue_get_selection":
-                                result = await ue_get_selection_async()
-                            elif call.name == "ue_get_project_context":
-                                result = await ue_get_project_context_async()
-                            elif call.name == "ue_list_assets":
-                                result = await ue_list_assets_async(
-                                    call.args.get("folder_path", "/Game"),
-                                    call.args.get("query", ""),
-                                    call.args.get("class_filter", ""),
-                                    call.args.get("recursive", True),
-                                    call.args.get("limit", 60),
-                                )
-                            elif call.name == "ue_find_assets":
-                                result = await ue_find_assets_async(
-                                    call.args["query"],
-                                    call.args.get("class_filter", ""),
-                                    call.args.get("limit", 40),
-                                )
-                            elif call.name == "ue_list_actor_components":
-                                result = await ue_list_actor_components_async(call.args["identifier"])
-                            elif call.name == "ue_get_blueprint_info":
-                                result = await ue_get_blueprint_info_async(
-                                    call.args["blueprint_path"],
-                                    call.args.get("class_properties", ""),
-                                )
-                            elif call.name == "ue_set_blueprint_property":
-                                result = await ue_set_blueprint_property_async(
-                                    call.args["blueprint_path"],
-                                    call.args["property_name"],
-                                    call.args["value"],
-                                    call.args.get("component_name", ""),
-                                )
-                            elif call.name == "ue_configure_camera":
-                                result = await ue_configure_camera_async(
-                                    call.args["target"],
-                                    call.args.get("mode", "custom"),
-                                    call.args.get("apply_to", "both"),
-                                    call.args.get("arm_length", ""),
-                                    call.args.get("camera_pitch", ""),
-                                    call.args.get("camera_yaw", ""),
-                                )
-                            elif call.name == "ue_set_component_property":
-                                result = await ue_set_component_property_async(
-                                    call.args["identifier"],
-                                    call.args["property_name"],
-                                    call.args["value"],
-                                    call.args.get("component_name", ""),
-                                    call.args.get("component_class", ""),
-                                )
-                            elif call.name == "ue_inspect_properties":
-                                result = await ue_inspect_properties_async(
-                                    call.args["target"],
-                                    call.args["properties"],
-                                    call.args.get("component_name", ""),
-                                )
-                            elif call.name == "ue_compile_blueprint":
-                                result = await ue_compile_blueprint_async(call.args["blueprint_path"])
-                            elif call.name == "ue_open_asset":
-                                result = await ue_open_asset_async(call.args["asset_path"])
-                            elif call.name == "ue_load_level":
-                                logger.debug("Calling ue_load_level with args: %s", call.args)
-                                result = await ue_load_level_async(call.args["level_path"])
-                            elif call.name == "ue_teleport_actor":
-                                logger.debug("Calling ue_teleport_actor with args: %s", call.args)
-                                result = await ue_teleport_actor_async(
-                                    call.args["identifier"],
-                                    call.args.get("location", ""),
-                                    call.args.get("rotation", ""),
-                                )
-                            elif call.name == "ue_run_console":
-                                result = await ue_run_console_async(call.args["command"])
-                            elif call.name == "ue_spawn_actor":
-                                result = await ue_spawn_actor_async(
-                                    call.args["class_path"],
-                                    call.args.get("location", ""),
-                                    call.args.get("rotation", ""),
-                                    call.args.get("label", ""),
-                                )
-                            elif call.name == "ue_add_brush":
-                                result = await _ue(
-                                    ue_add_brush, _args.get("shape", "box"), _args.get("location", ""),
-                                    _args.get("rotation", ""), _args.get("brush_type", "additive"),
-                                    _args.get("params", ""), _args.get("label", ""),
-                                )
-                            elif call.name == "ue_delete_actor":
-                                result = await ue_delete_actor_async(call.args["identifier"])
-                            elif call.name == "ue_duplicate_actor":
-                                result = await ue_duplicate_actor_async(
-                                    call.args["identifier"],
-                                    call.args.get("offset", ""),
-                                    call.args.get("label", ""),
-                                )
-                            elif call.name == "ue_save_level":
-                                result = await ue_save_level_async(call.args.get("save_all", False))
-                            elif call.name == "ue_play_in_editor":
-                                result = await ue_play_in_editor_async()
-                            elif call.name == "ue_stop_play_in_editor":
-                                result = await ue_stop_play_in_editor_async()
-                            elif call.name == "ue_play":
-                                result = await _ue(ue_play, _args.get("action", "start"))
-                            elif call.name == "ue_undo":
-                                result = await _ue(ue_undo_tool, _args.get("action", "undo"))
-                            elif call.name == "ue_api_lookup":
-                                result = await _ue(ue_api_lookup, _args.get("query", ""), _args.get("limit", 12))
-                            elif call.name == "gdd_search":
-                                result = gdd.search(_args.get("query", ""), _args.get("limit", 3))
-                            elif call.name in ue_material_tools.HANDLERS:
-                                result = await _ue(ue_material_tools.run_tool, call.name, _args)
-                            elif call.name in ue_input_tools.HANDLERS:
-                                result = await _ue(ue_input_tools.run_tool, call.name, _args)
-                            elif call.name == "ue_set_actor_label":
-                                result = await ue_set_actor_label_async(
-                                    call.args["identifier"],
-                                    call.args["new_label"],
-                                )
-                            elif call.name == "ue_attach_actor":
-                                result = await ue_attach_actor_async(
-                                    call.args["child_identifier"],
-                                    call.args["parent_identifier"],
-                                    call.args.get("socket_name", ""),
-                                )
-
-                            elif call.name == "ue_library_search":
-                                result = await ue_library_search_async(
-                                    call.args["query"],
-                                    call.args.get("limit", 6),
-                                )
-                            elif call.name == "ue_library_load_snippet":
-                                result = await ue_library_load_snippet_async(
-                                    call.args["script_id"],
-                                    call.args.get("max_chars", 3500),
-                                )
-                            elif call.name in ue_blueprint_tools.HANDLERS:
-                                result = await _ue(ue_blueprint_tools.run_tool, call.name, dict(call.args or {}))
-                            elif call.name == "execute_unreal_python": result = await execute_unreal_python(call.args["script_code"])
-                            elif call.name == "manage_file": result = manage_file(call.args["action"], call.args["path"], call.args.get("content", ""))
-                            elif call.name == "execute_terminal_command": result = execute_terminal_command(call.args["command"])
-                            else: result = f"Unknown tool: {call.name}"
-                            UNDO_TITLE.set(None)
-                            if _dup is None:
-                                _remember_call(call.name, _args, str(result))
-                            journal.finish(_entry, str(result))
-                            # Events outside the dialog (for example, undo by the panel button) go to the model with the reply.
-                            _notes = journal.take_notes()
-                            if _notes:
-                                result = "\n".join(_notes) + "\n" + str(result)
+                            # One router for every tool: duplicate protection, resource locks (Claude's zone),
+                            # the action journal / undo title and outside notes (see tool_router.py).
+                            _PLAYBACK_STATE["tool_busy"] = _PLAYBACK_STATE.get("tool_busy", 0) + 1
+                            try:
+                                result = await ROUTER.dispatch(call.name, dict(call.args or {}))
+                            finally:
+                                _PLAYBACK_STATE["tool_busy"] = max(0, _PLAYBACK_STATE.get("tool_busy", 1) - 1)
                             print(f"[Result]: {result}\n")
                             logger.info("Tool %s result: %s", call.name, result)
 
@@ -2506,45 +2517,6 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                 pass
 
 
-# ---------- Protection against double actions ----------
-# The Live model sometimes sends the same call a second time half a second later (with a new id): in the logs that is
-# "start firefox" twice, two Notepads, "Hello World" twice. A repeat of an action WITH SIDE EFFECTS
-# with the same arguments within a few seconds is not run; the previous result is returned instead.
-# Reads (ue_get_selection…) and press_key (pressing the down arrow several times in a row is intentional) are left alone.
-_DEDUP_TOOLS = {
-    "open_app", "open_url", "type_text", "execute_terminal_command", "manage_file", "window_control",
-    "ue_spawn_actor", "ue_add_brush", "ue_duplicate_actor", "ue_delete_actor", "ue_undo", "ue_set_property",
-    "ue_teleport_actor", "ue_attach_actor", "ue_bp_graph_edit", "ue_material_edit", "ue_input",
-}
-_DEDUP_WINDOW = 6.0
-_recent_calls: dict = {}
-
-
-def _call_key(name: str, args: dict) -> str:
-    try:
-        return name + json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
-    except Exception:
-        return name + repr(sorted(args.items()))
-
-
-def _recent_duplicate(name: str, args: dict) -> str | None:
-    if name not in _DEDUP_TOOLS:
-        return None
-    hit = _recent_calls.get(_call_key(name, args))
-    if hit and time.monotonic() - hit[0] < _DEDUP_WINDOW and hit[1].lstrip().startswith("✅"):
-        return ("✅ Already done a second ago: repeated call skipped, nothing was run a second time. "
-                "Do not repeat the action and do not say the answer again. Previous result: " + hit[1][:300])
-    return None
-
-
-def _remember_call(name: str, args: dict, result: str) -> None:
-    if name in _DEDUP_TOOLS:
-        now = time.monotonic()
-        _recent_calls[_call_key(name, args)] = (now, result)
-        for key in [k for k, v in _recent_calls.items() if now - v[0] > 60]:
-            _recent_calls.pop(key, None)
-
-
 AGENT_READY_FILE = CONFIG_BASE_DIR / "agent_ready.txt"
 
 
@@ -2555,6 +2527,44 @@ def _write_ready_marker() -> None:
         AGENT_READY_FILE.write_text(str(os.getpid()), encoding="utf-8")
     except OSError:
         pass
+
+
+def _remember_ue_state(ue_ctx: str) -> None:
+    """Project path / level from the startup context (for briefing Claude)."""
+    try:
+        start = ue_ctx.find("{")
+        data = json.loads(ue_ctx[start:ue_ctx.rfind("}") + 1]) if start != -1 else {}
+    except Exception:
+        return
+    for key in ("project_file", "project_path", "uproject"):
+        if data.get(key):
+            _UE_STATE["project_file"] = str(data[key])
+            break
+    for key in ("project_dir", "project_directory"):
+        if data.get(key):
+            _UE_STATE["project_dir"] = str(data[key])
+            break
+    for key in ("map", "level", "current_level", "current_map"):
+        if data.get(key):
+            _UE_STATE["level"] = str(data[key])
+            break
+
+
+def _auto_install_plugin() -> str:
+    """Agent startup: make sure the project has PixieBridge for the selected UE version. Returns a note for the
+    model when the user must do something (restart the editor), else ''."""
+    project = load_config().get("ue_project_path") or _UE_STATE.get("project_file") or _UE_STATE.get("project_dir")
+    if not project:
+        return ""
+    res = ue_versions.ensure_plugin(project, UE_VERSION)
+    print(f"[System]: PixieBridge: {res.code}" + (f" ({res.detail})" if res.detail else ""))
+    if res.code == "installed_now":
+        return ("PIXIEBRIDGE WAS JUST INSTALLED into the project. If the Unreal editor is open, Blueprint graph tools "
+                "work after the user restarts the editor once: tell them this once when they first ask for Blueprint logic.")
+    if res.code == "locked":
+        return ("A newer PixieBridge is ready but the open editor holds the old files: it is updated automatically "
+                "next time the editor is closed. Everything keeps working meanwhile.")
+    return ""
 
 
 async def main():
@@ -2626,6 +2636,7 @@ async def main():
         if ue_ctx and not ue_ctx.startswith("❌"):
             dynamic_instruction += f"\n\n--- UE CONTEXT AT STARTUP ---\n{ue_ctx}"
             print("[System]: UE context loaded.")
+            _remember_ue_state(ue_ctx)
             # ---------- Version guard ----------
             # The reference and recipes in the prompt are for the version selected on the main screen.
             # If the running editor is a different version, the API may not match:
@@ -2651,6 +2662,25 @@ async def main():
         print(f"[System]: Could not load the UE context: {exc}")
 
 
+    # PixieBridge for the selected engine version: installed/updated automatically (no button to press).
+    try:
+        plugin_note = await asyncio.to_thread(_auto_install_plugin)
+        if plugin_note:
+            dynamic_instruction += "\n\n" + plugin_note
+    except Exception as exc:
+        logger.warning("Plugin auto-install check failed: %s", exc)
+
+    # Claude's door into the editor: Pixie's tools over MCP (localhost, one token per task).
+    global _MCP
+    try:
+        _loop = asyncio.get_running_loop()
+        _MCP = McpServer(lambda n, a, o: ROUTER.call_from_thread(_loop, n, a, o), lambda: MCP_TOOLS, APP_VERSION)
+        _MCP.start()
+        logger.info("Pixie MCP endpoint for Claude: %s", _MCP.url)
+    except Exception as exc:
+        _MCP = None
+        logger.warning("MCP endpoint not started (Claude will work without the Unreal tools): %s", exc)
+
     if APP_CONFIG.get("license_auto_check", True):
         pro_status = licensing.get_license_status()
         print(f"[System]: Pixie Pro: {'active ✅' if pro_status.valid else 'inactive (' + pro_status.reason + ')'}")
@@ -2674,6 +2704,8 @@ async def main():
     resumption_handle = None
     consecutive_errors = 0
     first_connect = True
+    tried_models: set = set()
+    configured_model = model_id
     journal.undo_handler = ue_undo.undo_last   # the "Undo" button on the panel and the hotkey
 
     try:
@@ -2684,11 +2716,13 @@ async def main():
             try:
                 _new_model = resolve_live_model(load_config().get("live_model"))
             except Exception:
-                _new_model = model_id
-            if _new_model != model_id:
+                _new_model = configured_model
+            if _new_model != configured_model:
+                # Changed in the settings (a fallback model chosen automatically is NOT a settings change).
                 print(f"[System]: Gemini Live model changed: {model_id} → {_new_model}. New session.")
-                model_id = _new_model
+                configured_model = model_id = _new_model
                 resumption_handle = None
+                tried_models.clear()
 
             session_instruction = dynamic_instruction
             if not first_connect and not resumption_handle:
@@ -2735,10 +2769,12 @@ async def main():
                         first_connect = False
                     else:
                         print("\n[System]: Pixie reconnected (context and library kept).")
+                    tried_models.clear()
                     await asyncio.gather(
                         audio_input_loop(session, p_audio, stop_event, AUDIO_INPUT_DEVICE),
                         video_input_loop(session, stop_event),
                         audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state, AUDIO_OUTPUT_DEVICE),
+                        background_notifier(session, stop_event),
                     )
             except Exception as e:
                 error_str = str(e)
@@ -2747,6 +2783,19 @@ async def main():
                 print(f"[Session connection error]: {error_str}")
                 session_state["reconnect"] = True
                 session_state["reason"] = session_state.get("reason") or "error"
+
+                # The chosen model is not available to this key (e.g. a new model not enabled yet):
+                # switch to the next one from the list instead of failing, and say so once.
+                if first_connect and is_model_unavailable_error(error_str):
+                    tried_models.add(model_id)
+                    _next = fallback_live_model(model_id, tried_models)
+                    if _next:
+                        print(f"[System]: Model {model_id} is not available for this API key: switching to {_next}.")
+                        logger.warning("Live model %s unavailable (%s): falling back to %s", model_id, error_str[:200], _next)
+                        model_id = _next
+                        resumption_handle = None
+                        session_state["reason"] = "model_fallback"
+                        continue
 
                 # === FIX: geolocation error 1007 / no network ===
                 # On the "User location is not supported" (1007) error or any
@@ -2800,6 +2849,12 @@ async def main():
             else:
                 await asyncio.sleep(0.2)
     finally:
+        try:
+            jobs.shutdown()          # stop background Claude/shell processes together with the agent
+            if _MCP is not None:
+                _MCP.stop()
+        except Exception:
+            pass
         p_audio.terminate()
         sys.exit(0)
 

@@ -42,6 +42,7 @@ UNDOABLE_TOOLS: dict[str, str] = {
     "ue_bp_manage": "act_blueprint",
     "ue_material_edit": "act_material",
     "ue_input": "act_input",
+    "ue_bp_template": "act_blueprint",
 }
 
 # These change the project but cannot be undone through the editor's Undo (new files, saving, loading a map).
@@ -147,6 +148,8 @@ class Journal:
     def classify(self, tool: str, args: dict | None = None) -> str | None:
         """'undoable' | 'journal' | None (read-only)."""
         action = str((args or {}).get("action", "")).strip().lower()
+        if tool == "ue_bp_template" and str((args or {}).get("template", "")).strip().lower() in ("", "list", "help"):
+            return None
         if action and action in READ_ONLY_ACTIONS:
             return None
         if action in CREATES_FILES_ACTIONS:
@@ -279,6 +282,12 @@ class Journal:
     @property
     def undo_busy(self) -> bool:
         return self._undo_busy
+
+    def show_flash(self, kind: str, text: str) -> None:
+        """A short message on the panel island (kind: ok | error | busy)."""
+        with self._lock:
+            self.flash = (kind, str(text)[:160], time.time())
+        self._notify()
 
     # ---------- notes for the model ----------
     def add_note(self, text: str) -> None:

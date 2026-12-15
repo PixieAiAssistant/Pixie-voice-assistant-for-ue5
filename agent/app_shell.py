@@ -11,11 +11,13 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 import webbrowser
 
 import customtkinter as ctk
 
+import claude_agent
 import licensing
 import ue_versions
 import ui_theme as theme
@@ -23,7 +25,9 @@ from config_loader import BASE_DIR, load_config, update_config
 from localization import _ as _loc, personality_label, project_label
 
 PRICING_URL = licensing.PRO_PURCHASE_URL  # single purchase URL: the website's pricing section
-WINDOW_SIZE = "540x640"
+WINDOW_SIZE = "540x760"
+PLUGIN_RETRY_MS = 5000      # plugin files locked by a running editor: try again by itself
+CLAUDE_POLL_MS = 4000       # after "install"/"sign in" re-check the CLI state for a while
 
 # Marker argument: when started with this flag, the process is the AGENT
 # (launched by the dashboard as a child process; it runs main()).
@@ -133,7 +137,7 @@ class Dashboard(ctk.CTk):
 
         self.title(_loc("window_title", self._lang, name=self.data.get("assistant_name", "Pixie")))
         self.geometry(WINDOW_SIZE)
-        self.minsize(480, 640)
+        self.minsize(480, 700)
         self.configure(fg_color=theme.COLOR_BG)
         self.protocol("WM_DELETE_WINDOW", self._on_exit)
 
@@ -194,6 +198,7 @@ class Dashboard(ctk.CTk):
         ).pack(anchor="w", padx=16, pady=(0, 14))
 
         self._build_ue_card(outer)
+        self._build_claude_card(outer)
 
         # --- Main Start/Stop button ---
         self.start_stop_btn = theme.button(outer, _loc("start_btn", self._lang), "primary", height=50,
@@ -237,16 +242,15 @@ class Dashboard(ctk.CTk):
         theme.section_title(row, _loc("ue_card_title", self._lang)).pack(side="left")
 
         versions = ue_versions.available_versions()
-        uproject = ue_versions.find_uproject(self.data.get("ue_project_path"))
-        project_version = ue_versions.project_engine_version(uproject)
-        if not self.data.get("ue_version") and project_version in versions:
-            # Auto-select from the project, once: after that the user changes it themselves.
+        project_version = ue_versions.best_version_for_project(self.data.get("ue_project_path"))
+        if project_version and not self.data.get("ue_version_user_set") and self.data.get("ue_version") != project_version:
+            # Follow the project's engine version until the user picks one by hand.
             self.data = update_config(ue_version=project_version)
         self.ue_version_var = ctk.StringVar(value=ue_versions.selected_version(self.data))
+        self._ue_menu_var = ctk.StringVar(value=f"UE {self.ue_version_var.get()}")
         theme.option_menu(
             row, values=[f"UE {v}" for v in versions], width=110,
-            variable=ctk.StringVar(value=f"UE {self.ue_version_var.get()}"),
-            command=self._on_ue_version_pick,
+            variable=self._ue_menu_var, command=self._on_ue_version_pick,
         ).pack(side="right")
         ctk.CTkLabel(row, text=_loc("ue_version_label", self._lang), font=theme.FONT_BODY,
                      text_color=theme.COLOR_TEXT_DIM).pack(side="right", padx=(0, 8))
@@ -255,72 +259,141 @@ class Dashboard(ctk.CTk):
             card, text="", font=theme.FONT_BODY, text_color=theme.COLOR_TEXT_DIM,
             justify="left", anchor="w", wraplength=460,
         )
-        self.ue_status_label.pack(fill="x", padx=16, pady=(4, 4))
-        self.ue_install_btn = theme.button(card, _loc("ue_install_btn", self._lang), "primary", height=34,
-                                           command=self._on_install_plugin)
-        self._refresh_ue_card()
+        self.ue_status_label.pack(fill="x", padx=16, pady=(4, 14))
+        self.ue_retry_btn = theme.button(card, _loc("ue_retry_btn", self._lang), "secondary", height=32,
+                                         command=lambda: self._ensure_plugin(force_note=True))
+        self._plugin_retry_job = None
+        self._ensure_plugin()
 
     def _on_ue_version_pick(self, label: str):
         version = label.replace("UE", "").strip()
         if version == self.ue_version_var.get():
             return
         self.ue_version_var.set(version)
-        self.data = update_config(ue_version=version)
+        self.data = update_config(ue_version=version, ue_version_user_set=True)
         note = _loc("ue_restart_hint", self._lang) if self._is_agent_running() else ""
-        self._refresh_ue_card(note)
+        self._ensure_plugin(note)
 
-    def _refresh_ue_card(self, note: str = ""):
+    def _ensure_plugin(self, note: str = "", force_note: bool = False):
+        """Installs/updates PixieBridge for the selected version by itself and shows the result."""
+        if getattr(self, "_plugin_retry_job", None):
+            try:
+                self.after_cancel(self._plugin_retry_job)
+            except Exception:
+                pass
+            self._plugin_retry_job = None
         version = self.ue_version_var.get()
-        state = ue_versions.plugin_state(self.data.get("ue_project_path"), version)
+        result = ue_versions.ensure_plugin(self.data.get("ue_project_path"), version)
+        state = result.state
+        name = state.project.stem if state.project else ""
         lines: list[str] = []
         color = theme.COLOR_TEXT_DIM
-        if state.code == "no_project":
+        retry = False
+        if result.code == "no_project":
             lines.append(_loc("ue_plugin_no_project", self._lang))
-        else:
-            name = state.project.stem if state.project else ""
+        elif result.code == "version_mismatch":
             supported = ue_versions.available_versions()
-            if state.project_version and state.project_version not in supported:
+            if state.project_version not in supported:
                 lines.append(_loc("ue_version_unsupported", self._lang,
                                   project=state.project_version, supported=", ".join(supported)))
-            elif state.project_version and state.project_version != version:
-                lines.append(_loc("ue_version_mismatch", self._lang,
-                                  project=state.project_version, selected=version))
-            if state.code == "installed":
-                lines.append(_loc("ue_plugin_installed", self._lang, project=name))
-                if not lines[0].startswith("⚠"):
-                    color = theme.COLOR_SUCCESS
-            elif state.code == "no_package":
-                lines.append(_loc("ue_plugin_no_package", self._lang, version=version))
-            elif state.code == "outdated":
-                lines.append(_loc("ue_plugin_outdated", self._lang, version=state.package_version))
-            elif state.code == "wrong_engine":
-                lines.append(_loc("ue_plugin_wrong_engine", self._lang))
             else:
-                lines.append(_loc("ue_plugin_missing", self._lang, project=name))
+                lines.append(_loc("ue_version_mismatch", self._lang, project=state.project_version, selected=version))
+            lines.append(_loc("ue_plugin_not_touched", self._lang))
+        elif result.code == "up_to_date":
+            lines.append(_loc("ue_plugin_installed", self._lang, project=name))
+            color = theme.COLOR_SUCCESS
+        elif result.code == "installed_now":
+            lines.append(_loc("ue_plugin_auto_installed", self._lang, project=name))
+            color = theme.COLOR_SUCCESS
+        elif result.code == "no_package":
+            lines.append(_loc("ue_plugin_no_package", self._lang, version=version))
+        elif result.code == "locked":
+            lines.append(_loc("ue_plugin_waiting_editor", self._lang))
+            self._plugin_retry_job = self.after(PLUGIN_RETRY_MS, self._ensure_plugin)
+        else:
+            lines.append(_loc("ue_install_failed", self._lang, error=result.detail))
+            retry = True
         if note:
             lines.append(note)
         self.ue_status_label.configure(text="\n".join(lines), text_color=color)
-
-        self.ue_install_btn.pack_forget()
-        if state.can_install:
-            key = "ue_install_btn" if state.code == "not_installed" else "ue_update_btn"
-            self.ue_install_btn.configure(text=_loc(key, self._lang), state="normal")
+        self.ue_retry_btn.pack_forget()
+        if retry:
             self.ue_status_label.pack_configure(pady=(4, 4))
-            self.ue_install_btn.pack(fill="x", padx=16, pady=(4, 14))
+            self.ue_retry_btn.pack(fill="x", padx=16, pady=(4, 14))
         else:
             self.ue_status_label.pack_configure(pady=(4, 14))
 
-    def _on_install_plugin(self):
-        self.ue_install_btn.configure(state="disabled")
-        self.update_idletasks()
-        ok, code, detail = ue_versions.install_plugin(self.data.get("ue_project_path"), self.ue_version_var.get())
-        if ok:
-            note = _loc("ue_install_done", self._lang)
-        elif code == "locked":
-            note = _loc("ue_install_locked", self._lang)
+    # ------------------------------------------------------------------
+    # Claude: the second agent for heavy tasks (Claude Code CLI with the user's subscription)
+    # ------------------------------------------------------------------
+    def _build_claude_card(self, outer):
+        if self.data.get("project_type") == "no_ue":
+            return
+        card = theme.card(outer)
+        card.pack(fill="x", pady=(0, 14))
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=(12, 2))
+        theme.section_title(row, _loc("claude_card_title", self._lang)).pack(side="left")
+        self.claude_switch_var = ctk.BooleanVar(value=bool(self.data.get("claude_enabled", True)))
+        self.claude_switch = ctk.CTkSwitch(row, text="", variable=self.claude_switch_var, width=46,
+                                           command=self._on_claude_toggle, progress_color=theme.ACCENT)
+        self.claude_switch.pack(side="right")
+        self.claude_status_label = ctk.CTkLabel(card, text=_loc("claude_checking", self._lang), font=theme.FONT_BODY,
+                                                text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
+                                                wraplength=460)
+        self.claude_status_label.pack(fill="x", padx=16, pady=(4, 14))
+        self.claude_btn = theme.button(card, "", "secondary", height=32, command=self._on_claude_action)
+        self._claude_state = None
+        self._claude_poll_until = 0.0
+        self._refresh_claude(use_cache=True)
+
+    def _on_claude_toggle(self):
+        self.data = update_config(claude_enabled=bool(self.claude_switch_var.get()))
+        self._refresh_claude(use_cache=True)
+
+    def _refresh_claude(self, use_cache: bool = False):
+        cfg = dict(self.data)
+
+        def work():
+            status = claude_agent.check_status(cfg, use_cache=use_cache)
+            try:
+                self.after(0, lambda: self._show_claude(status))
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_claude(self, status):
+        if not self.winfo_exists():
+            return
+        self._claude_state = status
+        key = {"disabled": "claude_status_disabled", "not_installed": "claude_status_not_installed",
+               "not_logged_in": "claude_status_not_logged_in", "ready": "claude_status_ready",
+               "api_billing": "claude_status_api_billing"}.get(status.code, "claude_status_not_installed")
+        color = theme.COLOR_SUCCESS if status.code == "ready" else theme.COLOR_TEXT_DIM
+        self.claude_status_label.configure(text=_loc(key, self._lang), text_color=color)
+        self.claude_btn.pack_forget()
+        action = {"not_installed": "claude_install_btn", "not_logged_in": "claude_login_btn"}.get(status.code)
+        if action:
+            self.claude_btn.configure(text=_loc(action, self._lang))
+            self.claude_status_label.pack_configure(pady=(4, 4))
+            self.claude_btn.pack(fill="x", padx=16, pady=(4, 14))
         else:
-            note = _loc("ue_install_failed", self._lang, error=detail)
-        self._refresh_ue_card(note)
+            self.claude_status_label.pack_configure(pady=(4, 14))
+        if status.code in ("not_installed", "not_logged_in") and time.time() < self._claude_poll_until:
+            self.after(CLAUDE_POLL_MS, lambda: self._refresh_claude(use_cache=False))
+
+    def _on_claude_action(self):
+        status = self._claude_state
+        if status is None:
+            return
+        if status.code == "not_installed":
+            claude_agent.open_install_console()
+        elif status.code == "not_logged_in" and status.cli:
+            claude_agent.open_login_console(status.cli)
+        self._claude_poll_until = time.time() + 300
+        self.claude_status_label.configure(text=_loc("claude_waiting_console", self._lang))
+        self.after(CLAUDE_POLL_MS, lambda: self._refresh_claude(use_cache=False))
 
     def _on_theme_pick(self, new_theme: str):
         theme.apply_theme(new_theme)

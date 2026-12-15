@@ -234,3 +234,47 @@ def install_plugin(project_path: str | os.PathLike | None, version: str) -> tupl
         shutil.rmtree(staging, ignore_errors=True)
         return False, "error", str(exc)
     return True, "installed", str(target)
+
+
+# ---------------------------------------------------------------------------
+# Automatic installation (no button): called when the dashboard opens, when the version or the project
+# changes, and by the agent at startup.
+# ---------------------------------------------------------------------------
+
+@dataclass
+class EnsureResult:
+    code: str            # installed_now | up_to_date | no_project | no_package | version_mismatch | locked | error
+    state: PluginState
+    detail: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.code in ("installed_now", "up_to_date")
+
+
+def ensure_plugin(project_path: str | os.PathLike | None, version: str, install=None) -> EnsureResult:
+    """Makes sure the project has the PixieBridge built for `version`, installing/updating it if needed.
+
+    Never installs a plugin built for one engine version into a project of another version (UE would
+    ask to rebuild the module and fail without a compiler): that is reported as version_mismatch.
+    """
+    state = plugin_state(project_path, version)
+    if state.code == "no_project":
+        return EnsureResult("no_project", state)
+    wanted = major_minor(version)
+    if state.project_version and wanted and state.project_version != wanted:
+        return EnsureResult("version_mismatch", state, state.project_version)
+    if state.code == "installed":
+        return EnsureResult("up_to_date", state)
+    if state.code == "no_package":
+        return EnsureResult("no_package", state, wanted)
+    ok, code, detail = (install or install_plugin)(project_path, version)
+    if ok:
+        return EnsureResult("installed_now", plugin_state(project_path, version), detail)
+    return EnsureResult(code if code in ("locked", "no_package", "no_project") else "error", state, detail)
+
+
+def best_version_for_project(project_path: str | os.PathLike | None) -> str:
+    """The supported version that matches the project's .uproject ('' if unknown or unsupported)."""
+    version = project_engine_version(find_uproject(project_path))
+    return version if version in available_versions() else ""

@@ -224,7 +224,8 @@ class ApiKeyStep(_StepFrame):
             model_col, text=_loc("live_model_label", lang),
             font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
         ).pack(anchor="w")
-        self.live_model_var = ctk.StringVar(value=resolve_live_model(data.get("live_model")))
+        self._initial_model = resolve_live_model(data.get("live_model"))
+        self.live_model_var = ctk.StringVar(value=self._initial_model)
         theme.option_menu(
             model_col, values=list(LIVE_MODELS), variable=self.live_model_var, width=260,
         ).pack(anchor="w", pady=(4, 0))
@@ -272,6 +273,8 @@ class ApiKeyStep(_StepFrame):
     def save(self, data: dict) -> None:
         data["ai_provider"] = self._provider_map.get(self.provider_var.get(), DEFAULT_PROVIDER)
         data["live_model"] = resolve_live_model(self.live_model_var.get())
+        if data["live_model"] != self._initial_model:
+            data["live_model_user_set"] = True
         data["gemini_api_key"] = self.key_entry.get().strip()
 
 
@@ -838,7 +841,8 @@ class QuickSettingsWindow(ctk.CTk):
         ).pack(anchor="w")
 
         self._section_label(master, L("live_model_label"))
-        self.live_model_var = ctk.StringVar(value=resolve_live_model(self.data.get("live_model")))
+        self._initial_model = resolve_live_model(self.data.get("live_model"))
+        self.live_model_var = ctk.StringVar(value=self._initial_model)
         theme.option_menu(master, values=list(LIVE_MODELS), variable=self.live_model_var, width=320).pack(anchor="w")
 
         self._section_label(master, L("api_key_label"))
@@ -1061,6 +1065,8 @@ class QuickSettingsWindow(ctk.CTk):
         self.data["theme"] = self.theme_var.get()
         self.data["ai_provider"] = self._provider_label_to_key.get(self.provider_var.get(), DEFAULT_PROVIDER)
         self.data["live_model"] = resolve_live_model(self.live_model_var.get())
+        if self.data["live_model"] != self._initial_model:
+            self.data["live_model_user_set"] = True
         self.data["gemini_api_key"] = self.key_entry.get().strip()
         self.data["assistant_name"] = self.name_entry.get().strip() or "Pixie"
         self.data["voice_name"] = self.voice_var.get()

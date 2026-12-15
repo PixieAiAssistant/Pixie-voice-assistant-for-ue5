@@ -86,6 +86,13 @@ jobs:
             --hidden-import=licensing `
             --hidden-import=ue_tools `
             --hidden-import=ue_blueprint_tools `
+            --hidden-import=ue_bp_templates `
+            --hidden-import=claude_agent `
+            --hidden-import=claude_tools `
+            --hidden-import=job_manager `
+            --hidden-import=resource_locks `
+            --hidden-import=tool_router `
+            --hidden-import=pixie_mcp_http `
             --hidden-import=action_journal `
             --hidden-import=ue_undo `
             --hidden-import=ue_python_guard `

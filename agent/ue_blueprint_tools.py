@@ -28,11 +28,11 @@ _OUTPUT_LIMIT = 20000
 PLUGIN_NAME = "PixieBridge"
 
 PLUGIN_MISSING = (
-    "The PixieBridge plugin is not installed or not enabled in this UE project. Without it only "
+    "The PixieBridge plugin is not loaded in this UE project. Without it only "
     "creating Blueprints, components and properties are available. Graph logic, variables and functions need the plugin: "
-    "the Install plugin button on Pixie's main screen (or ue_bp_manage action=install_plugin), "
-    "then restart the UE editor."
+    "Pixie installs it automatically for the selected UE version; the editor must be restarted once to load it."
 )
+_auto_install_tried = False
 
 # ---------------------------------------------------------------------------
 # Scripts that run INSIDE Unreal (on top of PIXIE_COMMON_HELPERS from ue58_core)
@@ -464,8 +464,130 @@ def _plugin(request: dict[str, Any], save_after: bool = False) -> str:
     title = UNDO_TITLE.get()
     if title and "undo_title" not in request:
         request = {**request, "undo_title": title}
-    return _run(PLUGIN_CALL_SCRIPT, _transact=False, request_json=json.dumps(request, ensure_ascii=False),
-                save_after=save_after)
+    result = _run(PLUGIN_CALL_SCRIPT, _transact=False, request_json=json.dumps(request, ensure_ascii=False),
+                  save_after=save_after)
+    return _with_auto_install(result)
+
+
+def _with_auto_install(result: str) -> str:
+    """The plugin is missing: install it for the running editor's version right away (once per session)
+    and tell the model what happened, instead of sending the user to press a button."""
+    global _auto_install_tried
+    if PLUGIN_MISSING[:40] not in result or _auto_install_tried:
+        return result
+    _auto_install_tried = True
+    try:
+        outcome = _install_plugin()
+    except Exception as exc:  # never break the original reply
+        outcome = f"❌ automatic install failed: {exc}"
+    return f"{result}\n[Pixie auto-install of PixieBridge: {outcome}]"
+
+
+def set_component_default(blueprint_path: str, component_name: str, property_name: str, value: Any) -> str:
+    """Default value of a component property in a Blueprint (used by templates)."""
+    from ue_tools import ue_set_blueprint_property
+    text = value if isinstance(value, str) else json.dumps(value)
+    return ue_set_blueprint_property(blueprint_path, property_name, text, component_name)
+
+
+# Exec outputs of nodes that already exist in the graph (reused events) keep their old wire:
+# a K2 exec output holds ONE link, and connecting a new one silently cuts the user's logic.
+_EXEC_ALIASES = {"then", "out", "execout", "next"}
+_REUSED_KINDS = {"event", "componentevent"}
+
+
+def _norm(text: Any) -> str:
+    return "".join(ch for ch in str(text or "").lower() if ch not in " _-")
+
+
+def _graph_nodes(blueprint: str, graph: str) -> list[dict] | None:
+    text = _run(PLUGIN_CALL_SCRIPT, _transact=False, save_after=False, request_json=json.dumps(
+        {"cmd": "read_graph", "blueprint": blueprint, "graph": graph, "limit": 150}, ensure_ascii=False))
+    if text.lstrip().startswith("❌"):
+        return None
+    start = text.find("{")
+    try:
+        data = json.loads(text[start:text.rfind("}") + 1]) if start != -1 else {}
+    except json.JSONDecodeError:
+        return None
+    return [n for n in data.get("nodes") or [] if isinstance(n, dict)]
+
+
+def _event_matches(node: dict, op: dict) -> bool:
+    kind = _norm(op.get("kind"))
+    if kind == "componentevent":
+        return bool(node.get("component")) and _norm(node.get("component")) == _norm(op.get("component")) \
+            and _norm(node.get("event")) == _norm(op.get("event"))
+    if node.get("component") or not node.get("event"):
+        return False
+    have = _norm(node["event"])
+    want = _norm(str(op.get("event") or "").replace("Event ", "", 1))
+    return bool(want) and have in (want, "receive" + want, "k2" + want, "k2on" + want)
+
+
+def _exec_out_links(node: dict, pin: str) -> tuple[str, list[str]] | None:
+    """(pin name, its links) of an exec output of an existing node that already has a wire."""
+    want = _norm(pin)
+    outs = [p for p in node.get("pins") or [] if p.get("d") == "out" and "exec" in str(p.get("t", "")).lower()]
+    for p in outs:
+        if _norm(p.get("n")) == want or _norm(p.get("label")) == want or (want in _EXEC_ALIASES and p is outs[0]):
+            return (str(p.get("n")), list(p.get("to") or [])) if p.get("to") else None
+    return None
+
+
+def protect_existing_links(ops: list[dict], nodes_loader) -> tuple[list[dict], list[str]]:
+    """Rewrites connect ops that start at an already-wired exec output of an EXISTING node so the old wire
+    survives: ev.then → Sequence(then_0 → old target, then_1 → new target). Returns (ops, notes).
+    nodes_loader() returns the graph's nodes (called at most once, only when needed)."""
+    new_refs: dict[str, dict] = {}
+    for op in ops:
+        if isinstance(op, dict) and _norm(op.get("op")) in ("addnode", "add") and op.get("ref"):
+            new_refs[str(op["ref"]).lower()] = op
+    disconnected = {str(op.get("pin") or op.get("from") or "").lower() for op in ops
+                    if isinstance(op, dict) and _norm(op.get("op")) in ("disconnect", "unlink", "breaklinks")}
+    candidates = []
+    for index, op in enumerate(ops):
+        if not isinstance(op, dict) or _norm(op.get("op")) not in ("connect", "link"):
+            continue
+        src = str(op.get("from") or "")
+        node_part, _, pin_part = src.partition(".")
+        if not pin_part or src.lower() in disconnected:
+            continue
+        added = new_refs.get(node_part.lower())
+        if added is not None and _norm(added.get("kind")) not in _REUSED_KINDS:
+            continue  # a brand-new node: nothing to protect
+        candidates.append((index, node_part, pin_part, added))
+    if not candidates:
+        return ops, []
+    nodes = nodes_loader()
+    if not nodes:
+        return ops, []
+    by_id = {str(n.get("id", "")).lower(): n for n in nodes}
+    out, notes, done = list(ops), [], set()
+    inserts: list[tuple[int, list[dict]]] = []
+    for index, node_part, pin_part, added in candidates:
+        node = by_id.get(node_part.lower()) if added is None else next(
+            (n for n in nodes if _event_matches(n, added)), None)
+        if node is None:
+            continue
+        wired = _exec_out_links(node, pin_part)
+        key = (str(node.get("id")), _norm(pin_part))
+        if not wired or key in done:
+            continue
+        done.add(key)
+        pin_name, links = wired
+        seq = f"pxseq{len(done)}_{node_part}".lower()
+        pos = node.get("pos") or [0, 0]
+        pre = [{"op": "add_node", "ref": seq, "kind": "sequence", "pos": [pos[0] + 240, pos[1] + 120]},
+               {"op": "connect", "from": f"{node_part}.{pin_name}", "to": f"{seq}.execute"}]
+        pre += [{"op": "connect", "from": f"{seq}.then_0", "to": target} for target in links[:1]]
+        out[index] = {**out[index], "from": f"{seq}.then_1"}
+        inserts.append((index, pre))
+        notes.append(f"{node.get('title') or node_part}.{pin_name} was already wired: kept the old logic "
+                     f"(Sequence: then_0 = old, then_1 = new)")
+    for index, pre in sorted(inserts, reverse=True):
+        out[index:index] = pre
+    return out, notes
 
 
 def _s(args: dict, key: str, default: str = "") -> str:
@@ -676,15 +798,25 @@ def ue_bp_graph_edit(args: dict) -> str:
         ops = [ops]
     if not isinstance(ops, list) or not ops:
         return f"❌ ops must be a JSON array of operations. Example: {_OPS_EXAMPLE}"
+    blueprint, graph = _s(args, "blueprint_path"), _s(args, "graph", "EventGraph")
+    notes: list[str] = []
+    if _flag(args, "keep_existing_links") is not False:
+        try:
+            ops, notes = protect_existing_links(ops, lambda: _graph_nodes(blueprint, graph))
+        except Exception:
+            notes = []  # protection is best effort: never block the edit itself
     req = {
         "cmd": "edit_graph",
-        "blueprint": _s(args, "blueprint_path"),
-        "graph": _s(args, "graph", "EventGraph"),
+        "blueprint": blueprint,
+        "graph": graph,
         "ops": ops,
         "atomic": _flag(args, "atomic") is not False,
         "compile": _flag(args, "compile") is not False,
     }
-    return _plugin(req, save_after=True)
+    result = _plugin(req, save_after=True)
+    if notes and not result.lstrip().startswith("❌"):
+        result += "\nNote: " + "; ".join(notes)
+    return result
 
 
 def _install_plugin() -> str:
@@ -713,8 +845,8 @@ def _install_plugin() -> str:
         )
     if code == "locked":
         return (
-            "❌ The plugin files are locked by a running Unreal Editor. Ask the user to close the editor and press "
-            "Install plugin on Pixie's main screen."
+            "❌ The plugin files are locked by a running Unreal Editor (an older PixieBridge is loaded). Ask the user to "
+            "close the editor: Pixie's home screen installs the update by itself as soon as the files are free."
         )
     if code == "no_project":
         return f"❌ The project's .uproject was not found ({project})."
@@ -751,6 +883,14 @@ HANDLERS: dict[str, Callable[[dict], str]] = {
     "ue_bp_graph_edit": ue_bp_graph_edit,
     "ue_bp_manage": ue_bp_manage,
 }
+
+
+def _template(args: dict) -> str:
+    import ue_bp_templates
+    return ue_bp_templates.ue_bp_template(args)
+
+
+HANDLERS["ue_bp_template"] = _template
 
 
 def run_tool(name: str, args: dict | None) -> str:
@@ -877,11 +1017,14 @@ def build_declarations(types: Any) -> list:
                 "add_node {ref, kind, ...}: kind=call_function{function:'Class.Func' from ue_bp_find_nodes} | event{event} | "
                 "custom_event{name, params:[{name,type}]} | component_event{component, event} | variable_get/variable_set{variable} | "
                 "branch | sequence | cast{class} | macro{macro} | self | make_struct/break_struct{struct} | input_key{key} | "
-                "spawn_actor{class} | call_dispatcher/bind_dispatcher{dispatcher} | comment{text, nodes:[refs]}; "
+                "enhanced_input{action:'/Game/.../IA_Name'} | spawn_actor{class} | call_dispatcher/bind_dispatcher{dispatcher} | "
+                "comment{text, nodes:[refs]}; "
                 "optional pins:{PinName: value}, pos:[x,y].\n"
                 "connect {from:'ref.Pin', to:'ref.Pin'} (exec: then→execute; Branch outputs: then/else), "
                 "disconnect {pin} or {from,to}, set_pin {pin:'ref.Pin', value}, remove_node {node}, move_node {node,pos}, set_comment {node,text}.\n"
                 "Address existing nodes by id from ue_bp_graph_read. On an error the whole batch is rolled back: fix the reported operation and send the batch again. "
+                "Wiring from an exec output that is ALREADY wired (e.g. an existing BeginPlay) keeps the old logic: Pixie inserts a Sequence "
+                "automatically. To REPLACE old logic, disconnect it in the same batch. "
                 "The result contains the real pins of the new nodes and a compile block."
             ),
             parameters=S(type="OBJECT", properties={
@@ -890,11 +1033,12 @@ def build_declarations(types: Any) -> list:
                 "ops": string("JSON array of operations, e.g. " + _OPS_EXAMPLE),
                 "atomic": boolean("Default true: on an error the whole batch is rolled back. Do not pass false unless the user asks"),
                 "compile": boolean("Compile after the edit (default true)"),
+                "keep_existing_links": boolean("Default true: never cut an existing exec wire (see above)"),
             }, required=["blueprint_path", "ops"]),
         ),
         F(
             name="ue_bp_manage",
-            description="Other: reparent (change the parent), duplicate (new_path), open (open in the editor), interfaces, plugin_status (is PixieBridge there), install_plugin (copy PixieBridge into the project).",
+            description="Other: reparent (change the parent), duplicate (new_path), open (open in the editor), interfaces, plugin_status (is PixieBridge there), install_plugin (re-copy PixieBridge into the project; normally Pixie does it automatically).",
             parameters=S(type="OBJECT", properties={
                 "action": string("", ["reparent", "duplicate", "open", "add_interface", "remove_interface",
                                       "list_interfaces", "plugin_status", "install_plugin"]),
@@ -904,38 +1048,58 @@ def build_declarations(types: Any) -> list:
                 "interface": string("For interfaces: a name or a path /Game/.../BPI_Name"),
             }, required=["action"]),
         ),
+        F(
+            name="ue_bp_template",
+            description=(
+                "Ready-made, verified game mechanics in ONE call (variables + components + graph, compiled; rolled back completely "
+                "on any error). Use it FIRST whenever the request matches one: fall_damage ('урон от падения с высоты N' — Character), "
+                "health_system (Health/MaxHealth + damage + death), damage_zone (lava/spikes/kill box), rotator (spinning actor), "
+                "key_toggle_visibility (key toggles a light/mesh), print_message (text on start). template=list shows params."
+            ),
+            parameters=S(type="OBJECT", properties={
+                "template": string("", ["fall_damage", "health_system", "damage_zone", "rotator", "key_toggle_visibility",
+                                        "print_message", "list"]),
+                "blueprint_path": bp,
+                "params": string('JSON object, e.g. {"min_height_m": 5, "damage_per_meter": 1} for fall_damage'),
+            }, required=["template"]),
+        ),
     ]
 
 
 BLUEPRINT_PROMPT = """
-🧩 BLUEPRINTS — FULL VOICE EDITING (ue_bp_* tools):
+🧩 BLUEPRINTS — FULL VOICE EDITING (ue_bp_* tools). Blueprints are YOUR job: do them yourself, completely.
 You can create and change Blueprints completely: assets, components, variables, functions, event dispatchers,
 interfaces AND the Event Graph logic itself (nodes + wires). Work only through the ue_bp_* tools.
-STRICT WORKFLOW — never skip a step, never act from memory:
+0. TEMPLATES FIRST: if the request is a known mechanic, call `ue_bp_template` (one call, verified, rolled back on error):
+   fall damage ('падение с высоты N отнимает N HP' → template=fall_damage, params {"min_height_m": N, "damage_per_meter": 1}),
+   health / damage / death (health_system), damage or kill zone (damage_zone), spinning actor (rotator),
+   key toggles a light or mesh (key_toggle_visibility), text on game start (print_message).
+   Combine them: health_system + fall_damage with damage_mode=apply_damage → falls go through the same health logic.
+STRICT WORKFLOW for everything else — never skip a step, never act from memory:
 1. Locate: an existing Blueprint → `ue_find_assets` / `ue_list_assets` (never invent /Game paths). A new one → `ue_bp_create`.
 2. Inspect: `ue_bp_describe` before ANY change. It is the only truth about components, variables, functions, graphs and event ids.
 3. Structure: `ue_bp_components` (components), `ue_bp_variables`, `ue_bp_functions` (functions, params, overrides, dispatchers),
    `ue_bp_manage` (reparent, interfaces). Component/Class Defaults property values → `ue_set_blueprint_property`.
 4. Logic (Event Graph or a function graph):
    a. `ue_bp_find_nodes` for EVERY function / event / macro you plan to place, with blueprint_path set. Copy the exact
-      `function` / `event` / `macro` value it returns. A name that did not come from ue_bp_find_nodes, ue_bp_describe or
-      ue_bp_graph_read is FORBIDDEN.
+      `function` / `event` / `macro` value it returns. A name that did not come from ue_bp_find_nodes, ue_bp_describe,
+      ue_bp_graph_read or the examples in this prompt is FORBIDDEN.
    b. `ue_bp_graph_read` when you connect to or change existing nodes (use their 8-char ids and real pin names).
    c. `ue_bp_graph_edit`: put ALL nodes and wires of one logical change into ONE call. Give new nodes a short `ref`
       and wire them as "ref.Pin". Exec flow: "then" → "execute"; Branch outputs: "then" (True) / "else" (False).
-      Events that already exist are reused automatically (BeginPlay, Tick...).
+      Events that already exist are reused automatically (BeginPlay, Tick...) and their existing logic is kept
+      (Pixie inserts a Sequence). Math: KismetMathLibrary.Add_DoubleDouble / Subtract_DoubleDouble / Multiply_DoubleDouble /
+      Divide_DoubleDouble / GreaterEqual_DoubleDouble / FMax / FClamp (pins A, B / Value, Min, Max; result ReturnValue).
    d. The batch is atomic. If it fails, NOTHING was changed (the error says "rolled back"): read the error and the
       real alternatives it lists, fix only that op and resend the whole batch — at most twice, then explain the
-      problem to the user. If the error says "ROLLBACK FAILED", call ue_bp_graph_read before doing anything else.
+      problem to the user (or delegate it, see CLAUDE below). If the error says "ROLLBACK FAILED", call ue_bp_graph_read first.
    e. Check the `compile` block of the result. Compile errors = the task is NOT done: fix them or explain honestly.
 5. Report to the user in plain words what the Blueprint now does (event → condition → action), never ids or JSON.
 6. Before removing components, variables, functions or nodes the user did not name explicitly — ask first.
-   Every edit is undoable in the editor with Ctrl+Z; mention it if the user is unhappy with a result.
-7. If a tool says the PixieBridge plugin is missing: tell the user once that graph logic, variables and functions need
-   the PixieBridge editor plugin, which installs with the "Install plugin" button on the Pixie home screen
-   (or offer `ue_bp_manage` action=install_plugin); either way the editor must be restarted afterwards,
-   and meanwhile do only what works without it (create BP, components, properties). NEVER try to build nodes with
-   `execute_unreal_python` — the stock Python API cannot create graph nodes.
+   Every edit is undoable (ue_undo / Ctrl+Z); mention it if the user is unhappy with a result.
+7. If a tool says the PixieBridge plugin is not loaded: Pixie installs it automatically (the result tells you how it went).
+   Tell the user once to restart the Unreal editor to load it; meanwhile do what works without it (create BP,
+   components, properties). Never try to build nodes with `execute_unreal_python` — the stock Python API cannot create graph nodes.
 Example — "print Hello when the game starts" in BP_Door:
   ue_bp_find_nodes(query="print string", blueprint_path=...) → KismetSystemLibrary.PrintString
   ue_bp_graph_edit(ops=[{"op":"add_node","ref":"ev","kind":"event","event":"ReceiveBeginPlay"},

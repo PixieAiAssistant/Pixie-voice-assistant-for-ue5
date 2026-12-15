@@ -77,7 +77,7 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 ### Unreal Engine setup
 
 1. In the editor, open **Edit → Project Settings → Plugins → Python** and enable **Remote Execution**. Then restart the editor.
-2. In Pixie's main window, pick your engine version on the **Unreal Engine** card and press **Install plugin**. This copies **PixieBridge** into your project's `Plugins` folder; you need it for Blueprint graphs, Enhanced Input nodes and undo history. Without the plugin, Pixie still handles actors, assets, properties and simple Blueprint changes. If you ask for something that needs the plugin, it tells you.
+2. That's it: Pixie installs **PixieBridge** into your project's `Plugins` folder by itself as soon as it knows the project (the **Unreal Engine** card follows the project's engine version; there is no button to press). If the editor has an older plugin loaded, the card waits and installs the update when the editor closes. If this Pixie build has no plugin for your engine version, the card says so and nothing is touched. You need the plugin you need it for Blueprint graphs, Enhanced Input nodes and undo history. Without the plugin, Pixie still handles actors, assets, properties and simple Blueprint changes. If you ask for something that needs the plugin, it tells you.
 
 ### Requirements
 
@@ -108,6 +108,18 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Set the player camera to third person, arm length 400."
 > "Undo the last thing you did."
 > "What does the design doc say about enemy health?"
+> "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
+> "Ask Claude to write a C++ health component for the hero." *(runs in the background; keep talking to Pixie)*
+
+## What's new (next release)
+
+* **Claude for heavy tasks:** connect Claude Code on the home screen (one click: install and sign in with your Claude Pro/Max subscription, no API key). Pixie hands C++, debugging, refactoring and builds to Claude, which works **in the background** while you keep talking. Claude gets the running editor through Pixie's own tools, and its edits are undoable steps. API keys in your environment are hidden from it, so it never switches to per-token billing by itself.
+* **No conflicts:** the files and assets of a Claude task are locked. If you ask Pixie to change them meanwhile, she says Claude is working on that part. When the task ends, Pixie tells you the result.
+* **Blueprint templates:** fall damage, health, damage zone, rotator, key toggle and print message, each built by one voice command, with names checked against the engine. If a step fails, the Blueprint is rolled back.
+* **Existing logic is kept:** wiring a new action to an event that already has logic adds a Sequence node instead of cutting the old wire.
+* **Plugin installs itself** for the project's engine version (no button).
+* **Gemini 4 Live by default**, with an automatic fallback to the next model if your key does not have it yet. The other models are still in Settings.
+* **The API key is encrypted** in config.json (Windows DPAPI). A `GEMINI_API_KEY` environment variable takes priority.
 
 ## What's new in 1.3.3
 
@@ -178,6 +190,12 @@ To build the plugin for your engine:
 
 ## Tests
 
+The agent's Python tests (locks, background jobs, the tool router, Claude CLI runs with a fake CLI, the MCP endpoint, templates, config, plugin auto-install, and a `main.py` wiring smoke test) need only the Python standard library. UE's bundled Python is enough:
+
+```powershell
+cd agent\tests; & "C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\ThirdParty\Python3\Win64\python.exe" -m unittest discover -s . -p "test_*.py"
+```
+
 The plugin and the editor tools are tested inside a real Unreal Editor: a commandlet suite, plus a live suite that runs every tool in a headless editor and checks undo after each one. See [ue_plugin/TESTING.md](ue_plugin/TESTING.md).
 
 ```powershell
@@ -188,7 +206,7 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 
 * Unreal Engine 5.8 only for now; older versions are on the roadmap.
 * Pixie can't click the mouse in other apps. It works with the keyboard and with Python inside the editor.
-* Changing C++ code still needs a normal rebuild.
+* Changing C++ code still needs a normal rebuild, which Claude can run for you when Claude Code is connected.
 * The screen stream is slow (about one frame every five seconds). Pixie uses it as context and doesn't rely on it to check its own results.
 
 ## Roadmap

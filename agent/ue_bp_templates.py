@@ -1,0 +1,364 @@
+"""Ready-made Blueprint mechanics ("recipes you can say"): one voice command → working, compiled logic.
+
+Every template is built from the same verified pieces as manual editing (ue_bp_variables, ue_bp_components,
+ue_bp_graph_edit), so the PixieBridge plugin still checks every name against the engine and rolls the graph
+batch back on any error. On top of that the template rolls back the variables/components IT created if the
+graph step fails, so a failed template leaves the Blueprint exactly as it was.
+
+Names used here were checked against the UE 5.8 headers (Character.h, Actor.h, KismetMathLibrary.h,
+GameplayStatics.h, SceneComponent.h, NavMovementComponent.h).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import licensing
+
+M = "KismetMathLibrary."
+
+
+@dataclass
+class Plan:
+    title: str                                   # what the Blueprint will do, in plain words (for the reply)
+    variables: list[dict] = field(default_factory=list)     # {name, type, default, category, instance_editable}
+    components: list[dict] = field(default_factory=list)    # {name, class, properties: {Prop: value}}
+    ops: list[dict] = field(default_factory=list)
+    graph: str = "EventGraph"
+    needs_component: str = ""                    # template needs this existing component (checked first)
+
+
+def _num(args: dict, key: str, default: float) -> float:
+    try:
+        value = args.get(key, default)
+        return float(default if value in (None, "") else value)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _str(args: dict, key: str, default: str = "") -> str:
+    value = args.get(key, default)
+    return default if value is None else str(value).strip() or default
+
+
+def _var(name, vtype="float", default=None, category="Pixie", editable=True) -> dict:
+    data = {"name": name, "type": vtype, "category": category, "instance_editable": editable}
+    if default is not None:
+        data["default"] = default
+    return data
+
+
+def add(ref, kind, pos, **extra) -> dict:
+    return {"op": "add_node", "ref": ref, "kind": kind, "pos": list(pos), **extra}
+
+
+def link(a, b) -> dict:
+    return {"op": "connect", "from": a, "to": b}
+
+
+# ---------------------------------------------------------------------------
+# Templates
+# ---------------------------------------------------------------------------
+
+def fall_damage(args: dict) -> Plan:
+    """Character takes damage after falling from a height: N metres → N × damage_per_meter HP."""
+    min_m = max(0.0, _num(args, "min_height_m", 3))
+    per_m = max(0.0, _num(args, "damage_per_meter", 1))
+    mode = _str(args, "damage_mode", "health").lower()
+    health = _str(args, "health_variable", "Health")
+    plan = Plan(
+        title=(f"when the character lands after falling at least {min_m:g} m, it loses {per_m:g} HP per metre of the fall "
+               + ("(sent as Apply Damage, so Event AnyDamage handles it)" if mode == "apply_damage"
+                  else f"(subtracted from the {health} variable, never below 0)")),
+        variables=[
+            _var("FallStartZ", "float", 0, "Fall Damage", False),
+            _var("MinFallHeight", "float", round(min_m * 100, 3), "Fall Damage"),
+            _var("FallDamagePerMeter", "float", per_m, "Fall Damage"),
+        ],
+    )
+    if mode != "apply_damage":
+        plan.variables.append(_var(health, "float", _num(args, "max_health", 100), "Health"))
+    ops = [
+        # Remember the height where the fall starts.
+        add("mm", "event", (0, 0), event="OnMovementModeChanged"),
+        add("cm", "variable_get", (0, 200), variable="CharacterMovement"),
+        add("isf", "call_function", (260, 200), function="CharacterMovementComponent.IsFalling"),
+        add("br", "branch", (320, 0)),
+        add("loc", "call_function", (320, 320), function="Actor.K2_GetActorLocation"),
+        add("bv", "break_struct", (580, 320), struct="Vector"),
+        add("setz", "variable_set", (640, 0), variable="FallStartZ"),
+        link("mm.then", "br.execute"), link("cm.CharacterMovement", "isf.self"),
+        link("isf.ReturnValue", "br.Condition"), link("br.then", "setz.execute"),
+        link("loc.ReturnValue", "bv.InVec"), link("bv.Z", "setz.FallStartZ"),
+        # On landing: drop = start Z − current Z (cm); damage if drop ≥ MinFallHeight.
+        add("ld", "event", (0, 600), event="OnLanded"),
+        add("loc2", "call_function", (0, 820), function="Actor.K2_GetActorLocation"),
+        add("bv2", "break_struct", (260, 820), struct="Vector"),
+        add("gz", "variable_get", (260, 980), variable="FallStartZ"),
+        add("drop", "call_function", (520, 880), function=M + "Subtract_DoubleDouble"),
+        add("gmin", "variable_get", (520, 1040), variable="MinFallHeight"),
+        add("ge", "call_function", (780, 880), function=M + "GreaterEqual_DoubleDouble"),
+        add("br2", "branch", (840, 600)),
+        add("meters", "call_function", (780, 1080), function=M + "Divide_DoubleDouble", pins={"B": 100}),
+        add("gdpm", "variable_get", (780, 1240), variable="FallDamagePerMeter"),
+        add("dmg", "call_function", (1040, 1080), function=M + "Multiply_DoubleDouble"),
+        link("ld.then", "br2.execute"),
+        link("loc2.ReturnValue", "bv2.InVec"), link("gz.FallStartZ", "drop.A"), link("bv2.Z", "drop.B"),
+        link("drop.ReturnValue", "ge.A"), link("gmin.MinFallHeight", "ge.B"), link("ge.ReturnValue", "br2.Condition"),
+        link("drop.ReturnValue", "meters.A"), link("meters.ReturnValue", "dmg.A"), link("gdpm.FallDamagePerMeter", "dmg.B"),
+    ]
+    if mode == "apply_damage":
+        ops += [
+            add("me", "self", (1040, 760)),
+            add("apply", "call_function", (1300, 600), function="GameplayStatics.ApplyDamage"),
+            link("br2.then", "apply.execute"), link("me.self", "apply.DamagedActor"), link("dmg.ReturnValue", "apply.BaseDamage"),
+        ]
+        last = "apply.then"
+    else:
+        ops += [
+            add("gh", "variable_get", (1040, 1240), variable=health),
+            add("left", "call_function", (1300, 1100), function=M + "Subtract_DoubleDouble"),
+            add("floor", "call_function", (1560, 1100), function=M + "FMax", pins={"B": 0}),
+            add("seth", "variable_set", (1300, 600), variable=health),
+            link("gh." + health, "left.A"), link("dmg.ReturnValue", "left.B"), link("left.ReturnValue", "floor.A"),
+            link("br2.then", "seth.execute"), link("floor.ReturnValue", "seth." + health),
+        ]
+        last = "seth.then"
+    if args.get("print_debug", True) not in (False, "false", "0", 0):
+        ops += [add("pr", "call_function", (1600, 600), function="KismetSystemLibrary.PrintString",
+                    pins={"InString": "Fall damage!"}), link(last, "pr.execute")]
+    plan.ops = ops
+    return plan
+
+
+def health_system(args: dict) -> Plan:
+    """Health / MaxHealth, Event AnyDamage subtracts damage (clamped), death at 0."""
+    max_hp = max(1.0, _num(args, "max_health", 100))
+    destroy = str(args.get("destroy_on_death", False)).lower() in ("true", "1", "yes")
+    plan = Plan(
+        title=(f"the actor has Health (starts at {max_hp:g}, max {max_hp:g}); any damage (Apply Damage) lowers it, "
+               f"never below 0, and at 0 it prints that it died" + (" and is destroyed" if destroy else "")),
+        variables=[_var("Health", "float", max_hp, "Health"), _var("MaxHealth", "float", max_hp, "Health")],
+    )
+    ops = [
+        add("ad", "event", (0, 0), event="AnyDamage"),
+        add("gh", "variable_get", (0, 200), variable="Health"),
+        add("sub", "call_function", (260, 200), function=M + "Subtract_DoubleDouble"),
+        add("gmax", "variable_get", (260, 360), variable="MaxHealth"),
+        add("cl", "call_function", (520, 200), function=M + "FClamp", pins={"Min": 0}),
+        add("seth", "variable_set", (600, 0), variable="Health"),
+        add("dead", "call_function", (780, 200), function=M + "LessEqual_DoubleDouble", pins={"B": 0}),
+        add("br", "branch", (900, 0)),
+        add("pr", "call_function", (1160, 0), function="KismetSystemLibrary.PrintString", pins={"InString": "Died"}),
+        link("gh.Health", "sub.A"), link("ad.Damage", "sub.B"), link("sub.ReturnValue", "cl.Value"),
+        link("gmax.MaxHealth", "cl.Max"), link("ad.then", "seth.execute"), link("cl.ReturnValue", "seth.Health"),
+        link("cl.ReturnValue", "dead.A"), link("seth.then", "br.execute"), link("dead.ReturnValue", "br.Condition"),
+        link("br.then", "pr.execute"),
+    ]
+    if destroy:
+        ops += [add("ds", "call_function", (1420, 0), function="Actor.K2_DestroyActor"), link("pr.then", "ds.execute")]
+    plan.ops = ops
+    return plan
+
+
+def damage_zone(args: dict) -> Plan:
+    """A box that damages whatever enters it (lava, spikes, kill zone)."""
+    damage = _num(args, "damage", 10)
+    comp = _str(args, "component_name", "DamageZone")
+    extent = args.get("box_extent") or [100, 100, 50]
+    if isinstance(extent, str):
+        try:
+            extent = json.loads(extent)
+        except json.JSONDecodeError:
+            extent = [100, 100, 50]
+    plan = Plan(
+        title=f"anything that enters the {comp} box gets {damage:g} damage (Apply Damage)",
+        components=[{"name": comp, "class": "BoxComponent", "properties": {"BoxExtent": extent}}],
+    )
+    plan.ops = [
+        add("ov", "component_event", (0, 0), component=comp, event="OnComponentBeginOverlap"),
+        add("me", "self", (0, 260)),
+        add("apply", "call_function", (360, 0), function="GameplayStatics.ApplyDamage", pins={"BaseDamage": damage}),
+        link("ov.then", "apply.execute"), link("ov.OtherActor", "apply.DamagedActor"), link("me.self", "apply.DamageCauser"),
+    ]
+    return plan
+
+
+def rotator(args: dict) -> Plan:
+    """The actor spins around one axis (pickups, fans, platforms)."""
+    speed = _num(args, "speed_deg_per_sec", 90)
+    axis = _str(args, "axis", "yaw").lower()
+    pin = {"yaw": "Yaw", "pitch": "Pitch", "roll": "Roll"}.get(axis, "Yaw")
+    plan = Plan(title=f"the actor rotates around its {pin} axis at {speed:g}°/s (RotationSpeed is editable per instance)",
+                variables=[_var("RotationSpeed", "float", speed, "Rotation")])
+    plan.ops = [
+        add("tk", "event", (0, 0), event="Tick"),
+        add("spd", "variable_get", (0, 220), variable="RotationSpeed"),
+        add("mul", "call_function", (260, 160), function=M + "Multiply_DoubleDouble"),
+        add("mr", "call_function", (520, 160), function=M + "MakeRotator"),
+        add("rot", "call_function", (780, 0), function="Actor.K2_AddActorLocalRotation"),
+        link("tk.DeltaSeconds", "mul.A"), link("spd.RotationSpeed", "mul.B"), link("mul.ReturnValue", f"mr.{pin}"),
+        link("mr.ReturnValue", "rot.DeltaRotation"), link("tk.then", "rot.execute"),
+    ]
+    return plan
+
+
+def key_toggle_visibility(args: dict) -> Plan:
+    """Pressing a key shows/hides a component (a lamp, a door mesh, a UI marker)."""
+    key = _str(args, "key", "E")
+    comp = _str(args, "component_name")
+    plan = Plan(title=f"pressing {key} toggles the visibility of {comp or 'the light component'} (input is enabled on BeginPlay)",
+                needs_component=comp or "*light*")
+    plan.ops = [
+        add("bp", "event", (0, 0), event="BeginPlay"),
+        add("pc", "call_function", (0, 200), function="GameplayStatics.GetPlayerController", pins={"PlayerIndex": 0}),
+        add("en", "call_function", (300, 0), function="Actor.EnableInput"),
+        add("ik", "input_key", (0, 420), key=key),
+        add("cg", "variable_get", (0, 620), variable="{component}"),
+        add("tv", "call_function", (300, 420), function="SceneComponent.ToggleVisibility"),
+        link("bp.then", "en.execute"), link("pc.ReturnValue", "en.PlayerController"),
+        link("ik.Pressed", "tv.execute"), link("cg.{component}", "tv.self"),
+    ]
+    return plan
+
+
+def print_message(args: dict) -> Plan:
+    """Prints a message on screen when the game starts (quick check that logic works)."""
+    text = _str(args, "text", "Hello from Pixie!")
+    plan = Plan(title=f"when the game starts it prints \"{text}\" on screen")
+    plan.ops = [
+        add("bp", "event", (0, 0), event="BeginPlay"),
+        add("pr", "call_function", (300, 0), function="KismetSystemLibrary.PrintString", pins={"InString": text}),
+        link("bp.then", "pr.execute"),
+    ]
+    return plan
+
+
+TEMPLATES: dict[str, tuple[Callable[[dict], Plan], str]] = {
+    "fall_damage": (fall_damage, "Character: damage after a fall. params: min_height_m (3), damage_per_meter (1), "
+                                 "damage_mode health|apply_damage, health_variable (Health), max_health (100), print_debug"),
+    "health_system": (health_system, "Any actor: Health/MaxHealth + Event AnyDamage, death at 0. params: max_health, destroy_on_death"),
+    "damage_zone": (damage_zone, "Actor: box trigger that applies damage on overlap. params: damage (10), component_name, box_extent [x,y,z]"),
+    "rotator": (rotator, "Actor spins every frame. params: speed_deg_per_sec (90), axis yaw|pitch|roll"),
+    "key_toggle_visibility": (key_toggle_visibility, "Key press toggles a component's visibility. params: key (E), component_name (a light by default)"),
+    "print_message": (print_message, "Print text on BeginPlay. params: text"),
+}
+
+
+# ---------------------------------------------------------------------------
+# Running a template
+# ---------------------------------------------------------------------------
+
+def _payload(result: str) -> dict:
+    """'✅ UE5:\\n{json}' → dict ({} if there is no JSON)."""
+    text = str(result or "")
+    start = text.find("{")
+    if start == -1:
+        return {}
+    try:
+        return json.loads(text[start:text.rfind("}") + 1])
+    except json.JSONDecodeError:
+        return {}
+
+
+def _failed(result: str) -> bool:
+    return str(result or "").lstrip().startswith("❌")
+
+
+def list_templates() -> str:
+    lines = [f"- {name}: {desc}" for name, (_fn, desc) in TEMPLATES.items()]
+    return "✅ Blueprint templates:\n" + "\n".join(lines)
+
+
+@licensing.requires_pro("UE Blueprint tools")
+def ue_bp_template(args: dict, tools: Any = None) -> str:
+    """tools: the module with ue_bp_* functions (ue_blueprint_tools); injectable for tests."""
+    if tools is None:
+        import ue_blueprint_tools as tools
+    name = _str(args, "template").lower()
+    if name in ("", "list", "help") or str(args.get("action") or "").lower() == "list_templates":
+        return list_templates()
+    if name not in TEMPLATES:
+        return f"❌ Unknown template '{name}'. " + list_templates()
+    bp = _str(args, "blueprint_path")
+    if not bp:
+        return "❌ Give blueprint_path (/Game/.../BP_Name). Do not know it? ue_find_assets first, or ue_bp_create."
+    params = args.get("params") or {}
+    if isinstance(params, str):
+        try:
+            params = json.loads(params) if params.strip() else {}
+        except json.JSONDecodeError:
+            return "❌ params must be a JSON object, e.g. {\"min_height_m\": 5}."
+    plan = TEMPLATES[name][0](dict(params))
+
+    desc = tools.ue_bp_describe({"blueprint_path": bp})
+    if _failed(desc):
+        return desc
+    info = _payload(desc)
+    if info.get("plugin_installed") is False:
+        return "❌ " + tools.PLUGIN_MISSING
+    existing_vars = {str(v.get("name", "")).lower() for v in info.get("variables") or [] if isinstance(v, dict)}
+    existing_comps = [str(c.get("name", "")) for c in info.get("components") or [] if isinstance(c, dict)]
+
+    ops = plan.ops
+    if plan.needs_component:
+        wanted = plan.needs_component
+        if wanted.startswith("*"):
+            match = next((c for c in existing_comps if wanted.strip("*") in c.lower()), "")
+        else:
+            match = next((c for c in existing_comps if c.lower() == wanted.lower()), "")
+        if not match:
+            return (f"❌ This template needs a component ({wanted.strip('*')}). Components of the Blueprint: "
+                    f"{', '.join(existing_comps) or 'none'}. Pass component_name in params, or add one with ue_bp_components.")
+        ops = json.loads(json.dumps(ops).replace("{component}", match))
+        plan.title = plan.title.replace("the light component", match)
+
+    created_vars: list[str] = []
+    created_comps: list[str] = []
+
+    def rollback() -> None:
+        for var in reversed(created_vars):
+            tools.ue_bp_variables({"blueprint_path": bp, "action": "remove", "name": var})
+        for comp in reversed(created_comps):
+            tools.ue_bp_components({"blueprint_path": bp, "action": "remove", "component_name": comp})
+
+    for comp in plan.components:
+        if comp["name"].lower() in {c.lower() for c in existing_comps}:
+            continue
+        res = tools.ue_bp_components({"blueprint_path": bp, "action": "add", "component_class": comp["class"],
+                                      "component_name": comp["name"]})
+        if _failed(res):
+            rollback()
+            return f"❌ Template '{name}' not applied (nothing changed): could not add component {comp['name']}: {res}"
+        created_comps.append(comp["name"])
+        for prop, value in (comp.get("properties") or {}).items():
+            set_prop = getattr(tools, "set_component_default", None)
+            if set_prop is not None:
+                set_prop(bp, comp["name"], prop, value)
+
+    for var in plan.variables:
+        if var["name"].lower() in existing_vars:
+            continue  # keep the user's variable and its value
+        req = {"blueprint_path": bp, "action": "add", **var}
+        res = tools.ue_bp_variables(req)
+        if _failed(res):
+            rollback()
+            return f"❌ Template '{name}' not applied (nothing changed): could not add variable {var['name']}: {res}"
+        created_vars.append(var["name"])
+
+    res = tools.ue_bp_graph_edit({"blueprint_path": bp, "graph": plan.graph, "ops": json.dumps(ops)})
+    if _failed(res):
+        rollback()
+        return (f"❌ Template '{name}' not applied, the Blueprint is unchanged (rolled back). Plugin said: {res}\n"
+                "Fix: if a name is wrong for this Blueprint (e.g. it is not a Character), build the logic by hand with "
+                "ue_bp_find_nodes + ue_bp_graph_edit, or delegate it.")
+    head = "✅" if res.lstrip().startswith("✅") else "⚠️"
+    added = []
+    if created_vars:
+        added.append("variables " + ", ".join(created_vars))
+    if created_comps:
+        added.append("components " + ", ".join(created_comps))
+    extra = f" Added {'; '.join(added)}." if added else ""
+    return f"{head} Template '{name}' applied to {bp}: {plan.title}.{extra}\n{res}"

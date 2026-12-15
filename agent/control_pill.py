@@ -743,9 +743,11 @@ class Island:
                 icon, text = "run", (_entry_text(data) if data else _t("pill_working"))
             elif kind == "flash":
                 fk = data[0]
-                icon = {"busy": "busy", "ok": "undone", "error": "failed"}[fk]
+                icon = {"busy": "busy", "ok": "undone", "error": "failed", "info": "done"}.get(fk, "done")
                 if fk == "busy":
                     text = _t("pill_undoing")
+                elif fk == "info":
+                    text = data[1]   # background tasks (Claude), blocked actions
                 elif fk == "ok":
                     undone = [e for e in journal.last(8) if e.state == "undone"]
                     text = _t("pill_undone").capitalize() + (": " + _entry_text(undone[-1]) if undone else "")

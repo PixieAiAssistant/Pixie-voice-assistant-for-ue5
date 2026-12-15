@@ -1,0 +1,60 @@
+import _boot  # noqa: F401
+
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+HELPER = Path(__file__).with_name("main_smoke_helper.py")
+
+
+class MainSmokeTest(unittest.TestCase):
+    """main.py really imports (with stand-ins for audio/screen/Gemini) and its wiring is complete."""
+
+    @classmethod
+    def setUpClass(cls):
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        env.pop("GEMINI_API_KEY", None)
+        proc = subprocess.run([sys.executable, str(HELPER)], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=180, cwd=str(HELPER.parent), env=env)
+        marker = "@@REPORT@@"
+        if marker not in proc.stdout:
+            raise AssertionError(f"no report from the helper:\n{proc.stdout[-3000:]}\n{proc.stderr[-3000:]}")
+        cls.report = json.loads(proc.stdout.split(marker, 1)[1].strip().splitlines()[0])
+
+    def test_imports(self):
+        self.assertNotIn("error", self.report, self.report.get("error"))
+
+    def test_every_declared_tool_has_a_handler(self):
+        self.assertEqual(self.report["missing_handler"], [])
+        self.assertEqual(self.report["duplicates"], [])
+        for name in ("ue_bp_template", "claude_delegate", "background_tasks"):
+            self.assertIn(name, self.report["declared"])
+
+    def test_mcp_tools(self):
+        mcp = set(self.report["mcp_tools"])
+        self.assertIn("ue_bp_graph_edit", mcp)
+        self.assertIn("execute_unreal_python", mcp)
+        self.assertIn("ue_bp_template", mcp)
+        for forbidden in ("claude_delegate", "background_tasks", "execute_terminal_command", "ue_undo", "open_app",
+                          "type_text", "manage_file"):
+            self.assertNotIn(forbidden, mcp, "Claude must not drive Windows, undo or delegate through Pixie")
+        self.assertEqual(self.report["mcp_schema_types"], ["object"])
+
+    def test_prompt_and_defaults(self):
+        self.assertTrue(self.report["system_instruction_has_delegation"])
+        self.assertTrue(self.report["system_instruction_has_templates"])
+        self.assertEqual(self.report["install_button_mentions"], 0)
+        self.assertEqual(self.report["model"], "gemini-4-live")
+
+    def test_dispatch_through_router(self):
+        self.assertEqual(self.report["background_tasks_list"], "✅ No background tasks.")
+        self.assertTrue(self.report["template_list_ok"])
+        self.assertEqual(self.report["unknown"], "Unknown tool: no_such_tool")
+        self.assertIn("project_dir", self.report["claude_context_keys"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -998,8 +998,8 @@ def ue_attach_actor(child_identifier: str, parent_identifier: str, socket_name: 
 ADD_BRUSH_SCRIPT = r"""
 lib = getattr(unreal, "PixieBlueprintLibrary", None)
 if lib is None:
-    _output({"error": "BSP geometry needs the PixieBridge plugin, and this project does not have it. Install it with the "
-                      "Install plugin button on Pixie's main screen and restart the editor. Without the plugin I can place "
+    _output({"error": "BSP geometry needs the PixieBridge plugin, and this project does not have it. Pixie installs it "
+                      "automatically (ue_bp_manage action=install_plugin does it now); then restart the editor. Without the plugin I can place "
                       "an ordinary mesh shape (ue_spawn_actor class_path=cube/sphere/cylinder/cone/plane)."})
 else:
     req = {"cmd": "brush_add", "shape": shape, "brush_type": brush_type}
