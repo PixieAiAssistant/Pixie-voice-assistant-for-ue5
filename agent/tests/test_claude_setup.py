@@ -254,6 +254,51 @@ class LoginSessionTest(unittest.TestCase):
         self.assertTrue(self.wait_for(events, "closed"))
 
 
+class OpenWindowTest(unittest.TestCase):
+    """The interactive Claude Code window for the user: new console, project folder, scrubbed environment."""
+
+    def setUp(self):
+        self.cli = _boot.tmpdir("cli") / "claude.exe"
+        self.cli.write_bytes(b"")
+
+    def test_project_dir(self):
+        folder = _boot.tmpdir("proj")
+        self.assertEqual(ca.project_dir({"ue_project_path": str(folder)}), str(folder))
+        uproject = folder / "MyGame.uproject"
+        uproject.write_text("{}", encoding="utf-8")
+        self.assertEqual(ca.project_dir({"ue_project_path": str(uproject)}), str(folder))
+        self.assertEqual(ca.project_dir({"ue_project_path": ""}), "")
+        self.assertEqual(ca.project_dir({"ue_project_path": "Z:/no/such/path/anywhere"}), "")
+
+    def test_opens_a_new_console_in_the_project(self):
+        folder = _boot.tmpdir("proj2")
+        calls = []
+
+        def popen(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaSECRET", "ANTHROPIC_API_KEY": "sk-live"}):
+            ok = ca.open_claude_window({"claude_cli_path": str(self.cli), "ue_project_path": str(folder)},
+                                       popen=popen)
+        self.assertTrue(ok)
+        cmd, kwargs = calls[0]
+        self.assertEqual(cmd, [str(self.cli)], "the plain interactive CLI, no print mode")
+        self.assertEqual(kwargs.get("cwd"), str(folder))
+        self.assertNotIn("GEMINI_API_KEY", kwargs["env"])
+        self.assertNotIn("ANTHROPIC_API_KEY", kwargs["env"], "subscription mode: the window must not bill per token")
+        if os.name == "nt":
+            self.assertTrue(kwargs.get("creationflags") & subprocess.CREATE_NEW_CONSOLE, "a visible window is requested")
+
+    def test_without_cli_or_with_broken_popen(self):
+        with mock.patch.object(ca, "find_cli", return_value=None):
+            self.assertFalse(ca.open_claude_window({}, popen=lambda *a, **k: self.fail("must not spawn")))
+
+        def broken(cmd, **kwargs):
+            raise OSError("no window")
+
+        self.assertFalse(ca.open_claude_window({"claude_cli_path": str(self.cli)}, popen=broken))
+
+
 class LoginErrorTextTest(unittest.TestCase):
     def test_classify(self):
         real = ("Couldn't log in: That code wasn't accepted. It may be incomplete, expired, already used, "

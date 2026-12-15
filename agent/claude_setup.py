@@ -82,6 +82,7 @@ class ClaudeSetupPage(ctk.CTkFrame):
         self._code_value = ""
         self._code_var: ctk.StringVar | None = None
         self._link_copied = False
+        self._open_error = False
         self._wrap_labels: list[tuple[ctk.CTkLabel, int]] = []
         self._head_wrap_count = 0
 
@@ -310,7 +311,17 @@ class ClaudeSetupPage(ctk.CTkFrame):
         self._wrap_label(card, self._t("claude_setup_done_text"), theme.FONT_BODY, theme.COLOR_TEXT_DIM,
                          BODY_WRAP_PAD, fill="x", padx=16, pady=(0, 10))
         theme.button(card, self._t("claude_setup_done_btn"), "primary", height=38,
-                     command=self._back).pack(fill="x", padx=16, pady=(0, 14))
+                     command=self._back).pack(fill="x", padx=16, pady=(0, 6))
+        theme.button(card, self._t("claude_open_window_btn"), "secondary", height=34,
+                     command=self._open_window).pack(fill="x", padx=16, pady=(0, 12))
+        if self._open_error:
+            self._wrap_label(card, self._t("claude_open_window_failed"), theme.FONT_SMALL, theme.COLOR_DANGER,
+                             BODY_WRAP_PAD, fill="x", padx=16, pady=(0, 12))
+
+    def _open_window(self):
+        """Opens the interactive Claude Code window: for direct work with Claude next to Pixie."""
+        self._open_error = not claude_agent.open_claude_window(self._config)
+        self._render()
 
     # ------------------------------------------------------------------
     # Status and worker callbacks (workers report through _ui: everything on the Tk thread)

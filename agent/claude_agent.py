@@ -541,6 +541,45 @@ class LoginSession:
 
 
 # ---------------------------------------------------------------------------
+# The interactive window: the user's own Claude Code session
+# ---------------------------------------------------------------------------
+
+def project_dir(config: dict | None = None) -> str:
+    """The UE project folder to start Claude Code in: the .uproject itself or its folder; else ''."""
+    raw = str((config or {}).get("ue_project_path") or "").strip().strip('"')
+    if not raw:
+        return ""
+    path = Path(raw)
+    try:
+        if path.is_file():
+            return str(path.parent)
+        if path.is_dir():
+            return str(path)
+    except OSError:
+        pass
+    return ""
+
+
+def open_claude_window(config: dict | None = None, cwd: str | None = None, popen=subprocess.Popen) -> bool:
+    """Opens the interactive Claude Code CLI in its own console window.
+
+    It is the user's own session: their saved sign-in, their commands, their edits — to watch what a
+    delegated task is doing, continue it by hand or ask Claude something directly. The environment is
+    scrubbed like for every child process (Pixie's secrets and, in subscription mode, API keys stay out).
+    """
+    cli = find_cli(config)
+    if not cli:
+        return False
+    folder = cwd or project_dir(config)
+    try:
+        popen([cli], cwd=folder or None, env=child_env(config),
+              creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+    except OSError:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
 # Packaging a task
 # ---------------------------------------------------------------------------
 

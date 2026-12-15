@@ -375,9 +375,13 @@ class Dashboard(ctk.CTk):
         color = theme.COLOR_SUCCESS if status.code == "ready" else theme.COLOR_TEXT_DIM
         self.claude_status_label.configure(text=_loc(key, self._lang), text_color=color)
         self.claude_btn.pack_forget()
-        action = {"not_installed": "claude_install_btn", "not_logged_in": "claude_login_btn"}.get(status.code)
+        action = {"not_installed": ("claude_install_btn", self._on_claude_action),
+                  "not_logged_in": ("claude_login_btn", self._on_claude_action),
+                  "ready": ("claude_open_window_btn", self._on_claude_open_window),
+                  "api_billing": ("claude_open_window_btn", self._on_claude_open_window)}.get(status.code)
         if action:
-            self.claude_btn.configure(text=_loc(action, self._lang), state="normal")
+            text_key, command = action
+            self.claude_btn.configure(text=_loc(text_key, self._lang), state="normal", command=command)
             self.claude_status_label.pack_configure(pady=(4, 4))
             self.claude_btn.pack(fill="x", padx=16, pady=(4, 14))
         else:
@@ -386,6 +390,13 @@ class Dashboard(ctk.CTk):
     def _on_claude_action(self):
         """Opens the "Connect Claude" page in this window: install and sign-in are explained there."""
         self._open_claude_setup()
+
+    def _on_claude_open_window(self):
+        """Opens the interactive Claude Code window (the user works with Claude directly there)."""
+        if claude_agent.open_claude_window(self.data):
+            return
+        self.claude_status_label.configure(text=_loc("claude_open_window_failed", self._lang),
+                                          text_color=theme.COLOR_DANGER)
 
     def _open_claude_setup(self):
         if self._claude_page is not None:

@@ -1852,6 +1852,8 @@ _CLAUDE_SETUP: dict[str, dict[str, str]] = {
         "claude_setup_done_title": "✅ Claude is connected",
         "claude_setup_done_text": "Pixie hands Claude the heavy tasks — C++, debugging and big changes — in the background while you keep talking to her. The switch on the home screen can turn this off at any time.",
         "claude_setup_done_btn": "Done — back to home",
+        "claude_open_window_btn": "Open Claude Code window",
+        "claude_open_window_failed": "Could not open the Claude Code window.",
     },
     "ru": {
         "claude_setup_back": "← Назад",
@@ -1905,6 +1907,8 @@ _CLAUDE_SETUP: dict[str, dict[str, str]] = {
         "claude_setup_done_title": "✅ Claude подключён",
         "claude_setup_done_text": "Pixie отдаёт Claude тяжёлые задачи — C++, отладку и большие правки — в фоне, пока вы продолжаете с ней разговаривать. Переключатель на главном экране может в любой момент это выключить.",
         "claude_setup_done_btn": "Готово — на главный экран",
+        "claude_open_window_btn": "Открыть окно Claude Code",
+        "claude_open_window_failed": "Не удалось открыть окно Claude Code.",
     },
     "uk": {
         "claude_setup_back": "← Назад",
@@ -1958,6 +1962,8 @@ _CLAUDE_SETUP: dict[str, dict[str, str]] = {
         "claude_setup_done_title": "✅ Claude підключено",
         "claude_setup_done_text": "Pixie віддає Claude важкі задачі — C++, налагодження та великі правки — у фоновому режимі, поки ви продовжуєте з нею розмовляти. Перемикач на головному екрані може будь-коли це вимкнути.",
         "claude_setup_done_btn": "Готово — на головний екран",
+        "claude_open_window_btn": "Відкрити вікно Claude Code",
+        "claude_open_window_failed": "Не вдалося відкрити вікно Claude Code.",
     },
     "es": {
         "claude_setup_back": "← Atrás",
@@ -2011,6 +2017,8 @@ _CLAUDE_SETUP: dict[str, dict[str, str]] = {
         "claude_setup_done_title": "✅ Claude está conectado",
         "claude_setup_done_text": "Pixie le pasa a Claude las tareas pesadas — C++, depuración y grandes cambios — en segundo plano mientras sigues hablando con ella. El interruptor de la pantalla principal puede desactivarlo en cualquier momento.",
         "claude_setup_done_btn": "Listo — volver a inicio",
+        "claude_open_window_btn": "Abrir la ventana de Claude Code",
+        "claude_open_window_failed": "No se pudo abrir la ventana de Claude Code.",
     },
     "zh": {
         "claude_setup_back": "← 返回",
@@ -2064,6 +2072,8 @@ _CLAUDE_SETUP: dict[str, dict[str, str]] = {
         "claude_setup_done_title": "✅ Claude 已连接",
         "claude_setup_done_text": "Pixie 会在后台把繁重任务——C++、调试和大改动——交给 Claude，同时继续和你交谈。主界面上的开关可随时关闭此功能。",
         "claude_setup_done_btn": "完成——返回主界面",
+        "claude_open_window_btn": "打开 Claude Code 窗口",
+        "claude_open_window_failed": "无法打开 Claude Code 窗口。",
     },
     "hi": {
         "claude_setup_back": "← वापस",
@@ -2117,6 +2127,8 @@ _CLAUDE_SETUP: dict[str, dict[str, str]] = {
         "claude_setup_done_title": "✅ Claude कनेक्ट हो गया",
         "claude_setup_done_text": "Pixie भारी काम — C++, डिबगिंग और बड़े बदलाव — पृष्ठभूमि में Claude को देती है, जबकि आप उससे बात करते रहते हैं। होम स्क्रीन का स्विच इसे कभी भी बंद कर सकता है।",
         "claude_setup_done_btn": "पूर्ण — होम पर वापस",
+        "claude_open_window_btn": "Claude Code विंडो खोलें",
+        "claude_open_window_failed": "Claude Code विंडो नहीं खुल सकी।",
     },
     "fr": {
         "claude_setup_back": "← Retour",
@@ -2170,6 +2182,8 @@ _CLAUDE_SETUP: dict[str, dict[str, str]] = {
         "claude_setup_done_title": "✅ Claude est connecté",
         "claude_setup_done_text": "Pixie confie à Claude les tâches lourdes — C++, débogage et gros changements — en arrière-plan pendant que vous continuez de lui parler. L'interrupteur de l'écran d'accueil peut désactiver cela à tout moment.",
         "claude_setup_done_btn": "Terminé — retour à l'accueil",
+        "claude_open_window_btn": "Ouvrir la fenêtre Claude Code",
+        "claude_open_window_failed": "Impossible d'ouvrir la fenêtre Claude Code.",
     },
     "de": {
         "claude_setup_back": "← Zurück",
@@ -2223,6 +2237,8 @@ _CLAUDE_SETUP: dict[str, dict[str, str]] = {
         "claude_setup_done_title": "✅ Claude ist verbunden",
         "claude_setup_done_text": "Pixie gibt die schweren Aufgaben — C++, Debugging und große Änderungen — im Hintergrund an Claude ab, während du weiter mit ihr sprichst. Der Schalter auf dem Startbildschirm kann das jederzeit abschalten.",
         "claude_setup_done_btn": "Fertig — zurück zum Start",
+        "claude_open_window_btn": "Claude-Code-Fenster öffnen",
+        "claude_open_window_failed": "Das Claude-Code-Fenster konnte nicht geöffnet werden.",
     },
 }
 
