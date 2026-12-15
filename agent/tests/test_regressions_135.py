@@ -211,13 +211,17 @@ class ClaudeSafetyTest(unittest.TestCase):
         self.assertEqual(ca._rule_path("D:\\UE_5.8\\"), "//d/UE_5.8") if os.name == "nt" else None
         self.assertIn("READ-ONLY", ca.SYSTEM_APPEND)
 
-    def test_install_console_script_is_encoded_and_talks(self):  # live note 3
+    def test_install_script_is_hidden_and_reports_stages(self):  # live note 3 (now without a console)
         cmd = ca.encoded_powershell(ca.INSTALL_SCRIPT)
         self.assertEqual(cmd[-2], "-EncodedCommand")
         text = base64.b64decode(cmd[-1]).decode("utf-16-le")
         self.assertIn("irm https://claude.ai/install.ps1", text)
-        self.assertLess(text.index("Write-Host 'Pixie: installing"), text.index("irm https://"), "says something first")
-        self.assertIn("Read-Host", text)
+        self.assertLess(text.index("'PIXIE:check'"), text.index("irm https://"), "reports the check stage first")
+        self.assertIn("PIXIE:version:", text)
+        self.assertIn("PIXIE:done:", text)
+        self.assertIn("PIXIE:error:region", text)
+        self.assertIn("UTF8Encoding", text, "powershell output must be UTF-8 whatever the system code page is")
+        self.assertNotIn("Read-Host", text, "nothing waits for a key press: there is no window to close")
 
     def test_delegation_asks_first(self):
         self.assertIn("ASK FIRST", claude_tools.DELEGATION_PROMPT)

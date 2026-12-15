@@ -20,6 +20,7 @@ pyinstaller --noconfirm --onedir --windowed --name Pixie `
   --hidden-import=ue_blueprint_tools `
   --hidden-import=ue_bp_templates `
   --hidden-import=claude_agent `
+  --hidden-import=claude_setup `
   --hidden-import=claude_tools `
   --hidden-import=job_manager `
   --hidden-import=resource_locks `

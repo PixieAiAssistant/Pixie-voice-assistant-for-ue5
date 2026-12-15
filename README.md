@@ -119,7 +119,7 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 * **Fall damage template works on Characters**, overlap events of components are found when asked as plain events, and vector values like `[0,0,1800]` are accepted.
 * **Shorter, livelier replies:** one or two sentences, and every personality was tuned to match.
 * **After an editor crash** Pixie says once that Unreal is not responding instead of repeating the last action and answer.
-* **Claude:** Pixie asks before handing work to Claude, the engine folder is read-only for it, and your Gemini key is never passed to it or to terminal commands. The Claude Code install window now shows what it is doing.
+* **Claude:** Pixie asks before handing work to Claude, the engine folder is read-only for it, and your Gemini key is never passed to it or to terminal commands. The Claude Code setup shows what it is doing.
 * **Fixes:** safe rollback of Blueprint edits in headless runs, background task cancel and lock races, damaged config values, unit tests in the release build.
 
 ## What's new in 1.3.4

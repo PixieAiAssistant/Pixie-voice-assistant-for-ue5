@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -176,39 +177,46 @@ def forget_status() -> None:
         _status_cache.clear()
 
 
-# Shown in a visible window. The official installer prints nothing while it downloads (~1-3 min), which looked
-# like an empty, frozen PowerShell window: say what is happening first, report failures, keep the window open.
+# ---------------------------------------------------------------------------
+# Setup without a console: the installer and the sign-in run hidden, the app window explains each step
+# ---------------------------------------------------------------------------
+
+INSTALL_TIMEOUT_SEC = 25 * 60      # ~300 MB download plus unpacking
+LOGIN_TIMEOUT_SEC = 15 * 60        # time to sign in on the claude.ai page and paste the code
+
+# Runs hidden (CREATE_NO_WINDOW). Every stage prints a `PIXIE:` line, so the window can say what is going on:
+# the official installer itself stays silent for minutes while it downloads and reports nothing to Pixie.
 INSTALL_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
-try { $Host.UI.RawUI.WindowTitle = 'Pixie: installing Claude Code' } catch {}
-Write-Host 'Pixie: installing Claude Code with the official installer from claude.ai.' -ForegroundColor Cyan
-Write-Host 'Downloading... this takes 1-3 minutes, the window may stay quiet meanwhile.' -ForegroundColor Cyan
-Write-Host ''
-$ok = $true
-try { irm https://claude.ai/install.ps1 | iex } catch {
-    $ok = $false
-    Write-Host ('Install failed: ' + $_) -ForegroundColor Red
-    Write-Host 'Check the internet connection and press the button in Pixie again.' -ForegroundColor Yellow
-    Write-Host 'Alternative: install Node.js 18+, then run:  npm install -g @anthropic-ai/claude-code' -ForegroundColor Yellow
+Write-Output 'PIXIE:check'
+try {
+    $version = Invoke-RestMethod -Uri 'https://downloads.claude.ai/claude-code-releases/latest' -TimeoutSec 30
+} catch {
+    Write-Output ('PIXIE:error:network:' + $_.Exception.Message)
+    exit 1
 }
-if ($ok) {
-    $c = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
-    if (-not (Test-Path $c)) { $c = (Get-Command claude -ErrorAction SilentlyContinue).Source }
-    if ($c) {
-        Write-Host ''
-        Write-Host 'Claude Code is installed. Sign in with your Claude Pro/Max account in the browser:' -ForegroundColor Green
-        $ErrorActionPreference = 'Continue'
-        & $c auth login
-        Write-Host ''
-        Write-Host 'Done: Pixie picks it up by itself in a few seconds.' -ForegroundColor Green
-    } else {
-        Write-Host 'The installer finished but claude.exe was not found. Restart Pixie and try again.' -ForegroundColor Yellow
-    }
+if ([string]$version -notmatch '^\d+\.\d+\.\d+') {
+    Write-Output 'PIXIE:error:region'
+    exit 1
 }
-Write-Host ''
-Read-Host 'Press Enter to close this window'
+Write-Output ('PIXIE:version:' + $version)
+try {
+    irm https://claude.ai/install.ps1 | iex
+} catch {
+    Write-Output ('PIXIE:error:install:' + $_.Exception.Message)
+    exit 1
+}
+$cli = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
+if (-not (Test-Path $cli)) {
+    $found = Get-Command claude -ErrorAction SilentlyContinue
+    if ($found) { $cli = $found.Source }
+}
+if ($cli -and (Test-Path $cli)) { Write-Output ('PIXIE:done:' + $cli); exit 0 }
+Write-Output 'PIXIE:error:notfound'
+exit 1
 """
 
 
@@ -219,29 +227,317 @@ def encoded_powershell(script: str) -> list[str]:
             base64.b64encode(script.encode("utf-16-le")).decode("ascii")]
 
 
-def open_install_console() -> bool:
-    """Opens a visible PowerShell window with the official Claude Code installer (the user watches it)."""
-    return _open_console(encoded_powershell(INSTALL_SCRIPT))
-
-
-def open_login_console(cli: str) -> bool:
-    """Opens a visible console where the user signs in to their Claude subscription in the browser."""
-    safe = str(cli).replace("'", "''")
-    script = ("try { $Host.UI.RawUI.WindowTitle = 'Pixie: Claude sign-in' } catch {}\n"
-              "Write-Host 'Sign in with your Claude Pro/Max account in the browser that opens...' -ForegroundColor Cyan\n"
-              f"& '{safe}' auth login\n"
-              "Write-Host ''\nRead-Host 'Done. Press Enter to close'\n")
-    return _open_console(encoded_powershell(script))
-
-
-def _open_console(cmd: list[str]) -> bool:
+def _kill(proc) -> None:
+    """Stops a helper process together with its children (the installer, the sign-in CLI)."""
+    if proc is None:
+        return
     try:
-        env = child_env({"claude_auth": "subscription"})
-        subprocess.Popen(cmd, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0), env=env)
-        forget_status()
+        from job_manager import kill_tree
+        kill_tree(proc)
+    except Exception:
+        pass
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except Exception:
+        pass
+
+
+@dataclass
+class InstallState:
+    ok: bool = False
+    cli: str = ""
+    version: str = ""
+    code: str = ""          # "" | network | region | install | notfound | timeout | cancelled | start
+    detail: str = ""
+
+
+def parse_install_line(line: str) -> tuple[str, str]:
+    """One line of the hidden installer output → (stage, detail).
+
+    stage: checking | downloading | installing | done | error | log
+    For "error" the detail is "<code>|<message>"; code: network | region | install | notfound.
+    """
+    text = line.strip()
+    if not text:
+        return "", ""
+    if text == "PIXIE:check":
+        return "checking", ""
+    if text.startswith("PIXIE:version:"):
+        return "downloading", text.split(":", 2)[2].strip()
+    if text.startswith("PIXIE:done:"):
+        return "done", text.split(":", 2)[2].strip()
+    if text.startswith("PIXIE:error:"):
+        code, _, detail = text[len("PIXIE:error:"):].partition(":")
+        return "error", f"{(code or 'install').strip()}|{detail.strip()}"
+    if "setting up" in text.lower():
+        return "installing", ""
+    return "log", text[:200]
+
+
+def install_cli(on_event: Callable[[str, str], None] | None = None, config: dict | None = None,
+                timeout: float = INSTALL_TIMEOUT_SEC, cancel: threading.Event | None = None,
+                popen=subprocess.Popen) -> InstallState:
+    """Installs Claude Code with the official installer in a hidden window; every stage is reported.
+
+    on_event(stage, detail) is called from the worker thread:
+      checking | downloading (version) | installing | done (cli path) | error (code).
+    The download takes minutes: the window shows the stage text meanwhile. cancel (optional) stops it.
+    """
+    def emit(stage: str, detail: str = "") -> None:
+        if on_event:
+            try:
+                on_event(stage, detail)
+            except Exception:
+                pass
+
+    try:
+        proc = popen(encoded_powershell(INSTALL_SCRIPT), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                     creationflags=CREATE_NO_WINDOW, env=child_env(config))
+    except OSError as exc:
+        emit("error", "start")
+        return InstallState(code="start", detail=str(exc))
+
+    flags = {"timeout": False, "cancel": False}
+    finished = threading.Event()
+
+    def stop_install(flag: str = "") -> None:
+        if flag:
+            flags[flag] = True
+        _kill(proc)
+
+    timer = threading.Timer(timeout, stop_install, kwargs={"flag": "timeout"})
+    timer.daemon = True
+    timer.start()
+    if cancel is not None:
+        def watch_cancel() -> None:
+            while not finished.is_set() and not cancel.is_set():
+                time.sleep(0.2)
+            if cancel.is_set() and not finished.is_set():
+                stop_install("cancel")
+        threading.Thread(target=watch_cancel, daemon=True).start()
+
+    state = InstallState()
+    logs: list[str] = []
+    try:
+        for line in proc.stdout:
+            stage, detail = parse_install_line(line)
+            if stage == "checking":
+                emit("checking")
+            elif stage == "downloading":
+                state.version = detail
+                emit("downloading", detail)
+            elif stage == "installing":
+                emit("installing")
+            elif stage == "done":
+                state.cli = detail
+            elif stage == "error":
+                code, _, message = detail.partition("|")
+                state.code, state.detail = code or "install", message
+                emit("error", state.code)
+            elif stage == "log" and detail:
+                logs.append(detail)
+                del logs[:-5]
+        proc.wait()
+    finally:
+        finished.set()
+        timer.cancel()
+        try:
+            proc.stdout.close()
+        except (OSError, ValueError, AttributeError):
+            pass
+    if flags["cancel"]:
+        return InstallState(code="cancelled")
+    if flags["timeout"]:
+        emit("error", "timeout")
+        return InstallState(code="timeout")
+    if state.code:
+        return state
+    cli = find_cli(config) or state.cli
+    if proc.returncode != 0 or not cli:
+        state.code = "notfound" if (proc.returncode == 0 and not cli) else "install"
+        state.detail = " ".join(logs[-3:])[:300]
+        emit("error", state.code)
+        return state
+    forget_status()
+    state.ok = True
+    state.cli = cli
+    emit("done", cli)
+    return state
+
+
+def classify_login_error(text: str) -> str:
+    """A message from `claude auth login` → a short code the app window can explain in any language."""
+    low = (text or "").lower()
+    if any(w in low for w in ("code wasn't accepted", "code was not accepted", "invalid code", "expired",
+                              "already used", "incomplete", "sign in again")):
+        return "bad_code"
+    if any(w in low for w in ("not available in your", "supported-countries", "supported_countries",
+                              "unsupported", "region", "country")):
+        return "region"
+    if any(w in low for w in ("enotfound", "etimedout", "econnrefused", "econnreset", "network",
+                              "fetch failed", "getaddrinfo", "timed out", "timeout")):
+        return "network"
+    return "unknown"
+
+
+def clean_login_message(text: str) -> str:
+    """The CLI's own error text without its "Couldn't log in:" prefix, short enough for the window."""
+    message = (text or "").strip()
+    for prefix in ("couldn't log in:", "could not log in:", "error:", "error "):
+        if message.lower().startswith(prefix):
+            return message[len(prefix):].strip()[:300]
+    return message[:300]
+
+
+class LoginSession:
+    """`claude auth login` driven from the Pixie window instead of a console.
+
+    Without a TTY the CLI prints the sign-in link and waits for the code from the browser page.
+    Both go through the window: on_event(kind, text) is called from the reader thread with
+      kind "link"   — the URL to show (the CLI opens the browser itself; the link stays for a VPN browser)
+      kind "code"   — the CLI is now waiting for the code (the window shows the code field)
+      kind "done"   — the CLI exited cleanly and `auth status` confirms the sign-in; text is its code
+      kind "failed" — the sign-in did not succeed; text is the CLI's message ("timeout" when it expired)
+      kind "closed" — the session was cancelled from the window
+    """
+
+    LINK_RE = re.compile(r"https?://\S+")
+
+    def __init__(self, cli: str, config: dict | None = None,
+                 on_event: Callable[[str, str], None] | None = None, popen=subprocess.Popen,
+                 verify: Callable[[], ClaudeStatus] | None = None, timeout: float = LOGIN_TIMEOUT_SEC) -> None:
+        self.cli = cli
+        self.config = config or {}
+        self.on_event = on_event
+        self.verify = verify or (lambda: check_status(self.config, use_cache=False))
+        self._popen = popen
+        self._timeout = timeout
+        self._proc = None
+        self._timer: threading.Timer | None = None
+        self._cancelled = False
+        self._expired = False
+        self._prompted = False
+        self._lines: list[str] = []
+        self.link = ""
+
+    @property
+    def running(self) -> bool:
+        try:
+            return self._proc is not None and self._proc.poll() is None
+        except Exception:
+            return False
+
+    def start(self) -> bool:
+        if self._proc is not None:
+            return True
+        # COLUMNS: without it the CLI wraps the sign-in link at 80 columns and the link breaks.
+        env = child_env(self.config, {"COLUMNS": "1000"})
+        try:
+            self._proc = self._popen([self.cli, "auth", "login"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                                     creationflags=CREATE_NO_WINDOW, env=env)
+        except OSError:
+            self._emit("failed", "start")
+            return False
+        threading.Thread(target=self._reader, daemon=True).start()
+        self._timer = threading.Timer(self._timeout, self._expire)
+        self._timer.daemon = True
+        self._timer.start()
         return True
-    except OSError:
-        return False
+
+    def submit_code(self, code: str) -> bool:
+        """Sends the code from the browser page to the CLI that is waiting at its prompt."""
+        text = "".join((code or "").split())   # a pasted code may carry spaces or line breaks
+        if not text or not self.running or self._proc.stdin is None:
+            return False
+        try:
+            self._proc.stdin.write(text + "\n")
+            self._proc.stdin.flush()
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+        if self._timer:
+            self._timer.cancel()
+        _kill(self._proc)
+
+    def _expire(self) -> None:
+        if not self.running:
+            return
+        self._expired = True
+        _kill(self._proc)
+
+    def _emit(self, kind: str, text: str = "") -> None:
+        if self.on_event:
+            try:
+                self.on_event(kind, text)
+            except Exception:
+                pass
+
+
+    def _reader(self) -> None:
+        proc = self._proc
+        buf = ""
+        try:
+            while True:
+                char = proc.stdout.read(1)     # char by char: the prompt has no line break after it
+                if not char:
+                    break
+                buf += char
+                if char == "\n":
+                    self._handle_line(buf)
+                    buf = ""
+                elif not self._prompted and "paste code" in buf.lower():
+                    self._prompted = True
+                    self._emit("code")
+        except (OSError, ValueError, AttributeError):
+            pass
+        if buf.strip():
+            self._handle_line(buf)
+        try:
+            rc = proc.wait()
+        except Exception:
+            rc = -1
+        if self._timer:
+            self._timer.cancel()
+        for stream in (proc.stdout, proc.stdin):
+            try:
+                stream.close()
+            except (OSError, ValueError, AttributeError):
+                pass
+        if self._cancelled:
+            self._emit("closed")
+            return
+        if self._expired:
+            self._emit("failed", "timeout")
+            return
+        if rc == 0:
+            status = self.verify()     # a clean exit is not trusted on its own: ask `auth status`
+            if status.ready:
+                self._emit("done", status.code)
+                return
+        self._emit("failed", self._lines[-1] if self._lines else "")
+
+    def _handle_line(self, line: str) -> None:
+        text = line.strip()
+        if not text:
+            return
+        if "paste code" in text.lower():
+            # The CLI writes its answer right after the prompt: "Paste code here if prompted > Couldn't log in: ..."
+            text = text.split(">", 1)[1].strip() if ">" in text else ""
+            if not text:
+                return
+        match = self.LINK_RE.search(text)
+        if match and not self.link:
+            self.link = match.group(0).rstrip(".,)")
+            self._emit("link", self.link)
+            return
+        self._lines.append(text)
+        del self._lines[:-10]
 
 
 # ---------------------------------------------------------------------------

@@ -81,8 +81,8 @@ def not_ready_text(status: claude_agent.ClaudeStatus) -> str:
         "not_logged_in": "Claude Code is not signed in to a Claude subscription",
     }.get(status.code, status.code)
     return (f"❌ Claude is not connected ({reason}). Do the task yourself if you reasonably can. Otherwise tell the user "
-            "in one sentence: on the Pixie home screen, the card \"Claude for heavy tasks\" connects it in one click "
-            "(their Claude Pro/Max subscription, no API key).")
+            "in one sentence: on the Pixie home screen, the card \"Claude for heavy tasks\" opens the connection page, "
+            "which installs Claude Code and signs in with their Claude Pro/Max subscription (no API key).")
 
 
 def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[], dict],

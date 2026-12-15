@@ -18,6 +18,7 @@ import webbrowser
 import customtkinter as ctk
 
 import claude_agent
+import claude_setup
 import licensing
 import ue_versions
 import ui_theme as theme
@@ -27,7 +28,6 @@ from localization import _ as _loc, personality_label, project_label
 PRICING_URL = licensing.PRO_PURCHASE_URL  # single purchase URL: the website's pricing section
 WINDOW_SIZE = "540x760"
 PLUGIN_RETRY_MS = 5000      # plugin files locked by a running editor: try again by itself
-CLAUDE_POLL_MS = 4000       # after "install"/"sign in" re-check the CLI state for a while
 
 # Marker argument: when started with this flag, the process is the AGENT
 # (launched by the dashboard as a child process; it runs main()).
@@ -145,8 +145,11 @@ class Dashboard(ctk.CTk):
         self._refresh_agent_state()
 
     def _build_ui(self):
-        outer = ctk.CTkFrame(self, fg_color="transparent")
-        outer.pack(fill="both", expand=True, padx=26, pady=22)
+        # The home cards live in their own frame: the "Connect Claude" page replaces them in this window.
+        self._claude_page = None
+        self._home = ctk.CTkFrame(self, fg_color="transparent")
+        self._home.pack(fill="both", expand=True, padx=26, pady=22)
+        outer = self._home
         name = self.data.get("assistant_name", "Pixie")
 
         # --- Header island: status dot (as on the panel), name, status, theme ---
@@ -344,7 +347,6 @@ class Dashboard(ctk.CTk):
         self.claude_status_label.pack(fill="x", padx=16, pady=(4, 14))
         self.claude_btn = theme.button(card, "", "secondary", height=32, command=self._on_claude_action)
         self._claude_state = None
-        self._claude_poll_until = 0.0
         self._refresh_claude(use_cache=True)
 
     def _on_claude_toggle(self):
@@ -371,44 +373,48 @@ class Dashboard(ctk.CTk):
                "not_logged_in": "claude_status_not_logged_in", "ready": "claude_status_ready",
                "api_billing": "claude_status_api_billing"}.get(status.code, "claude_status_not_installed")
         color = theme.COLOR_SUCCESS if status.code == "ready" else theme.COLOR_TEXT_DIM
-        # While the install/sign-in window is open, keep saying so: re-showing "not installed" on every poll
-        # looked like the button did nothing.
-        waiting = status.code in ("not_installed", "not_logged_in") and time.time() < self._claude_poll_until
-        if waiting:
-            key, color = "claude_waiting_console", theme.ACCENT
-        elif status.code not in ("not_installed", "not_logged_in"):
-            self._claude_poll_until = 0.0
         self.claude_status_label.configure(text=_loc(key, self._lang), text_color=color)
         self.claude_btn.pack_forget()
         action = {"not_installed": "claude_install_btn", "not_logged_in": "claude_login_btn"}.get(status.code)
         if action:
-            recently = time.time() - getattr(self, "_claude_clicked_at", 0.0) < 20
-            self.claude_btn.configure(text=_loc(action, self._lang),
-                                      state="disabled" if waiting and recently else "normal")
+            self.claude_btn.configure(text=_loc(action, self._lang), state="normal")
             self.claude_status_label.pack_configure(pady=(4, 4))
             self.claude_btn.pack(fill="x", padx=16, pady=(4, 14))
         else:
             self.claude_status_label.pack_configure(pady=(4, 14))
-        if status.code in ("not_installed", "not_logged_in") and time.time() < self._claude_poll_until:
-            self.after(CLAUDE_POLL_MS, lambda: self._refresh_claude(use_cache=False))
 
     def _on_claude_action(self):
-        status = self._claude_state
-        if status is None:
+        """Opens the "Connect Claude" page in this window: install and sign-in are explained there."""
+        self._open_claude_setup()
+
+    def _open_claude_setup(self):
+        if self._claude_page is not None:
             return
-        opened = False
-        if status.code == "not_installed":
-            opened = claude_agent.open_install_console()
-        elif status.code == "not_logged_in" and status.cli:
-            opened = claude_agent.open_login_console(status.cli)
-        if not opened:
-            self.claude_status_label.configure(text="PowerShell could not be started.", text_color=theme.COLOR_TEXT_DIM)
-            return
-        self._claude_clicked_at = time.time()
-        self.claude_btn.configure(state="disabled")
-        self._claude_poll_until = time.time() + 600
-        self.claude_status_label.configure(text=_loc("claude_waiting_console", self._lang))
-        self.after(CLAUDE_POLL_MS, lambda: self._refresh_claude(use_cache=False))
+        self._home.pack_forget()
+        page = claude_setup.ClaudeSetupPage(
+            self, lang=self._lang, config=dict(self.data), status=self._claude_state,
+            on_back=self._close_claude_setup, on_changed=self._on_claude_changed)
+        page.pack(fill="both", expand=True, padx=26, pady=22)
+        self._claude_page = page
+
+    def _on_claude_changed(self, status):
+        """The setup page reports a new Claude state: keep the home card in sync."""
+        self._claude_state = status
+        self._show_claude(status)
+
+    def _close_claude_page(self):
+        """Closes the "Connect Claude" page (if open) and stops what it was running."""
+        page, self._claude_page = self._claude_page, None
+        if page is not None:
+            try:
+                page.close()
+            except Exception:
+                pass
+
+    def _close_claude_setup(self):
+        self._close_claude_page()
+        self._home.pack(fill="both", expand=True, padx=26, pady=22)
+        self._refresh_claude(use_cache=False)
 
     def _on_theme_pick(self, new_theme: str):
         theme.apply_theme(new_theme)
@@ -592,6 +598,7 @@ class Dashboard(ctk.CTk):
         # If the agent is running, stop it before opening the settings
         if self._is_agent_running():
             self._stop_agent()
+        self._close_claude_page()
         self.destroy()
         try:
             from onboarding import run_onboarding
@@ -603,6 +610,9 @@ class Dashboard(ctk.CTk):
 
     def _on_exit(self):
         """Closing with the X: kill ALL agent processes and exit."""
+        # The setup page may be waiting for a sign-in or downloading Claude Code: stop it first
+        self._close_claude_page()
+
         # Forcefully kill all Pixie agent processes (including their child tree)
         _kill_all_pixie_agents()
 
