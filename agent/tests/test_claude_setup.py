@@ -340,3 +340,53 @@ class SetupTextsTest(unittest.TestCase):
         keys = set(re.findall(r'"(claude_setup_[\w]+)"', source))
         self.assertTrue(keys)
         self.assertEqual(sorted(k for k in keys if k not in loc._CLAUDE_SETUP["en"]), [])
+
+
+class ClaudeCardTextsTest(unittest.TestCase):
+    """The home card texts exist in all UI languages and do not tell the user that signing in spends limits."""
+
+    LANGS = ("en", "ru", "uk", "es", "zh", "hi", "fr", "de")
+    OLD_PHRASES = {
+        "en": "to use its limits",
+        "ru": "чтобы тратились",
+        "uk": "щоб витрачалися",
+        "es": "para usar sus límites",
+        "zh": "以使用订阅额度",
+        "hi": "उसकी सीमाएँ इस्तेमाल करने के लिए",
+        "fr": "pour utiliser ses limites",
+        "de": "um dessen Limits zu nutzen",
+    }
+    REASSURANCE = {
+        "en": "Pixie takes the routine on herself and saves your subscription limits — Claude is called only for complex tasks",
+        "ru": "Pixie берёт рутину на себя и бережёт лимиты подписки — Claude вызывается только для сложных задач",
+        "uk": "Pixie бере рутину на себе й береже ліміти підписки — Claude викликається лише для складних задач",
+        "es": "Pixie asume la rutina y cuida los límites de tu suscripción — Claude se usa solo para tareas complejas",
+        "zh": "Pixie 自己处理日常琐事并节省订阅额度——只有复杂任务才会交给 Claude",
+        "hi": "Pixie रूटीन काम खुद करती है और सदस्यता की सीमाएँ बचाती है — Claude सिर्फ़ जटिल कामों के लिए बुलाया जाता है",
+        "fr": "Pixie prend la routine à son compte et ménage les limites de votre abonnement — Claude n'est appelé que pour les tâches complexes",
+        "de": "Pixie übernimmt die Routine selbst und schont die Limits deines Abos — Claude wird nur für komplexe Aufgaben aufgerufen",
+    }
+
+    def test_all_languages(self):
+        en = loc._AUTO_AND_CLAUDE["en"]
+        for lang in self.LANGS:
+            texts = loc._AUTO_AND_CLAUDE.get(lang) or {}
+            self.assertTrue(texts, f"no Claude card texts for {lang}")
+            for key, english in en.items():
+                self.assertTrue(str(texts.get(key, "")).strip(), f"{lang}.{key} is missing")
+                self.assertEqual(set(re.findall(r"\{(\w+)\}", english)),
+                                 set(re.findall(r"\{(\w+)\}", texts[key])),
+                                 f"{lang}.{key}: format fields differ from English")
+                self.assertEqual(loc.UI_LOCALIZATION[lang][key], texts[key], f"{lang}.{key} is not merged")
+
+    def test_no_spend_your_limits_wording(self):
+        for lang in self.LANGS:
+            text = loc._("claude_status_not_logged_in", lang)
+            self.assertNotIn(self.OLD_PHRASES[lang], text, f"{lang}: the old wording is back")
+            self.assertIn(self.REASSURANCE[lang], text, f"{lang}: the reassurance is missing")
+
+    def test_reassurance_on_the_card(self):
+        for lang in self.LANGS:
+            for key in ("claude_status_ready", "claude_status_not_installed"):
+                self.assertIn(self.REASSURANCE[lang], loc._(key, lang), f"{lang}.{key}")
+
