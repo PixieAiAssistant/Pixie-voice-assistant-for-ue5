@@ -122,7 +122,22 @@ class ToolRouter:
         elif result.lstrip().startswith("✅"):
             self._ue_down = None
 
+    # Tools that can change something in the outside world even though resource_locks does not track them.
+    _STATEFUL_TOOLS = {"open_app", "open_url", "type_text", "window_control", "execute_terminal_command",
+                       "claude_delegate"}
+
+    def _state_changed(self, name: str, args: dict) -> bool:
+        """A call that can move the world on (so an identical earlier call is no longer the same action)."""
+        return bool(resource_locks.tool_resources(name, args)) or name in self._STATEFUL_TOOLS
+
     def _remember(self, owner: str, name: str, args: dict, result: str) -> None:
+        success = not result.lstrip().startswith(("❌", "⛔"))
+        if success and self._state_changed(name, args):
+            # The state moved on (play start -> stop -> start, save -> edit -> save, spawn -> undo -> spawn):
+            # older duplicate records describe a different world now; only an identical call in a row is a duplicate.
+            current = self._key(owner, name, args) if name in DEDUP_TOOLS else None
+            for key in [k for k in self._recent if k != current]:
+                self._recent.pop(key, None)
         if name not in DEDUP_TOOLS:
             return
         now = time.monotonic()

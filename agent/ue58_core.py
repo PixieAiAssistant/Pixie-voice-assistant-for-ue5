@@ -243,22 +243,29 @@ def _find_actor(identifier):
 
 def _pixie_ambiguous(identifier):
     """Labels of the actors a partial name matches when there is NO exact match and more than one partial one.
-    _find_actor would silently take the first of them: for deleting/moving that is the wrong actor half the time."""
+    _find_actor would silently take the first of them: for deleting/moving that is the wrong actor half the time.
+    Several actors with exactly the same label are ambiguous too."""
     actor_part, _ = _split_actor_identifier(identifier or "")
     ident = actor_part.lower().strip()
     if not ident or ident in ("selection", "selected", "выделенный", "выделение", "выделенное"):
         return []
-    hits = []
+    exact, hits = [], []
     for actor in _eas().get_all_level_actors():
         name = actor.get_name().lower()
         try:
-            label = _safe_label(actor).lower()
+            raw_label = _safe_label(actor)
+            label = raw_label.lower()
         except Exception:
-            label = ""
+            raw_label, label = "", ""
+        shown = raw_label or actor.get_name()
         if ident == name or ident == label:
-            return []
+            exact.append(shown)
         if ident in name or ident in label:
-            hits.append(_safe_label(actor) or actor.get_name())
+            hits.append(shown)
+    if len(exact) > 1:
+        return exact
+    if exact:
+        return []
     return hits if len(hits) > 1 else []
 
 def _pixie_ambiguous_error(identifier, hits):

@@ -689,7 +689,11 @@ for actor in selected:
         "class": actor.get_class().get_name(),
         "location": [round(loc.x, 1), round(loc.y, 1), round(loc.z, 1)],
     })
-_output({"selected": rows, "count": len(rows)})
+_res = {"selected": rows, "count": len(rows)}
+if _pixie_in_pie():
+    _res["warning"] = ("Play In Editor is running: the editor selection may read as empty now; "
+                       "stop the game first (ue_play action=stop).")
+_output(_res)
 """
 
 COMMON_ACTOR_PROPERTIES = [

@@ -1599,7 +1599,8 @@ tools_list = [
             name="ue_load_level",
             description=(f"Open a UE{UE_VERSION} level/map by its /Game/... path. create=true makes a NEW level there and "
                          "opens it (levels are never made with ue_bp_create). template: basic (floor, sky, light; default) | "
-                         "empty | open_world."),
+                         "empty | open_world. If the open level has unsaved changes the call refuses: "
+                         "ask the user and pass if_unsaved=save or discard."),
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -2192,6 +2193,9 @@ def _build_system_instruction() -> str:
         "'Геометрия', 'BSP', 'кисть', 'лестница' → ue_add_brush. 'Поставь X над/рядом с выделенным' → read ue_get_selection, "
         "then SPAWN X at an offset location — never duplicate the selected actor unless the user says 'дублируй/копию'.\n"
         "\n"
+        "🗺️ LEVELS & UNSAVED CHANGES: ue_load_level opens an existing level or creates a NEW one (create=true); never make a level with ue_bp_create. "
+        "If ue_load_level says the open level has UNSAVED changes, nothing was done: ask the user whether to save (if_unsaved=save) or discard (if_unsaved=discard) them; "
+        "never pick discard yourself. ue_save_level saves the current level (save_all=true saves every modified package).\n"
         "Asset paths always start with /Game/. Example: /Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter.\n"
         "Read the JSON responses from tools carefully — they contain exact names, paths and before/after values.\n"
         "`execute_unreal_python` — only when no ue_* tool fits. Get exact API names from `ue_api_lookup` (the live engine) or a recipe first.\n"

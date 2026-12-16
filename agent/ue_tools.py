@@ -98,6 +98,9 @@ _res = {"folder": folder, "count": len(rows), "assets": rows}
 if len(rows) >= limit:
     _res["truncated"] = True
     _res["note"] = "limit reached: there may be more assets; count is only how many are listed"
+if _pixie_in_pie():
+    _res["warning"] = ("Play In Editor is running: asset listing may come back empty or incomplete now. "
+                       "Do not conclude assets are missing; stop the game first (ue_play action=stop).")
 _output(_res)
 """
 
@@ -179,9 +182,12 @@ else:
 """
 
 LIST_ACTOR_COMPONENTS_SCRIPT = r"""
-actor = _find_actor(identifier)
-if not actor:
-    _output({"error": "Actor not found", "identifier": identifier})
+_amb = _pixie_ambiguous(identifier)
+actor = None if _amb else _find_actor(identifier)
+if _amb:
+    _output(_pixie_ambiguous_error(identifier, _amb))
+elif not actor:
+    _output({"error": PIXIE_PIE_ERROR if _pixie_in_pie() else "Actor not found", "identifier": identifier})
 else:
     rows = [_component_snapshot(comp, display) for comp, display in _list_components(actor)]
     bp_path = _resolve_blueprint_path(actor)
@@ -452,9 +458,13 @@ if target.startswith("/Game") or target.startswith("Game/"):
         rows = _toolset_get_properties(obj, _properties)
         _output({"type": "asset", "path": _normalize_game_path(target), "properties": rows})
 else:
-    actor = _find_actor(_actor_ident or target)
-    if not actor:
-        _output({"error": "Object not found", "target": target})
+    _ident = _actor_ident or target
+    _amb = _pixie_ambiguous(_ident)
+    actor = None if _amb else _find_actor(_ident)
+    if _amb:
+        _output(_pixie_ambiguous_error(_ident, _amb))
+    elif not actor:
+        _output({"error": PIXIE_PIE_ERROR if _pixie_in_pie() else "Object not found", "target": target})
     else:
         obj = actor
         comp_display = None
@@ -586,8 +596,13 @@ else:
     if mesh is not None:
         actor_class = unreal.SkeletalMeshActor if isinstance(mesh, unreal.SkeletalMesh) else unreal.StaticMeshActor
 
-    _target = _pixie_target(relative_to) if relative_to else None
-    if relative_to and _target is None:
+    _rel_amb = _pixie_ambiguous(relative_to) if relative_to else []
+    _target = None if _rel_amb else (_pixie_target(relative_to) if relative_to else None)
+    if relative_to and _rel_amb:
+        _err = _pixie_ambiguous_error(relative_to, _rel_amb)
+        _err["error"] += " Nothing was spawned."
+        _output(_err)
+    elif relative_to and _target is None:
         _output({"error": f"Reference actor not found: {relative_to}. Nothing was spawned. 'selection' = the actor "
                           "selected in the editor (select one first), or give its name/label from ue_list_actors."})
     elif not actor_class:
@@ -771,9 +786,19 @@ else:
 """
 
 ATTACH_ACTOR_SCRIPT = r"""
-child = _find_actor(child_identifier)
-parent = _find_actor(parent_identifier)
-if not child:
+_amb_child = _pixie_ambiguous(child_identifier)
+_amb_parent = _pixie_ambiguous(parent_identifier)
+child = None if _amb_child else _find_actor(child_identifier)
+parent = None if _amb_parent else _find_actor(parent_identifier)
+if _amb_child:
+    _err = _pixie_ambiguous_error(child_identifier, _amb_child)
+    _err["error"] += " Nothing was attached."
+    _output(_err)
+elif _amb_parent:
+    _err = _pixie_ambiguous_error(parent_identifier, _amb_parent)
+    _err["error"] += " Nothing was attached."
+    _output(_err)
+elif not child:
     _output({"error": "Child actor not found", "identifier": child_identifier})
 elif not parent:
     _output({"error": "Parent actor not found", "identifier": parent_identifier})
@@ -1051,9 +1076,14 @@ TELEPORT_ACTOR_SCRIPT = """
 identifier = identifier.strip()
 _amb = _pixie_ambiguous(identifier)
 actor = None if _amb else _pixie_target(identifier)
-_target = _pixie_target(relative_to) if relative_to else None
+_rel_amb = _pixie_ambiguous(relative_to) if relative_to else []
+_target = None if _rel_amb else (_pixie_target(relative_to) if relative_to else None)
 if _amb:
     _output(_pixie_ambiguous_error(identifier, _amb))
+elif _rel_amb:
+    _err = _pixie_ambiguous_error(relative_to, _rel_amb)
+    _err["error"] += " Nothing was moved."
+    _output(_err)
 elif not actor:
     _output({"error": "Actor not found", "identifier": identifier})
 elif relative_to and _target is None:
