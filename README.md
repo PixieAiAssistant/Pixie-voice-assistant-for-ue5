@@ -14,7 +14,7 @@ Every change it makes can be undone.
 [![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
 [![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
-[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-136)
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-137)
 
 <img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
@@ -110,6 +110,18 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "What does the design doc say about enemy health?"
 > "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
 > "Ask Claude to write a C++ health component for the hero." *(runs in the background; keep talking to Pixie)*
+
+## What's new in 1.3.7
+
+* **Undo works step by step:** saying "undo" and then "undo again" really reverts two commands back. "Undo the last two/three" is one call (`ue_undo` now takes `steps`), a partial result is reported honestly as "N of M", and a duplicate call that was skipped is no longer marked as a success.
+* **Honest counts and lists:** `ue_list_actors` now returns `count` = how many actors matched the filter (not cut by the display limit) and `total_in_level` = all actors on the level, with an explicit note; asset lists say when a limit cut them.
+* **Play In Editor:** level-editing tools answer at once with a clear "stop the game" message instead of a misleading "Class not found"; asset loading falls back to `unreal.load_asset`; read tools warn that the level reads as empty while the game is running.
+* **Levels:** `ue_load_level` no longer silently throws away unsaved level changes — `if_unsaved=stop` (default, asks the user), `save` or `discard`; `ue_save_level` and `ue_delete_actor` no longer report success when Unreal refused.
+* **Ambiguous actor names** (for example "Cube" with 20 cubes) are refused for delete/move/rename/duplicate/property changes with the list of candidates instead of silently taking the first one.
+* **Transforms:** `ActorLocation`, `ActorRotation` and `K2_SetActorRotation` are routed to `ue_teleport_actor`; spawn/teleport accept `(X=..)`, `(Pitch=..)` and dict forms and never report success for an unreadable location or rotation.
+* **Faster start:** the UE script-library index is built in the background (no ~75 s wait on the first start), and the index file is written atomically.
+* **Prompt tuning** from the live field test: name real items when asked "which/name them", say the result once and stop, undo steps, the `variable_set` input pin hint, and levels vs `ue_bp_create`.
+* **Tests:** 7 new regression tests from the field run, 195 in total.
 
 ## What's new in 1.3.6
 

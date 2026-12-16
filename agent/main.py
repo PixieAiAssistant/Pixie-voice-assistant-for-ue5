@@ -6,7 +6,7 @@ import threading
 import queue
 
 # App version
-APP_VERSION = "1.3.6"
+APP_VERSION = "1.3.7"
 
 
 # =========================================================================
