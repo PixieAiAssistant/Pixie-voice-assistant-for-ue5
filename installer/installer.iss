@@ -72,6 +72,8 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 UsePreviousAppDir=yes
+; An update started from the app closes whatever still holds the old files (Restart Manager).
+CloseApplications=force
 ArchitecturesInstallIn64BitMode=x64compatible
 
 
@@ -122,6 +124,9 @@ Root: HKCU; Subkey: "Software\Pixie"; Flags: uninsdeletekeyifempty
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+; One-click update from the app (updates.installer_command): PixieSetup.exe /SILENT /RELAUNCH ...;
+; the installer starts Pixie again by itself once the new files are in place.
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: IsRelaunch
 
 [UninstallDelete]
 ; Delete the license state/config on full uninstall so no keys are left
@@ -152,3 +157,11 @@ Type: files; Name: "{app}\_internal\*"
 Type: dirifempty; Name: "{app}\_internal"
 Type: dirifempty; Name: "{app}\ue_versions"
 Type: dirifempty; Name: "{app}"
+
+[Code]
+// True for the silent update started from the app (updates.installer_command passes /RELAUNCH).
+// A normal install keeps the usual "Launch Pixie" checkbox on the last page instead.
+function IsRelaunch: Boolean;
+begin
+  Result := WizardSilent and (Pos('/RELAUNCH', UpperCase(GetCmdTail)) > 0);
+end;

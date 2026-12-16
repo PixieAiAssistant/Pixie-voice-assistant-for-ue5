@@ -72,6 +72,9 @@ class ClaudeSetupPage(ctk.CTkFrame):
         self._install_version = ""
         self._install_error = ""
         self._install_detail = ""
+        self._install_bytes = (0, 0)        # (downloaded, total) bytes of Claude Code, for the progress bar
+        self._progress_bar = None
+        self._progress_label = None
 
         self._login: claude_agent.LoginSession | None = None
         self._login_link = ""
@@ -176,6 +179,8 @@ class ClaudeSetupPage(ctk.CTkFrame):
             child.destroy()
         del self._wrap_labels[self._head_wrap_count:]      # the header labels stay, the step labels are rebuilt
         self._code_var = None
+        self._progress_bar = None
+        self._progress_label = None
         code = self._status.code if self._status is not None else ""
         if code == "disabled":
             self._render_disabled()
@@ -204,6 +209,14 @@ class ClaudeSetupPage(ctk.CTkFrame):
             return
         if self._installing:
             self._note(body, self._install_stage_text(), theme.ACCENT)
+            done, total = self._install_bytes
+            if self._install_stage == "downloading" and total:
+                self._progress_bar = ctk.CTkProgressBar(body, height=6, corner_radius=3)
+                self._progress_bar.pack(fill="x", pady=(2, 6))
+                self._progress_label = ctk.CTkLabel(body, text="", font=theme.FONT_SMALL,
+                                                    text_color=theme.COLOR_TEXT_DIM, anchor="w")
+                self._progress_label.pack(fill="x", pady=(0, 6))
+                self._paint_progress()
             busy = theme.button(body, self._t("claude_setup_step1_busy"), "secondary", height=36)
             busy.configure(state="disabled")
             busy.pack(fill="x", pady=(0, 4))
@@ -223,6 +236,19 @@ class ClaudeSetupPage(ctk.CTkFrame):
         theme.button(body, button_text, "primary", height=36, command=self._start_install).pack(
             fill="x", pady=(0, 6))
         self._note(body, self._t("claude_setup_step1_note"), theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
+
+    def _paint_progress(self):
+        """Updates the bar and "Downloaded X of Y MB" in place (no page rebuild, no flicker)."""
+        bar, label = self._progress_bar, self._progress_label
+        done, total = self._install_bytes
+        if bar is None or label is None or not total:
+            return
+        try:
+            bar.set(min(1.0, done / total))
+            label.configure(text=self._t("claude_setup_step1_progress", done=f"{done / 1048576:.1f}",
+                                         total=f"{total / 1048576:.1f}", percent=int(done * 100 / total)))
+        except Exception:
+            pass
 
     def _install_stage_text(self) -> str:
         if self._install_stage == "checking":
@@ -365,6 +391,7 @@ class ClaudeSetupPage(ctk.CTkFrame):
         self._install_version = ""
         self._install_error = ""
         self._install_detail = ""
+        self._install_bytes = (0, 0)
         self._render()
         cfg = dict(self._config)
         cancel = self._install_cancel
@@ -384,6 +411,19 @@ class ClaudeSetupPage(ctk.CTkFrame):
         elif stage == "downloading":
             self._install_stage = "downloading"
             self._install_version = detail
+        elif stage == "progress":
+            if not self._installing or self._install_stage != "downloading":
+                return
+            done, _, total = str(detail).partition("|")
+            try:
+                bytes_now = (int(done), int(total))
+            except ValueError:
+                return
+            had_bar = self._progress_bar is not None and bool(self._install_bytes[1])
+            self._install_bytes = bytes_now
+            if had_bar:
+                self._paint_progress()
+                return
         elif stage == "installing":
             self._install_stage = "installing"
         elif stage == "error":

@@ -171,3 +171,166 @@ def banner_view(info: UpdateInfo, lang: str = "en", current_version: str = "") -
         "buttons": buttons,
         "app_url": info.app_url or RELEASES_PAGE,
     }
+
+
+# ---------------------------------------------------------------------------
+# One-click app update: download PixieSetup.exe, keep the user's data, install over the same folder
+# ---------------------------------------------------------------------------
+# The installer never touches config.json / the licence state (they are not in [Files] and
+# [UninstallDelete] only runs on a real uninstall), so an update keeps the API key, the licence and
+# every setting. The Claude sign-in lives in %USERPROFILE%\.claude and the machine id in HKCU: an
+# update does not touch them either. As an extra guard the files are copied to %LOCALAPPDATA% first
+# and put back on the next start if anything went missing (for example a portable copy moved by hand).
+
+INSTALLER_NAME = "PixieSetup.exe"
+LATEST_INSTALLER_URL = f"https://github.com/{GITHUB_REPO}/releases/latest/download/{INSTALLER_NAME}"
+DOWNLOAD_TIMEOUT = 30.0
+MIN_INSTALLER_BYTES = 1_000_000
+USER_DATA_FILES = ("config.json", "pixie_license_state.json", "pixie_config.json", ".env")
+BACKUP_MAX_AGE_SEC = 3 * 24 * 3600
+
+
+class DownloadCancelled(Exception):
+    pass
+
+
+def installer_urls(version: str) -> list[str]:
+    """The installer of exactly `version` first, the latest release's installer as the fallback."""
+    urls = []
+    if version:
+        urls.append(f"https://github.com/{GITHUB_REPO}/releases/download/v{version}/{INSTALLER_NAME}")
+    urls.append(LATEST_INSTALLER_URL)
+    return urls
+
+
+def format_mb(num_bytes: int) -> str:
+    """12_345_678 -> '11.8' (MB with one decimal)."""
+    return f"{max(0, int(num_bytes)) / (1024 * 1024):.1f}"
+
+
+def download_file(urls: list[str], dest, on_progress: Callable[[int, int], None] | None = None,
+                  cancel=None, opener=None, chunk: int = 256 * 1024):
+    """Downloads the first URL that answers into `dest` (through a .part file); returns dest as a Path.
+
+    on_progress(done_bytes, total_bytes) — total is 0 when the server does not say. cancel: a
+    threading.Event that stops the download (DownloadCancelled). Raises OSError when nothing worked.
+    """
+    from pathlib import Path
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    open_url = opener or (lambda url: urllib.request.urlopen(
+        urllib.request.Request(url, headers={"User-Agent": "Pixie-Updater"}), timeout=DOWNLOAD_TIMEOUT))
+    last_error: Exception | None = None
+    for url in urls:
+        try:
+            with open_url(url) as response, open(part, "wb") as out:
+                try:
+                    total = int(response.headers.get("Content-Length") or 0)
+                except (AttributeError, TypeError, ValueError):
+                    total = 0
+                done = 0
+                if on_progress:
+                    on_progress(0, total)
+                while True:
+                    if cancel is not None and cancel.is_set():
+                        raise DownloadCancelled()
+                    block = response.read(chunk)
+                    if not block:
+                        break
+                    out.write(block)
+                    done += len(block)
+                    if on_progress:
+                        on_progress(done, total)
+            if total and done != total:
+                raise OSError(f"incomplete download: {done} of {total} bytes")
+            if done < MIN_INSTALLER_BYTES:
+                raise OSError(f"the file is too small ({done} bytes)")
+            with open(part, "rb") as check:
+                if check.read(2) != b"MZ":
+                    raise OSError("the file is not a Windows program")
+            if dest.exists():
+                dest.unlink()
+            part.rename(dest)
+            return dest
+        except DownloadCancelled:
+            _remove_quietly(part)
+            raise
+        except Exception as exc:
+            last_error = exc
+            _remove_quietly(part)
+    raise OSError(str(last_error or "download failed"))
+
+
+def _remove_quietly(path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def user_backup_dir():
+    import os
+    from pathlib import Path
+    root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(root) / "Pixie" / "update_backup"
+
+
+def backup_user_data(base_dir, backup_dir=None, from_version: str = "", to_version: str = "") -> list[str]:
+    """Copies the settings/licence files to the backup folder before an update; returns the names copied."""
+    import shutil
+    import time
+    from pathlib import Path
+    base = Path(base_dir)
+    target = Path(backup_dir) if backup_dir else user_backup_dir()
+    target.mkdir(parents=True, exist_ok=True)
+    copied = []
+    for name in USER_DATA_FILES:
+        src = base / name
+        if src.is_file():
+            shutil.copy2(src, target / name)
+            copied.append(name)
+    (target / "backup.json").write_text(json.dumps({
+        "created": time.time(), "from": from_version, "to": to_version,
+        "app_dir": str(base), "files": copied,
+    }), encoding="utf-8")
+    return copied
+
+
+def restore_user_data(base_dir, backup_dir=None, now: float | None = None) -> list[str]:
+    """On start after an update: puts back any backed-up file that is missing, then drops the backup.
+
+    Existing files are never overwritten. A backup older than BACKUP_MAX_AGE_SEC is dropped unused
+    (an update that never ran; after a deliberate uninstall no stale key comes back). Returns the
+    names restored.
+    """
+    import shutil
+    import time
+    from pathlib import Path
+    source = Path(backup_dir) if backup_dir else user_backup_dir()
+    meta_path = source / "backup.json"
+    if not meta_path.is_file():
+        return []
+    restored = []
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        age = (time.time() if now is None else now) - float(meta.get("created") or 0)
+        if 0 <= age <= BACKUP_MAX_AGE_SEC:
+            base = Path(base_dir)
+            for name in meta.get("files") or []:
+                if name not in USER_DATA_FILES:
+                    continue
+                src, dst = source / name, base / name
+                if src.is_file() and not dst.exists():
+                    shutil.copy2(src, dst)
+                    restored.append(name)
+    except Exception:
+        pass
+    shutil.rmtree(source, ignore_errors=True)
+    return restored
+
+
+def installer_command(installer, app_dir) -> list[str]:
+    """Silent install over the current folder; /RELAUNCH makes the installer start Pixie again."""
+    return [str(installer), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
+            "/RELAUNCH", f"/DIR={app_dir}"]

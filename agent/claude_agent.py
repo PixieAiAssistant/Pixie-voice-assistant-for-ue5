@@ -183,6 +183,7 @@ def forget_status() -> None:
 
 INSTALL_TIMEOUT_SEC = 25 * 60      # ~300 MB download plus unpacking
 LOGIN_TIMEOUT_SEC = 15 * 60        # time to sign in on the claude.ai page and paste the code
+PROGRESS_POLL_SEC = 0.5           # how often the size of the Claude Code download is read for the progress bar
 
 # Runs hidden (CREATE_NO_WINDOW). Every stage prints a `PIXIE:` line, so the window can say what is going on:
 # the official installer itself stays silent for minutes while it downloads and reports nothing to Pixie.
@@ -202,6 +203,16 @@ if ([string]$version -notmatch '^\d+\.\d+\.\d+') {
     Write-Output 'PIXIE:error:region'
     exit 1
 }
+$version = ([string]$version).Trim()
+# For the "X of Y MB" progress: the official installer downloads into this very file (see install.ps1),
+# the size comes from the release manifest. Best effort: without it the window shows the stage text only.
+$platform = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'win32-arm64' } else { 'win32-x64' }
+try {
+    $manifest = Invoke-RestMethod -Uri ('https://downloads.claude.ai/claude-code-releases/' + $version + '/manifest.json') -TimeoutSec 30
+    $size = [int64]$manifest.platforms.$platform.size
+    if ($size -gt 0) { Write-Output ('PIXIE:size:' + $size) }
+} catch {}
+Write-Output ('PIXIE:file:' + (Join-Path $env:USERPROFILE ('.claude\downloads\claude-' + $version + '-' + $platform + '.exe')))
 Write-Output ('PIXIE:version:' + $version)
 try {
     irm https://claude.ai/install.ps1 | iex
@@ -265,6 +276,10 @@ def parse_install_line(line: str) -> tuple[str, str]:
         return "checking", ""
     if text.startswith("PIXIE:version:"):
         return "downloading", text.split(":", 2)[2].strip()
+    if text.startswith("PIXIE:size:"):
+        return "size", text.split(":", 2)[2].strip()
+    if text.startswith("PIXIE:file:"):
+        return "file", text.split(":", 2)[2].strip()
     if text.startswith("PIXIE:done:"):
         return "done", text.split(":", 2)[2].strip()
     if text.startswith("PIXIE:error:"):
@@ -320,15 +335,44 @@ def install_cli(on_event: Callable[[str, str], None] | None = None, config: dict
 
     state = InstallState()
     logs: list[str] = []
+    download = {"size": 0, "file": ""}
+    download_over = threading.Event()
+    watchers: list[threading.Thread] = []
+
+    def watch_download() -> None:
+        """Reports "<done>|<total>" bytes while the official installer fills the download file."""
+        path, total, last = download["file"], download["size"], -1
+        while True:     # reads at least once, so even a very fast download shows its size
+            try:
+                done = os.path.getsize(path)
+            except OSError:
+                done = 0
+            done = min(done, total)
+            if done != last:
+                last = done
+                emit("progress", f"{done}|{total}")
+            if done >= total or download_over.is_set():
+                return
+            download_over.wait(PROGRESS_POLL_SEC)
+
     try:
         for line in proc.stdout:
             stage, detail = parse_install_line(line)
             if stage == "checking":
                 emit("checking")
+            elif stage == "size":
+                download["size"] = int(detail) if detail.isdigit() else 0
+            elif stage == "file":
+                download["file"] = detail
             elif stage == "downloading":
                 state.version = detail
                 emit("downloading", detail)
+                if download["size"] > 0 and download["file"]:
+                    watcher = threading.Thread(target=watch_download, daemon=True)
+                    watchers.append(watcher)
+                    watcher.start()
             elif stage == "installing":
+                download_over.set()
                 emit("installing")
             elif stage == "done":
                 state.cli = detail
@@ -341,6 +385,9 @@ def install_cli(on_event: Callable[[str, str], None] | None = None, config: dict
                 del logs[:-5]
         proc.wait()
     finally:
+        download_over.set()
+        for watcher in watchers:
+            watcher.join(2.0)
         finished.set()
         timer.cancel()
         try:

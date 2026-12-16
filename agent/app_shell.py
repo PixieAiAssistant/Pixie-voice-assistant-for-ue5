@@ -136,6 +136,14 @@ class Dashboard(ctk.CTk):
         self._update_banner = None
         self._update_info = None
         self._update_status_label = None
+        self._update_buttons = None
+        self._update_progress = None
+        self._update_progress_label = None
+        self._update_cancel_btn = None
+        self._app_updating = False          # the one-click update is downloading / starting the installer
+        self._update_phase = ""             # downloading | installing
+        self._update_bytes = (0, 0)         # (downloaded, total) bytes of PixieSetup.exe
+        self._update_cancel: threading.Event | None = None
 
         # --- Agent state ---
         self._agent_proc: subprocess.Popen | None = None
@@ -400,24 +408,81 @@ class Dashboard(ctk.CTk):
 
         buttons = ctk.CTkFrame(card, fg_color="transparent")
         buttons.pack(fill="x", padx=16, pady=(0, 14))
-        kinds = view["buttons"]
-        if len(kinds) == 2:
-            buttons.grid_columnconfigure((0, 1), weight=1, uniform="half")
-            theme.button(buttons, _loc("update_app_btn", self._lang), "primary", height=32,
-                         command=self._on_update_app).grid(row=0, column=0, sticky="ew", padx=(0, 5))
-            theme.button(buttons, _loc("update_plugin_btn", self._lang), "secondary", height=32,
-                         command=self._on_update_plugin).grid(row=0, column=1, sticky="ew", padx=(5, 0))
-        elif kinds == ["app"]:
-            theme.button(buttons, _loc("update_app_btn", self._lang), "primary", height=32,
-                         command=self._on_update_app).pack(fill="x")
-        else:
-            theme.button(buttons, _loc("update_plugin_btn", self._lang), "primary", height=32,
-                         command=self._on_update_plugin).pack(fill="x")
-
+        self._update_buttons = buttons
         self._update_status_label = ctk.CTkLabel(
             card, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_DANGER,
             justify="left", anchor="w", wraplength=460,
         )
+        if self._app_updating:
+            self._render_update_progress()
+        else:
+            self._render_update_buttons(view["buttons"])
+
+    def _render_update_buttons(self, kinds):
+        buttons = self._update_buttons
+        for child in list(buttons.winfo_children()):
+            child.destroy()
+        self._update_progress = None
+        self._update_progress_label = None
+        self._update_cancel_btn = None
+        app_text = _loc("update_now_btn", self._lang)
+        if len(kinds) == 2:
+            buttons.grid_columnconfigure((0, 1), weight=1, uniform="half")
+            theme.button(buttons, app_text, "primary", height=32,
+                         command=self._on_update_app).grid(row=0, column=0, sticky="ew", padx=(0, 5))
+            theme.button(buttons, _loc("update_plugin_btn", self._lang), "secondary", height=32,
+                         command=self._on_update_plugin).grid(row=0, column=1, sticky="ew", padx=(5, 0))
+            theme.button(buttons, _loc("update_page_btn", self._lang), "ghost", height=26, font=theme.FONT_SMALL,
+                         command=self._open_release_page).grid(row=1, column=0, columnspan=2, sticky="ew",
+                                                               pady=(6, 0))
+        elif kinds == ["app"]:
+            theme.button(buttons, app_text, "primary", height=32, command=self._on_update_app).pack(fill="x")
+            theme.button(buttons, _loc("update_page_btn", self._lang), "ghost", height=26, font=theme.FONT_SMALL,
+                         command=self._open_release_page).pack(fill="x", pady=(6, 0))
+        else:
+            theme.button(buttons, _loc("update_plugin_btn", self._lang), "primary", height=32,
+                         command=self._on_update_plugin).pack(fill="x")
+
+    def _render_update_progress(self):
+        """Replaces the banner buttons with the download progress: bar, "X of Y MB" and Cancel."""
+        buttons = self._update_buttons
+        for child in list(buttons.winfo_children()):
+            child.destroy()
+        self._update_progress_label = ctk.CTkLabel(
+            buttons, text="", font=theme.FONT_SMALL, text_color=theme.ACCENT_2,
+            justify="left", anchor="w", wraplength=460)
+        self._update_progress_label.pack(fill="x", pady=(0, 6))
+        self._update_progress = ctk.CTkProgressBar(buttons, height=6, corner_radius=3)
+        self._update_progress.pack(fill="x", pady=(0, 8))
+        self._update_cancel_btn = theme.button(buttons, _loc("update_cancel_btn", self._lang), "ghost",
+                                               height=26, font=theme.FONT_SMALL, command=self._cancel_app_update)
+        self._update_cancel_btn.pack(fill="x")
+        self._paint_update_progress()
+
+    def _paint_update_progress(self):
+        label, bar = self._update_progress_label, self._update_progress
+        if label is None or bar is None:
+            return
+        done, total = self._update_bytes
+        version = (self._update_info.app_latest if self._update_info else "") or ""
+        try:
+            if self._update_phase == "installing":
+                label.configure(text=_loc("update_installing", self._lang))
+                bar.configure(mode="indeterminate")
+                bar.start()
+                if self._update_cancel_btn is not None:
+                    self._update_cancel_btn.configure(state="disabled")
+            elif total:
+                label.configure(text=_loc("update_progress", self._lang, version=version,
+                                          done=updates.format_mb(done), total=updates.format_mb(total),
+                                          percent=int(done * 100 / total)))
+                bar.set(min(1.0, done / total))
+            else:
+                label.configure(text=_loc("update_progress_unknown", self._lang, version=version,
+                                          done=updates.format_mb(done)))
+                bar.set(0)
+        except Exception:
+            pass
 
     def _set_update_status(self, text: str, color=None):
         label = self._update_status_label
@@ -426,7 +491,7 @@ class Dashboard(ctk.CTk):
         label.configure(text=text, text_color=color or theme.COLOR_DANGER)
         label.pack(fill="x", padx=16, pady=(0, 14))
 
-    def _on_update_app(self):
+    def _open_release_page(self):
         info = self._update_info
         url = (info.app_url if info else "") or updates.RELEASES_PAGE
         try:
@@ -435,6 +500,99 @@ class Dashboard(ctk.CTk):
             self._set_update_status(_loc("update_status_failed", self._lang))
             return
         self._set_update_status(_loc("update_app_opened", self._lang), theme.COLOR_TEXT_DIM)
+
+    @staticmethod
+    def _can_self_update() -> bool:
+        """Only the installed .exe updates itself; a development run (python main.py) opens the page."""
+        return sys.platform == "win32" and bool(getattr(sys, "frozen", False) or hasattr(sys, "_MEIPASS"))
+
+    def _on_update_app(self):
+        """One click: download PixieSetup.exe with progress, back up the settings, install over this folder."""
+        if self._app_updating:
+            return
+        if not self._can_self_update():
+            self._open_release_page()
+            return
+        info = self._update_info
+        version = info.app_latest if info else ""
+        self._app_updating = True
+        self._update_phase = "downloading"
+        self._update_bytes = (0, 0)
+        self._update_cancel = threading.Event()
+        cancel = self._update_cancel
+        if self._update_status_label is not None:
+            self._update_status_label.pack_forget()
+        self._render_update_progress()
+        dest = updates.user_backup_dir().parent / "updates" / updates.INSTALLER_NAME
+        last = {"t": 0.0}
+
+        def on_progress(done, total):
+            now = time.monotonic()
+            if now - last["t"] < 0.15 and done != total:
+                return      # ~7 repaints a second is plenty
+            last["t"] = now
+            self._ui_call(lambda: self._on_update_progress(done, total))
+
+        def work():
+            try:
+                path = updates.download_file(updates.installer_urls(version), dest, on_progress, cancel)
+            except updates.DownloadCancelled:
+                self._ui_call(lambda: self._on_update_failed(""))
+                return
+            except Exception:
+                self._ui_call(lambda: self._on_update_failed("update_download_failed"))
+                return
+            self._ui_call(lambda: self._on_update_downloaded(path))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ui_call(self, callback):
+        try:
+            self.after(0, callback)
+        except Exception:
+            pass    # the window is gone
+
+    def _on_update_progress(self, done, total):
+        if not self._app_updating or not self.winfo_exists():
+            return
+        self._update_bytes = (done, total)
+        self._paint_update_progress()
+
+    def _cancel_app_update(self):
+        if self._update_cancel is not None:
+            self._update_cancel.set()
+
+    def _on_update_failed(self, key: str):
+        if not self.winfo_exists():
+            return
+        self._app_updating = False
+        self._update_phase = ""
+        view = updates.banner_view(self._update_info, self._lang, self._app_version) if self._update_info else None
+        if view is not None and self._update_buttons is not None:
+            self._render_update_buttons(view["buttons"])
+        if key:
+            self._set_update_status(_loc(key, self._lang))
+
+    def _on_update_downloaded(self, path):
+        """The installer is here: save the settings aside, start it silently and close Pixie for it."""
+        if not self.winfo_exists():
+            return
+        self._update_phase = "installing"
+        self._paint_update_progress()
+        self.update_idletasks()
+        try:
+            updates.backup_user_data(BASE_DIR, from_version=self._app_version,
+                                     to_version=self._update_info.app_latest if self._update_info else "")
+        except Exception:
+            pass    # the installer keeps these files anyway: the backup is only a spare copy
+        try:
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            subprocess.Popen(updates.installer_command(path, BASE_DIR), close_fds=True, creationflags=flags)
+        except Exception:
+            self._on_update_failed("update_start_failed")
+            return
+        # The installer replaces the files of this very program: leave right away (it restarts Pixie).
+        self.after(800, self._on_exit)
 
     def _on_update_plugin(self):
         result = self._ensure_plugin(force_note=True)   # also rebuilds this banner when the state changed
@@ -743,6 +901,8 @@ class Dashboard(ctk.CTk):
         """Closing with the X: kill ALL agent processes and exit."""
         # The setup page may be waiting for a sign-in or downloading Claude Code: stop it first
         self._close_claude_page()
+        if self._update_cancel is not None:
+            self._update_cancel.set()      # a Pixie update still downloading stops with the window
 
         # Forcefully kill all Pixie agent processes (including their child tree)
         _kill_all_pixie_agents()

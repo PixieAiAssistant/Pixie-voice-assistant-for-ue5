@@ -106,6 +106,25 @@ class InstallCliTest(unittest.TestCase):
         self.assertEqual(kwargs.get("stderr"), subprocess.STDOUT)
         self.assertEqual(kwargs.get("stdin"), subprocess.DEVNULL)
 
+    def test_download_progress_is_reported_in_bytes(self):
+        download = Path(_boot.TMP_ROOT) / "claude-2.1.348-win32-x64.exe"
+        download.write_bytes(b"x" * 1000)
+        state, events, _proc = self.run_install(
+            ["PIXIE:check", "PIXIE:size:1000", f"PIXIE:file:{download}", "PIXIE:version:2.1.348",
+             "Setting up Claude Code...", "PIXIE:done:C:\\Users\\u\\.local\\bin\\claude.exe"])
+        self.assertTrue(state.ok)
+        self.assertEqual(ca.parse_install_line("PIXIE:size:316988064"), ("size", "316988064"))
+        progress = [detail for stage, detail in events if stage == "progress"]
+        self.assertTrue(progress, events)
+        self.assertEqual(progress[-1], "1000|1000")
+        self.assertNotIn(("log", ""), events)
+
+    def test_install_script_reports_the_download_size(self):
+        self.assertIn("PIXIE:size:", ca.INSTALL_SCRIPT)
+        self.assertIn("PIXIE:file:", ca.INSTALL_SCRIPT)
+        self.assertLess(ca.INSTALL_SCRIPT.index("PIXIE:file:"), ca.INSTALL_SCRIPT.index("'PIXIE:version:'"),
+                        "the size and the file must be known before the download starts")
+
     def test_region_and_network_errors_are_told_apart(self):
         state, events, _proc = self.run_install(["PIXIE:check", "PIXIE:error:region"], rc=1)
         self.assertFalse(state.ok)

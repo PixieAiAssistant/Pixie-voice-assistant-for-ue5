@@ -25,6 +25,8 @@ UPDATE_KEYS = (
     "update_desc_app", "update_desc_plugin", "update_desc_both",
     "update_app_btn", "update_plugin_btn", "update_app_opened",
     "update_status_locked", "update_status_failed",
+    "update_now_btn", "update_page_btn", "update_cancel_btn", "update_progress", "update_progress_unknown",
+    "update_installing", "update_download_failed", "update_start_failed",
 )
 
 
@@ -387,6 +389,109 @@ class SafeBoolParsingTest(unittest.TestCase):
             self.assertIs(run.call_args.kwargs["recursive"], False)
             ue_tools.ue_list_assets()
             self.assertIs(run.call_args.kwargs["recursive"], True)
+
+
+class _FakeResponse:
+    def __init__(self, data: bytes, length=None):
+        import io
+        self._buf = io.BytesIO(data)
+        self.headers = {"Content-Length": str(len(data) if length is None else length)}
+
+    def read(self, n=-1):
+        return self._buf.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class OneClickUpdateTest(unittest.TestCase):
+    """The banner's "Update now": download with progress, keep the user's files, silent install."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="pixie_upd_", dir=str(_boot.TMP_ROOT)))
+        self.exe = b"MZ" + b"\0" * (updates.MIN_INSTALLER_BYTES + 10)
+
+    def test_download_reports_progress_and_falls_back(self):
+        calls, progress = [], []
+
+        def opener(url):
+            calls.append(url)
+            if "/download/v9.9.9/" in url:
+                raise OSError("404")
+            return _FakeResponse(self.exe)
+
+        dest = self.tmp / "PixieSetup.exe"
+        path = updates.download_file(updates.installer_urls("9.9.9"), dest,
+                                     lambda d, t: progress.append((d, t)), opener=opener)
+        self.assertEqual(path, dest)
+        self.assertEqual(dest.read_bytes(), self.exe)
+        self.assertEqual(calls[-1], updates.LATEST_INSTALLER_URL)
+        self.assertEqual(progress[-1], (len(self.exe), len(self.exe)))
+        self.assertFalse((self.tmp / "PixieSetup.exe.part").exists())
+
+    def test_download_rejects_html_and_truncated_files(self):
+        dest = self.tmp / "bad.exe"
+        with self.assertRaises(OSError):
+            updates.download_file(["u"], dest, opener=lambda u: _FakeResponse(b"<html>" * 300000))
+        with self.assertRaises(OSError):
+            updates.download_file(["u"], dest, opener=lambda u: _FakeResponse(self.exe, length=len(self.exe) * 2))
+        self.assertFalse(dest.exists())
+
+    def test_download_can_be_cancelled(self):
+        import threading
+        cancel = threading.Event()
+        cancel.set()
+        with self.assertRaises(updates.DownloadCancelled):
+            updates.download_file(["u"], self.tmp / "c.exe", cancel=cancel,
+                                  opener=lambda u: _FakeResponse(self.exe))
+
+    def test_backup_restores_only_missing_files_once(self):
+        app, backup = self.tmp / "app", self.tmp / "backup"
+        app.mkdir()
+        (app / "config.json").write_text('{"api_key": "k"}', encoding="utf-8")
+        (app / "pixie_license_state.json").write_text("{}", encoding="utf-8")
+        copied = updates.backup_user_data(app, backup, "1.3.6", "1.3.7")
+        self.assertEqual(set(copied), {"config.json", "pixie_license_state.json"})
+        (app / "config.json").unlink()
+        (app / "pixie_license_state.json").write_text('{"new": 1}', encoding="utf-8")
+        restored = updates.restore_user_data(app, backup)
+        self.assertEqual(restored, ["config.json"])
+        self.assertIn("api_key", (app / "config.json").read_text(encoding="utf-8"))
+        self.assertIn("new", (app / "pixie_license_state.json").read_text(encoding="utf-8"), "never overwritten")
+        self.assertFalse(backup.exists(), "the backup is used once")
+
+    def test_old_backup_is_dropped_unused(self):
+        app, backup = self.tmp / "app2", self.tmp / "backup2"
+        app.mkdir()
+        (app / "config.json").write_text("{}", encoding="utf-8")
+        updates.backup_user_data(app, backup)
+        (app / "config.json").unlink()
+        import time
+        restored = updates.restore_user_data(app, backup, now=time.time() + updates.BACKUP_MAX_AGE_SEC + 60)
+        self.assertEqual(restored, [])
+        self.assertFalse((app / "config.json").exists())
+        self.assertFalse(backup.exists())
+
+    def test_installer_runs_silently_over_the_same_folder(self):
+        cmd = updates.installer_command("C:\\t\\PixieSetup.exe", "C:\\Users\\u\\Pixie")
+        for flag in ("/SILENT", "/RELAUNCH", "/SUPPRESSMSGBOXES", "/DIR=C:\\Users\\u\\Pixie"):
+            self.assertIn(flag, cmd)
+        iss = (Path(__file__).resolve().parents[2] / "installer" / "installer.iss").read_text(encoding="utf-8")
+        self.assertIn("Check: IsRelaunch", iss)
+        self.assertIn("config.json is NOT copied", iss, "the installer must never ship over the user's config")
+
+    def test_progress_text_is_filled(self):
+        for lang in LANGS:
+            text = loc._("update_progress", lang, version="9.9.9", done="1.0", total="80.0", percent=1)
+            self.assertNotIn("{", text, lang)
+            self.assertIn("80.0", text, lang)
+            claude = loc._("claude_setup_step1_progress", lang, done="10.0", total="302.3", percent=3)
+            self.assertNotIn("{", claude, lang)
+            self.assertIn("302.3", claude, lang)
 
 
 if __name__ == "__main__":

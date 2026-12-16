@@ -181,6 +181,16 @@ from config_loader import (load_config, resolve_live_model, fallback_live_model,
                            api_key as _config_api_key, BASE_DIR as CONFIG_BASE_DIR)
 import licensing
 
+# ---------- After a one-click update (app_shell → updates): put back any settings file that went missing ----------
+if not any(arg == "--agent" for arg in sys.argv):
+    try:
+        import updates as _updates
+        _restored = _updates.restore_user_data(CONFIG_BASE_DIR)
+        if _restored:
+            print(f"[System]: Restored after the update: {', '.join(_restored)}")
+    except Exception as _restore_exc:
+        print(f"[System]: Could not check the update backup: {_restore_exc}")
+
 # ---------- Handling the pixie://license/<KEY> protocol from the launch arguments ----------
 # Inno Setup registers pixie:// with "%1" in the launch command: when a link
 # in the email is clicked, Windows passes it as sys.argv[1] to the running/new process.
