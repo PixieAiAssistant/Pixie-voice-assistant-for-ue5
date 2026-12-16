@@ -302,6 +302,86 @@ def list_models(api_key: str | None = None, timeout: float = 30.0, tools_only: b
     return [m for m in models if m["tools"]] if tools_only else list(models)
 
 
+# ---------------------------------------------------------------------------
+# Prices on disk: the model list is re-synced with openrouter.ai on a timeline
+# ---------------------------------------------------------------------------
+# GET /models is public (no key needed) and carries the live prices: USD per token in `pricing`,
+# shown to the user per 1M tokens. The answer is cached in openrouter_models.json next to the
+# config, so the model picker opens instantly with the prices of the last sync and still works
+# offline; the dashboard asks for a fresh copy on every app start (at most once per MODELS_MAX_AGE).
+
+MODELS_CACHE_FILE = "openrouter_models.json"
+MODELS_MAX_AGE = 6 * 3600.0        # seconds: prices/context are re-read from openrouter.ai at most this often
+
+
+def models_cache_path():
+    return BASE_DIR / MODELS_CACHE_FILE
+
+
+def load_models_cache() -> tuple[list[dict], float]:
+    """(models, fetched_at) of the last successful sync; ([], 0.0) when there is none yet."""
+    try:
+        data = json.loads(models_cache_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], 0.0
+    if not isinstance(data, dict):
+        return [], 0.0
+    models = [m for m in (data.get("models") or []) if isinstance(m, dict) and m.get("id")]
+    try:
+        fetched_at = float(data.get("fetched_at") or 0.0)
+    except (TypeError, ValueError):
+        fetched_at = 0.0
+    return models, fetched_at
+
+
+def save_models_cache(models: list[dict], fetched_at: float | None = None) -> None:
+    """Writes the synced model list + prices (atomic replace, never leaves a half-written file)."""
+    payload = {"fetched_at": time.time() if fetched_at is None else float(fetched_at), "models": models}
+    path = models_cache_path()
+    part = path.with_name(path.name + ".part")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(part, path)
+    except OSError:
+        try:
+            part.unlink()
+        except OSError:
+            pass
+
+
+def sync_models(api_key: str | None = None, max_age: float = MODELS_MAX_AGE, force: bool = False,
+                timeout: float = 30.0) -> tuple[list[dict], float]:
+    """Models + real OpenRouter prices: (models, fetched_at).
+
+    A cache younger than `max_age` is returned as is: the dashboard calls this on every app start,
+    so the prices stay in sync without downloading the whole list on every launch. `force=True`
+    re-reads GET /models right away ("Update prices" in the picker). When the network fails the
+    last saved list is kept, so the picker still shows prices from the previous sync.
+    """
+    models, fetched_at = load_models_cache()
+    if models and not force and time.time() - fetched_at < max_age:
+        return models, fetched_at
+    try:
+        fresh = list_models(api_key=api_key, timeout=timeout, tools_only=False)
+    except Exception:
+        if models:
+            return models, fetched_at
+        raise
+    if not fresh:
+        if models:
+            return models, fetched_at
+        raise OpenRouterError("network", "OpenRouter returned an empty model list")
+    fetched_at = time.time()
+    save_models_cache(fresh, fetched_at)
+    return fresh, fetched_at
+
+
+def tools_models(models: list[dict]) -> list[dict]:
+    """Only the models that can call tools (they can really work on a project, not just chat)."""
+    return [m for m in models if m.get("tools")]
+
+
 def resolve_model(configured: str, models: list[dict]) -> str:
     """The model the UI should preselect: the saved one, else the first preferred tool-capable model."""
     saved = str(configured or "").strip()

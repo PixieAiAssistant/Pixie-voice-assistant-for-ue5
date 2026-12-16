@@ -7,6 +7,7 @@ import json
 import os
 import re
 import threading
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -16,6 +17,7 @@ import claude_tools
 import config_loader as cl
 import localization as loc
 import openrouter_agent as orr
+import openrouter_setup as ors
 from job_manager import Job, JobManager
 from resource_locks import LockManager
 
@@ -199,6 +201,118 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(orr.resolve_model("", []), orr.PREFERRED_MODELS[0])
         self.assertEqual(orr.resolve_model("retired/model", models), "deepseek/deepseek-chat",
                          "a model that vanished from the list falls back to the first preferred one")
+
+
+class ModelsSyncTest(unittest.TestCase):
+    """Prices are real (GET /models) and kept in sync: disk cache + refresh on the timeline."""
+
+    def setUp(self):
+        self.dir = _boot.tmpdir("ormodels")
+        self._p = mock.patch.object(orr, "models_cache_path", lambda: self.dir / orr.MODELS_CACHE_FILE)
+        self._p.start()
+
+    def tearDown(self):
+        self._p.stop()
+
+    def payload(self, prompt="0.00000027"):
+        return {"data": [
+            {"id": "deepseek/deepseek-chat", "name": "DeepSeek Chat", "supported_parameters": ["tools"],
+             "context_length": 131072, "pricing": {"prompt": prompt, "completion": "0.0000011"}},
+            {"id": "plain/chat", "name": "Plain", "supported_parameters": []},
+        ]}
+
+    def test_first_sync_downloads_then_the_cache_answers(self):
+        http = FakeHttp(self.payload())
+        with mock.patch.object(orr, "_urlopen", http):
+            models, fetched = orr.sync_models(api_key="sk-or-x")
+        self.assertEqual(len(models), 2)
+        self.assertGreater(fetched, 0)
+        self.assertTrue(http.url().endswith("/api/v1/models"))
+
+        def no_network(*a, **k):
+            raise AssertionError("GET /models must not be called again inside the timeline")
+
+        with mock.patch.object(orr, "_urlopen", no_network):
+            again, fetched_again = orr.sync_models()
+        self.assertEqual(fetched_again, fetched)
+        self.assertAlmostEqual(again[0]["prompt_price"], 0.27, places=6)
+        self.assertEqual([m["id"] for m in orr.tools_models(again)], ["deepseek/deepseek-chat"])
+
+    def test_stale_cache_is_refreshed_on_the_next_start(self):
+        orr.save_models_cache(orr.parse_models(self.payload()), time.time() - orr.MODELS_MAX_AGE - 60)
+        http = FakeHttp(self.payload("0.00000050"))
+        with mock.patch.object(orr, "_urlopen", http):
+            models, _fetched = orr.sync_models()
+        self.assertEqual(len(http.requests), 1)
+        self.assertAlmostEqual(models[0]["prompt_price"], 0.5, places=6)
+
+    def test_force_resync_reads_the_new_prices_right_away(self):
+        with mock.patch.object(orr, "_urlopen", FakeHttp(self.payload("0.00000027"))):
+            orr.sync_models()
+        http = FakeHttp(self.payload("0.00000050"))
+        with mock.patch.object(orr, "_urlopen", http):
+            models, _fetched = orr.sync_models(force=True)
+        self.assertEqual(len(http.requests), 1)
+        self.assertAlmostEqual(models[0]["prompt_price"], 0.5, places=6)
+
+    def test_offline_keeps_the_last_synced_prices(self):
+        with mock.patch.object(orr, "_urlopen", FakeHttp(self.payload())):
+            first, _fetched = orr.sync_models()
+        offline = FakeHttp(urllib.error.URLError("getaddrinfo failed"), urllib.error.URLError("getaddrinfo failed"))
+        with mock.patch.object(orr, "_urlopen", offline):
+            models, fetched = orr.sync_models(force=True)
+        self.assertEqual([m["id"] for m in models], [m["id"] for m in first])
+        self.assertGreater(fetched, 0)
+
+    def test_empty_cache_and_offline_raises(self):
+        self.assertEqual(orr.load_models_cache(), ([], 0.0))
+        offline = FakeHttp(urllib.error.URLError("offline"), urllib.error.URLError("offline"))
+        with mock.patch.object(orr, "_urlopen", offline):
+            with self.assertRaises(Exception):
+                orr.sync_models()
+
+
+class PickerTest(unittest.TestCase):
+    def test_search_matches_name_or_id_by_every_word(self):
+        names = {
+            "deepseek/deepseek-v4.1-flash-1214": "DeepSeek: DeepSeek V4.1 Flash 1214",
+            "anthropic/claude-opus-5": "Anthropic: Claude Opus 5",
+            "qwen/qwen3-coder": "Qwen: Qwen3 Coder 480B",
+        }
+        self.assertEqual(ors.filter_models(names, ""), list(names))
+        self.assertEqual(ors.filter_models(names, "deepseek"), ["deepseek/deepseek-v4.1-flash-1214"])
+        self.assertEqual(ors.filter_models(names, "DEEPSEEK flash"), ["deepseek/deepseek-v4.1-flash-1214"])
+        self.assertEqual(ors.filter_models(names, "qwen3-coder"), ["qwen/qwen3-coder"])
+        self.assertEqual(ors.filter_models(names, "opus"), ["anthropic/claude-opus-5"])
+        self.assertEqual(ors.filter_models(names, "gpt-6"), [])
+        self.assertEqual(ors.filter_models(names, "  "), list(names))
+
+
+class SetupPageSourceTest(unittest.TestCase):
+    """Regressions from the 1.3.13 field test of the OpenRouter page (back button, huge dropdown)."""
+
+    def setUp(self):
+        agent = Path(__file__).resolve().parent.parent
+        self.page = (agent / "openrouter_setup.py").read_text(encoding="utf-8")
+        self.shell = (agent / "app_shell.py").read_text(encoding="utf-8")
+
+    def test_back_and_done_restore_the_home_screen(self):
+        # Both used to call _close_setup_page: the page was destroyed and the home cards never came
+        # back, so the window stayed empty. They must call _close_setup (close + repack the home).
+        self.assertEqual(self.shell.count("on_back=self._close_setup,"), 2)
+        self.assertNotIn("on_back=self._close_setup_page", self.shell)
+
+    def test_no_dropdown_taller_than_the_window(self):
+        # A CTkOptionMenu with 400+ models opened a list over the whole screen; the picker is a
+        # searchable list inside the page now.
+        self.assertNotIn("option_menu", self.page)
+        for key in ("openrouter_setup_pick_search", "openrouter_setup_pick_count",
+                    "openrouter_setup_pick_cancel", "openrouter_setup_pick_sync_btn"):
+            self.assertIn(key, self.page)
+
+    def test_home_screen_syncs_prices_on_every_launch(self):
+        self.assertIn("openrouter_agent.sync_models()", self.shell)
+        self.assertIn("_sync_openrouter_prices", self.shell)
 
 
 class ToolboxTest(unittest.TestCase):

@@ -193,6 +193,21 @@ class Dashboard(ctk.CTk):
         self._build_ui()
         self._refresh_agent_state()
         self._refresh_update_banner(fetch_app=True)
+        self._sync_openrouter_prices()
+
+    def _sync_openrouter_prices(self):
+        """Refreshes the OpenRouter model list and its prices once per app start (a timeline in the
+        background thread: openrouter_agent.MODELS_MAX_AGE — nothing is downloaded on every launch)."""
+        if not openrouter_agent.api_key_from(self.data):
+            return      # OpenRouter is not connected: there are no prices to show yet
+        threading.Thread(target=self._sync_openrouter_worker, daemon=True).start()
+
+    @staticmethod
+    def _sync_openrouter_worker():
+        try:
+            openrouter_agent.sync_models()
+        except Exception:
+            pass        # offline: the model picker keeps the prices of the last successful sync
 
     def _build_ui(self):
         # The home cards live in their own scrollable frame: a connection page (Claude or OpenRouter)
@@ -830,12 +845,12 @@ class Dashboard(ctk.CTk):
     def _open_claude_setup(self):
         self._open_setup(lambda: claude_setup.ClaudeSetupPage(
             self, lang=self._lang, config=dict(self.data), status=self._claude_state,
-            on_back=self._close_setup_page, on_changed=self._on_claude_changed))
+            on_back=self._close_setup, on_changed=self._on_claude_changed))
 
     def _open_openrouter_setup(self):
         self._open_setup(lambda: openrouter_setup.OpenRouterSetupPage(
             self, lang=self._lang, config=dict(self.data), status=self._openrouter_state,
-            on_back=self._close_setup_page, on_changed=self._on_openrouter_changed))
+            on_back=self._close_setup, on_changed=self._on_openrouter_changed))
 
     def _on_claude_changed(self, status):
         """The setup page reports a new Claude state: keep the home card in sync."""
