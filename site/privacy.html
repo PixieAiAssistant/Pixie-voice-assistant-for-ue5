@@ -17,6 +17,8 @@
 <h1>Privacy Policy</h1>
 <p class="updated">Last updated: December 2026</p>
 
+<p><strong>Changes in this revision:</strong> added the optional Claude Code integration (section 1 and section 5) and a note that the hardware identifier is kept in the Windows registry.</p>
+
 <p>This Privacy Policy describes how Pixie ("we", "us") collects, uses and protects information when you use
 the Pixie desktop application (the "App") and this website.</p>
 
@@ -46,12 +48,20 @@ the Pixie desktop application (the "App") and this website.</p>
   <li><strong>License checks:</strong> when you activate a key, and about once a day afterwards, the App
     sends the license key and the hardware identifier to our license server (<code>api.pixie-ai.pro</code>)
     to bind the license to your device, check whether it was revoked and pick up a renewed key.</li>
+  <li><strong>Optional Claude Code integration:</strong> if you connect Claude Code on the Pixie home screen,
+    Pixie installs and runs the official Claude Code CLI with your own Claude Pro/Max subscription. When you
+    delegate a task, the brief you gave Pixie and the project files Claude reads or edits are sent to Anthropic
+    under <a href="https://www.anthropic.com/legal/privacy" target="_blank" rel="noopener">Anthropic's privacy policy</a>
+    and Claude Code's terms. Your Gemini API key is never passed to Claude or to the commands it runs. Pixie
+    does not receive this data; task results stay on your computer.</li>
   <li><strong>Telemetry:</strong> the App currently sends <strong>no</strong> analytics, crash reports or
     usage telemetry. The <code>"telemetry"</code> setting in <code>config.json</code> is reserved for the
     future, is off by default and has no effect today. If this changes, we will update this policy first and
     keep it opt-in.</li>
-  <li><strong>Local files:</strong> settings, logs and your license key are stored only on your computer,
-    in the App's installation folder.</li>
+  <li><strong>Local files:</strong> settings, logs, your license key and the license check cache
+    (<code>pixie_license_state.json</code>) are stored only on your computer, in the App's installation folder.
+    The hardware identifier is also kept, obfuscated, in the Windows registry under your user account
+    (<code>HKCU\Software\Pixie</code>) as a fallback so that a license survives reinstalling the App.</li>
 </ul>
 
 <h2>2. How we use your information</h2>
@@ -83,6 +93,7 @@ note that this will invalidate your license.</p>
   <li><a href="https://lava.top" target="_blank" rel="noopener">Lava.top</a> — payment processing</li>
   <li><a href="https://360.yandex.com/mail/" target="_blank" rel="noopener">Yandex Mail</a> — transactional email delivery</li>
   <li><a href="https://ai.google.dev" target="_blank" rel="noopener">Google Gemini API</a> — voice, screen and text AI processing (with your own API key)</li>
+  <li><a href="https://www.anthropic.com/claude-code" target="_blank" rel="noopener">Anthropic Claude Code</a> — optional background coding tasks (with your own Claude subscription)</li>
 </ul>
 
 <h2>6. Contact</h2>

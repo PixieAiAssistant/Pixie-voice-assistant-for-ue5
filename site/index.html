@@ -3,8 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Pixie — AI Voice Assistant for Game Developers & Power Users</title>
-<meta name="description" content="Pixie is a voice-controlled AI assistant for Windows and Unreal Engine 5. Control your PC and UE5 projects hands-free.">
+<title>Pixie — AI Voice Assistant for Unreal Engine 5.8 & Windows</title>
+<meta name="description" content="Pixie is a voice-controlled AI assistant for Windows and Unreal Engine 5.8. Control your PC and your UE 5.8 project hands-free over Gemini Live: actors, Blueprint graphs, materials, Enhanced Input and undoable changes.">
+<meta property="og:title" content="Pixie — AI Voice Assistant for Unreal Engine 5.8 & Windows">
+<meta property="og:description" content="Talk to Unreal Engine 5.8 and Windows. Actors, Blueprints, materials, Enhanced Input, camera — every change undoable. Free Windows control, Pro for the UE 5.8 toolset.">
+<meta property="og:image" content="https://pixie-ai.pro/pixie-og.png">
 <link rel="icon" type="image/png" href="assets/pixie-ai-icon.png">
 <link rel="apple-touch-icon" href="assets/pixie-ai-icon.png">
 <style>
@@ -66,6 +69,9 @@ p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; m
   z-index: 5;
 }
 .slide.alt { background: var(--bg-alt); }
+/* Content-heavy slides scroll instead of being clipped on small screens */
+#slide-features .container,
+#slide-faq .container { max-height: 100vh; overflow-y: auto; padding-top: 48px; padding-bottom: 48px; }
 
 /* ===== HERO ===== */
 #slide-hero { overflow: hidden; }
@@ -232,7 +238,7 @@ p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; m
   </div>
   <div class="container" style="text-align:center;">
     <div class="hero-glass">
-      <p class="subtitle">A voice-controlled AI assistant for <span class="nowrap">Windows & Unreal Engine 5</span> developers. Talk to your PC. Talk to your engine.</p>
+      <p class="subtitle">A voice-controlled AI assistant for <span class="nowrap">Windows &amp; Unreal Engine 5.8</span> developers. Talk to your PC. Talk to your engine.</p>
       <div class="cta-row">
         <a class="btn btn-primary" data-nav="1">Get Pixie Pro</a>
         <a class="btn btn-secondary" data-nav="3">Download Free</a>
@@ -245,14 +251,14 @@ p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; m
 <section id="slide-features" class="slide" data-index="1">
   <div class="container">
     <h2>What Pixie can do</h2>
-    <p class="section-lead">One voice assistant, two tiers. Free covers full Windows control. Pro unlocks deep Unreal Engine 5 integration.</p>
+    <p class="section-lead">One voice assistant, two tiers. Free covers Windows control, the floating panel and 8 languages. Pro unlocks the Unreal Engine 5.8 toolset.</p>
     <div class="features-grid">
-      <div class="feature-card"><div class="icon">🖥️</div><h3>Full Windows control <span class="badge badge-free">Free</span></h3><p>Open apps, type text, press hotkeys, manage files, run terminal commands — all hands-free, by voice.</p></div>
-      <div class="feature-card"><div class="icon">🗣️</div><h3>Natural voice interaction <span class="badge badge-free">Free</span></h3><p>Powered by Gemini Live API — low-latency, casual, gamer-friendly conversation, not robotic commands.</p></div>
-      <div class="feature-card"><div class="icon">🎨</div><h3>Customizable assistant <span class="badge badge-free">Free</span></h3><p>Rename your assistant, pick a voice, switch language — all via a simple config.json.</p></div>
-      <div class="feature-card"><div class="icon">🎬</div><h3>Unreal Engine actor & scene control <span class="badge badge-pro">Pro</span></h3><p>Find, spawn, move, delete and inspect actors on the level by voice. No manual clicking through Outliner.</p></div>
-      <div class="feature-card"><div class="icon">🧩</div><h3>Blueprint editing <span class="badge badge-pro">Pro</span></h3><p>Read and modify Blueprint components and Class Defaults, compile and save — straight from voice commands.</p></div>
-      <div class="feature-card"><div class="icon">🎥</div><h3>Camera & recipe library <span class="badge badge-pro">Pro</span></h3><p>One-shot camera mode switching (first/third person, horizon fix) plus a curated Python recipe library for UE 5.8.</p></div>
+      <div class="feature-card"><div class="icon">🖥️</div><h3>Windows control &amp; floating panel <span class="badge badge-free">Free</span></h3><p>Open installed apps and websites, switch windows, type text, press shortcuts, manage files, run safe terminal commands. The panel shows what Pixie is doing and has global hotkeys.</p></div>
+      <div class="feature-card"><div class="icon">🗣️</div><h3>Natural voice interaction <span class="badge badge-free">Free</span></h3><p>Real-time conversation over the Gemini Live API with your own free Google Gemini API key (required). 8 languages, light and dark themes; set the assistant's name, voice and personality in the app.</p></div>
+      <div class="feature-card"><div class="icon">📄</div><h3>Design doc &amp; Claude Code <span class="badge badge-free">Free</span></h3><p>Attach your design document (PDF, TXT or Markdown) and ask questions by voice. Optionally connect Claude Code with your Claude Pro/Max subscription to hand off C++, refactoring and builds in the background.</p></div>
+      <div class="feature-card"><div class="icon">🎬</div><h3>Unreal Engine 5.8: actors &amp; levels <span class="badge badge-pro">Pro</span></h3><p>Find, spawn, move, delete and inspect actors, place objects relative to each other, create and load levels, run safe console commands and Play In Editor.</p></div>
+      <div class="feature-card"><div class="icon">🧩</div><h3>Blueprints, materials &amp; Enhanced Input <span class="badge badge-pro">Pro</span></h3><p>Edit Blueprint graphs — nodes, wires, variables, functions — through the bundled PixieBridge editor plugin, or build ready-made templates. Create materials and Material Instances, Input Actions and Mapping Contexts.</p></div>
+      <div class="feature-card"><div class="icon">↩️</div><h3>Camera, recipes &amp; undo <span class="badge badge-pro">Pro</span></h3><p>Camera rigs (first/third person), per-version recipes for UE 5.8, and every editor change is one undo step — by voice, from the panel or with Ctrl+Z.</p></div>
     </div>
   </div>
 </section>
@@ -261,15 +267,16 @@ p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; m
 <section id="slide-pricing" class="slide alt" data-index="2">
   <div class="container">
     <h2>Pricing</h2>
-    <p class="section-lead">No trial, no subscription tricks. Your key is shown right on this site immediately after payment — and also sent to your email as a backup.</p>
+    <p class="section-lead">No automatic free trial and no hidden charges — payments are processed by Lava.top. Your key is shown on this site right after payment and is also sent to your email as a backup.</p>
     <div class="pricing-grid">
       <div class="price-card">
         <div class="plan-name">Monthly</div>
         <div class="price">$15<span>/mo</span></div>
         <ul>
           <li>Everything in Free</li>
-          <li>Full UE5 Pro toolset</li>
-          <li>Priority email support</li>
+          <li>All Unreal Engine 5.8 tools</li>
+          <li>Undo for every editor change</li>
+          <li>Email support</li>
         </ul>
         <a class="btn btn-primary" data-payment-key="lava_monthly" href="https://app.lava.top/products/cb23c364-dfb4-43b1-ae98-5805216c63d0" target="_blank" rel="noopener">Buy Monthly</a>
       </div>
@@ -279,8 +286,9 @@ p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; m
         <div class="price">$149<span>/yr</span></div>
         <ul>
           <li>Everything in Free</li>
-          <li>Full UE5 Pro toolset</li>
-          <li>Priority email support</li>
+          <li>All Unreal Engine 5.8 tools</li>
+          <li>Undo for every editor change</li>
+          <li>Email support</li>
           <li>Best value for full-time devs</li>
         </ul>
         <a class="btn btn-primary" data-payment-key="lava_yearly" href="https://app.lava.top/products/3e35ab00-cacd-4418-8dcb-bcf71dbf96c0" target="_blank" rel="noopener">Buy Yearly</a>
@@ -294,11 +302,11 @@ p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; m
   <div class="container">
     <div class="glass-box">
       <h2 style="margin-bottom:8px;">Download Pixie</h2>
-      <p style="color:var(--text-dim); margin-bottom:24px;">Free tier included. Activate Pro anytime with your license key.</p>
+      <p style="color:var(--text-dim); margin-bottom:24px;">Free tier included. Activate Pro anytime with your license key. You will need your own free Google Gemini API key.</p>
       <a class="btn btn-primary" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">
         ⬇ Download for Windows
       </a>
-      <p style="margin-top:16px; font-size:0.85rem; color:var(--text-dim);">Windows 10/11 · ~30 MB installer</p>
+      <p style="margin-top:16px; font-size:0.85rem; color:var(--text-dim);">Pixie 1.3.10 · Windows 10/11 · ~27 MB installer</p>
       <p style="margin-top:8px; font-size:0.8rem; color:var(--text-dim);">
         Windows says <b>"Windows protected your PC"</b>? Pixie is not code-signed yet, so Windows does not recognize the publisher. Click <b>More info &rarr; Run anyway</b>.
         Getting <b>"Error 4551"</b> (blocked by an Application Control policy)? That is Smart App Control: see the <a href="#faq">FAQ</a>.
@@ -333,13 +341,13 @@ p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; m
 <section id="slide-faq" class="slide" data-index="5">
   <div class="container">
     <h2>FAQ</h2>
-    <div class="faq-item"><h3>Does Pixie work without Unreal Engine?</h3><p>Yes. The Free version works as a full Windows voice assistant on its own — no UE5 project required.</p></div>
-    <div class="faq-item"><h3>Do I need to create an account?</h3><p>No registration required. After payment, your license key is emailed to you automatically.</p></div>
-    <div class="faq-item"><h3>Is there a free trial for Pro?</h3><p>There is no trial period. The Free tier itself is fully functional for Windows control — Pro is a paid upgrade for UE5 features.</p></div>
+    <div class="faq-item"><h3>Does Pixie work without Unreal Engine?</h3><p>Yes. Both tiers need Windows 10 or 11 (64-bit), a microphone and speakers, an internet connection and your own free Google Gemini API key. The Free tier works as a Windows voice assistant on its own; the Unreal Engine tools need Unreal Engine 5.8 and Pixie Pro.</p></div>
+    <div class="faq-item"><h3>Do I need a Gemini API key or an account?</h3><p>No account registration is needed. You do need your own Google Gemini API key (free to create in Google AI Studio) — Pixie does not include or resell API access. After payment, your license key is shown on this site and also emailed to you.</p></div>
+    <div class="faq-item"><h3>Is there a free trial for Pro?</h3><p>There is no automatic free trial. The Free tier is fully functional for Windows control; Pro is a paid upgrade for the Unreal Engine 5.8 tools. From time to time we also give away a limited number of one-month Pro keys on the <a href="promo.html">promo page</a>.</p></div>
     <div class="faq-item"><h3>Can I use my license on multiple machines?</h3><p>Each license is bound to one machine (via a hardware ID). If you switch PCs, contact support via email to reset your device.</p></div>
-    <div class="faq-item"><h3>Which Unreal Engine version is supported?</h3><p>Pixie Pro is built and tested for UE 5.8. Other 5.x versions may partially work, but are not officially supported.</p></div>
-    <div class="faq-item"><h3>I paid but didn't receive my key — what do I do?</h3><p>Use the "Lost your key?" box — enter the email you paid with and we'll resend it instantly.</p></div>
-    <div class="faq-item"><h3>The installer fails with "Error 4551" / "blocked by an Application Control policy"</h3><p>This is Windows 11 <b>Smart App Control</b>. It blocks every app that is not code-signed, and Pixie does not have a code-signing certificate yet (we are working on it). Smart App Control has no "Run anyway" button. You can either install Pixie on another PC, or turn it off: Start â <i>Windows Security</i> â <i>App &amp; browser control</i> â <i>Smart App Control settings</i> â <i>Off</i>. Note: on many Windows versions it cannot be turned back on without reinstalling Windows, so decide for yourself. The more common blue "Windows protected your PC" screen is different â just click <i>More info â Run anyway</i>.</p></div>
+    <div class="faq-item"><h3>Which Unreal Engine version is supported?</h3><p>Unreal Engine 5.8 only for now. Pixie ships 5.8 reference notes, recipes and the bundled PixieBridge editor plugin; other 5.x versions are on the roadmap and are not supported yet. If your project uses a different engine version, Pixie detects that and leaves the project untouched. Blueprint graph editing needs PixieBridge, which Pixie installs into your project automatically; without it, actors, assets, properties and undo through the editor's history still work.</p></div>
+    <div class="faq-item"><h3>I paid but didn't receive my key — what do I do?</h3><p>Use the "Lost your key?" box — enter the email you paid with and we will resend the key to that email. The reply is the same whether or not a key exists for the address, so check your spam folder too.</p></div>
+    <div class="faq-item"><h3>The installer fails with "Error 4551" / "blocked by an Application Control policy"</h3><p>This is Windows 11 <b>Smart App Control</b>. It blocks every app that is not code-signed, and Pixie does not have a code-signing certificate yet (we are working on it). Smart App Control has no "Run anyway" button. You can either install Pixie on another PC, or turn it off: Start → <i>Windows Security</i> → <i>App &amp; browser control</i> → <i>Smart App Control settings</i> → <i>Off</i>. Note: on many Windows versions it cannot be turned back on without reinstalling Windows, so decide for yourself. The more common blue "Windows protected your PC" screen is different — just click <i>More info → Run anyway</i>.</p></div>
   </div>
 </section>
 
@@ -409,6 +417,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Wheel scroll with cooldown
   document.addEventListener("wheel", (e) => {
+    // Let long content in the Features / FAQ slides scroll before switching slides.
+    const sc = e.target.closest && e.target.closest("#slide-features .container, #slide-faq .container");
+    if (sc && sc.scrollHeight > sc.clientHeight + 4) {
+      const atTop = sc.scrollTop <= 0;
+      const atBottom = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 1;
+      if ((e.deltaY > 0 && !atBottom) || (e.deltaY < 0 && !atTop)) return;
+    }
     e.preventDefault();
     if (locked) return;
     if (e.deltaY > 0) goTo(current + 1);

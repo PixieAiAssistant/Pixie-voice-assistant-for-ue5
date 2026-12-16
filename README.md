@@ -2,7 +2,7 @@
 
 <img src="site/assets/pixie-ai-icon.png" width="96" alt="Pixie" />
 
-# Pixie: a voice assistant for Unreal Engine 5
+# Pixie: a voice assistant for Unreal Engine 5.8
 
 **Talk to Unreal Engine the way you'd talk to a teammate.**
 Pixie hears you, answers out loud, and works inside the editor: actors, Blueprints, materials, input, camera, levels.
@@ -14,7 +14,7 @@ Every change it makes can be undone.
 [![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
 [![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
-[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-139)
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-1310)
 
 <img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
@@ -35,7 +35,8 @@ You say *"put a point light above the table and make it warmer"*, and Pixie does
 | ↩️ **Undo for every action** | Each change is one step in the editor's own undo history. Undo it by voice, from the panel, or with Ctrl+Z. |
 | 🛡 **Guard rails** | Names are checked against the engine and close matches are suggested for typos. Graph edits are atomic, so a batch either applies in full or not at all. Dangerous Python and shell commands are blocked. |
 | 🖥 **Windows helper** | Opens installed apps and websites, switches windows, types text into the right window, presses shortcuts, manages files, runs safe terminal commands. |
-| 📄 **Knows your game** | Attach your design document (PDF or TXT). Pixie reads it and searches it when needed. |
+| 📄 **Knows your game** | Attach your design document (PDF, TXT or Markdown). Pixie reads it and searches it when needed. |
+| 🤝 **Claude Code for heavy tasks** (optional) | Connect Claude Code with your Claude Pro/Max subscription and hand off C++, refactoring, debugging and builds. Claude works in the background while you keep talking to Pixie. |
 | 🌍 **8 languages** | English, Русский, Українська, Español, 中文, हिन्दी, Français, Deutsch. |
 
 ## The floating panel
@@ -77,26 +78,30 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 ### Unreal Engine setup
 
 1. In the editor, open **Edit → Project Settings → Plugins → Python** and enable **Remote Execution**. Then restart the editor.
-2. That's it: Pixie installs **PixieBridge** into your project's `Plugins` folder by itself as soon as it knows the project (the **Unreal Engine** card follows the project's engine version; there is no button to press). If the editor has an older plugin loaded, the card waits and installs the update when the editor closes. If this Pixie build has no plugin for your engine version, the card says so and nothing is touched. You need the plugin for Blueprint graphs, Enhanced Input nodes and undo history. Without the plugin, Pixie still handles actors, assets, properties and simple Blueprint changes. If you ask for something that needs the plugin, it tells you.
+2. That's it: Pixie installs **PixieBridge** into your project's `Plugins` folder by itself as soon as it knows the project (the **Unreal Engine** card follows the project's engine version; there is no button to press). If the editor has an older plugin loaded, the card waits and installs the update when the editor closes. If this Pixie build has no plugin for your engine version, the card says so and nothing is touched. You need the plugin for full Blueprint graph editing, Enhanced Input nodes and history-aware undo. Without the plugin, Pixie still handles actors, assets, components, properties and simple Blueprint changes, and undo still works as one Ctrl+Z step through the editor's own history (it cannot check whether you edited something after Pixie). If you ask for something that needs the plugin, it tells you.
 
 ### Requirements
 
 * Windows 10 or 11, 64-bit
 * A microphone and speakers or headphones
-* Unreal Engine **5.8**; support for other versions is planned
-* A Google Gemini API key
+* An internet connection (Gemini Live streams audio, screen frames and tool calls)
+* Your own Google Gemini API key — the free key from [Google AI Studio](https://aistudio.google.com/app/apikey) is enough; Pixie does not include or resell API access
+* **Pro:** Unreal Engine **5.8** with Python Remote Execution enabled. Only 5.8 is supported; older versions are on the roadmap
 
 ## Free and Pro
 
 | | Free | Pro |
 |---|:---:|:---:|
-| Voice conversation, 8 languages | ✅ | ✅ |
-| Windows helper (windows, keys, text, files, terminal) | ✅ | ✅ |
-| Floating panel, hotkeys, audio devices | ✅ | ✅ |
-| Unreal Engine: actors, Blueprints, materials, input, camera, levels | | ✅ |
+| Voice conversation over Gemini Live, 8 languages | ✅ | ✅ |
+| Windows helper (windows, apps, keys, text, files, terminal) | ✅ | ✅ |
+| Floating panel, hotkeys, audio devices, design document search | ✅ | ✅ |
+| Claude Code for C++ and heavy tasks (needs your own Claude subscription) | ✅ | ✅ |
+| Unreal Engine 5.8: actors, levels, Blueprint graphs, materials, Enhanced Input, camera, console, recipes | | ✅ |
 | Undo for editor changes | | ✅ |
 
-Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Paste the key in **Settings → Pixie Pro license** and press **Activate**. The license is tied to your PC and works offline once activated.
+Every Unreal Engine tool (`ue_*`) is license-gated: the Free tier does not touch the editor at all. Claude Code is not billed through Pixie — it uses your own Claude Pro/Max subscription and is optional.
+
+Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Paste the key in **Settings → Pixie Pro license** and press **Activate**. The key is bound to your PC. Activation needs the internet once; after that the licence is verified locally and the daily online check is best-effort (it does not block offline work).
 
 ## Things to try
 
@@ -109,7 +114,15 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Undo the last thing you did."
 > "What does the design doc say about enemy health?"
 > "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
-> "Ask Claude to write a C++ health component for the hero." *(runs in the background; keep talking to Pixie)*
+> "Ask Claude to write a C++ health component for the hero." *(needs Claude Code connected with your Claude subscription; runs in the background while you keep talking to Pixie)*
+
+## What's new in 1.3.10
+
+* **Activation no longer depends on the system proxy:** the license request now connects directly (ignoring the Windows/env proxy) and only falls back to the system proxy if the direct connection fails. A closed VPN/proxy client (v2rayN, Clash and similar leave `ProxyEnable=1` with a dead `127.0.0.1` port in the registry) no longer makes activation fail with "the first activation needs internet" while the network works fine.
+* **Pasted keys are cleaned:** line breaks, spaces, quotes and a `pixie://license/` prefix are stripped before the key is verified, sent to the server and saved. A key copied from a wrapped email or a chat message now activates instead of failing to decode or coming back as "key not found".
+* **Clear activation errors:** a key unknown to the server now says so directly ("This key was not found on the activation server…"), an unexpected (non-JSON) reply has its own message, and the technical cause of a connection failure is written to `pixie_license.log` (keys are never logged).
+* **A license that disappeared from the server database no longer turns Pro off:** the daily online check treats "not found in the database" as unknown (the RSA signature already proves the key was issued by us), while explicit revocations, device transfers and expiry still deactivate Pro. This protects paid users after a DB restore or re-seed.
+* **Tests:** 20 new tests for key normalisation, direct/proxy request order, activation errors, unknown-key validation and the new messages in all 8 languages; 271 in total.
 
 ## What's new in 1.3.9
 
@@ -214,6 +227,9 @@ The full list is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voi
 | Voice session and tools | `agent/main.py` |
 | Unreal bridge and helpers | `agent/ue_bridge.py`, `agent/ue_tools.py`, `agent/ue58_core.py`, `agent/ue_versions.py` |
 | Blueprints, materials, input | `agent/ue_blueprint_tools.py`, `agent/ue_material_tools.py`, `agent/ue_input_tools.py` |
+| Blueprint templates | `agent/ue_bp_templates.py` |
+| Claude Code and background tasks | `agent/claude_agent.py`, `agent/claude_setup.py`, `agent/claude_tools.py`, `agent/job_manager.py`, `agent/resource_locks.py` |
+| Windows helper | `agent/win_apps.py` |
 | Undo and action history | `agent/action_journal.py`, `agent/ue_undo.py` |
 | Safety | `agent/ue_python_guard.py` |
 | Panel and app UI | `agent/control_pill.py`, `agent/app_shell.py`, `agent/onboarding.py`, `agent/ui_theme.py` |
@@ -253,6 +269,8 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 ## Known limits
 
 * Unreal Engine 5.8 only for now; older versions are on the roadmap.
+* The Free tier has no Unreal Engine tools — everything under `ue_*` requires Pro.
+* Pixie needs its own internet connection to Gemini; it does not work offline.
 * Pixie can't click the mouse in other apps. It works with the keyboard and with Python inside the editor.
 * Changing C++ code still needs a normal rebuild, which Claude can run for you when Claude Code is connected.
 * The screen stream is slow (about one frame every five seconds). Pixie uses it as context and doesn't rely on it to check its own results.
@@ -260,7 +278,7 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 ## Roadmap
 
 - [ ] Unreal Engine 5.7, 5.6, 5.5
-- [ ] More AI providers: OpenAI, Anthropic, local models
+- [ ] More voice AI providers: OpenAI, Anthropic, local models (Claude Code is already available for background coding tasks)
 - [ ] Sequencer and cinematics
 - [ ] Niagara effects
 - [ ] UMG / UI widgets

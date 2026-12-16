@@ -125,6 +125,41 @@ LICENSE_API_BASE = "https://api.pixie-ai.pro"
 ONLINE_CHECK_TIMEOUT = 4  # seconds
 ACTIVATION_TIMEOUT = 10   # seconds: first activation (one-time, the user waits for the reply)
 
+# Reasons shown in the UI (translated by localization.translate_reason).
+REASON_NEED_INTERNET = "Для первой активации нужен интернет. Проверьте подключение и попробуйте снова."
+REASON_KEY_NOT_FOUND = ("Этот ключ не найден на сервере активации. Скопируйте ключ из письма целиком "
+                        "(без переносов и пробелов) или напишите в поддержку.")
+REASON_SERVER_ERROR = "Сервер активации вернул неожиданный ответ. Попробуйте позже."
+
+# A license key is base64url(payload) + "." + base64url(signature). Email clients and messengers
+# wrap long keys across lines and may add spaces/quotes, so everything else is dropped before the
+# key is verified, sent to the server or saved.
+_KEY_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.")
+_PIXIE_URI_PREFIX = "pixie://license/"
+
+
+def normalize_license_key(key: str) -> str:
+    """Cleans a pasted license key: whitespace/line breaks/quotes and the pixie:// prefix are removed."""
+    text = str(key or "").strip()
+    if text.lower().startswith(_PIXIE_URI_PREFIX):
+        text = text[len(_PIXIE_URI_PREFIX):]
+    return "".join(ch for ch in text if ch in _KEY_CHARS)
+
+
+LICENSE_LOG_PATH = BASE_DIR / "pixie_license.log"
+
+
+def _log(message: str) -> None:
+    """Writes a technical line to pixie_license.log (never the key itself)."""
+    try:
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        if LICENSE_LOG_PATH.exists() and LICENSE_LOG_PATH.stat().st_size > 256 * 1024:
+            LICENSE_LOG_PATH.unlink()
+        with open(LICENSE_LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(f"{stamp} {message}\n")
+    except Exception:
+        pass
+
 # Fallback resolution of the license server address. For some users the
 # router's/ISP's DNS does not answer for the pixie-ai.pro zone: then we ask for the address
 # over DNS-over-HTTPS (Cloudflare, Google), and as a last resort use a known
@@ -149,7 +184,7 @@ def _doh_resolve(host: str) -> list[str]:
             req = urllib.request.Request(
                 url.format(host=host), headers={"Accept": "application/dns-json"}
             )
-            with urllib.request.urlopen(req, timeout=_DOH_TIMEOUT) as resp:
+            with _direct_open(req, _DOH_TIMEOUT) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             ips = [
                 str(a.get("data"))
@@ -170,51 +205,85 @@ def _is_dns_failure(exc: BaseException) -> bool:
     return isinstance(reason, (socket.gaierror, socket.timeout, TimeoutError))
 
 
-def _license_urlopen(req, timeout: float):
-    """urllib.request.urlopen for the license server, working around broken DNS.
+def _direct_open(req, timeout: float):
+    """Opens the request directly, ignoring the Windows/env system proxy.
 
-    First a normal request. If the host name did not resolve (or DNS hung until
-    the timeout), retry the request with an address from DoH/the fallback list.
+    Proxy/VPN clients (v2rayN, Clash, corporate proxies) often leave ProxyEnable=1 in the
+    Windows registry after they are closed; urllib then sends every request to a dead local
+    port and activation fails with "no internet" even though the network works fine.
     """
-    import socket
-    import urllib.error
     import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return opener.open(req, timeout=timeout)
 
-    if not _resolved_ips:
-        try:
-            return urllib.request.urlopen(req, timeout=timeout)
-        except Exception as exc:
-            if not _is_dns_failure(exc):
-                raise
-            first_exc = exc
-    else:
-        first_exc = None
 
-    ips = _resolved_ips or _doh_resolve(_LICENSE_HOST) or list(_FALLBACK_IPS)
+def _system_open(req, timeout: float):
+    """Opens the request through the system/env proxy (last resort, e.g. a corporate proxy)."""
+    import urllib.request
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _open_with_ip(opener, req, timeout: float, ip: str):
+    """Like opener(req), but resolves the license host to `ip` (broken DNS workaround)."""
+    import socket
     orig_getaddrinfo = socket.getaddrinfo
 
-    last_exc: Optional[BaseException] = first_exc
-    for ip in ips:
-        def patched(host, *args, _ip=ip, **kwargs):
-            if isinstance(host, str) and host.lower() == _LICENSE_HOST:
-                host = _ip
-            return orig_getaddrinfo(host, *args, **kwargs)
+    def patched(host, *args, **kwargs):
+        if isinstance(host, str) and host.lower() == _LICENSE_HOST:
+            host = ip
+        return orig_getaddrinfo(host, *args, **kwargs)
 
-        with _dns_patch_lock:
-            socket.getaddrinfo = patched
-            try:
-                resp = urllib.request.urlopen(req, timeout=timeout)
-            except urllib.error.HTTPError:
-                # The server answered: the address is right, return the error as is.
-                _resolved_ips[:] = [ip]
-                raise
-            except Exception as exc:
-                last_exc = exc
-                continue
-            finally:
-                socket.getaddrinfo = orig_getaddrinfo
+    with _dns_patch_lock:
+        socket.getaddrinfo = patched
+        try:
+            return opener(req, timeout=timeout)
+        finally:
+            socket.getaddrinfo = orig_getaddrinfo
+
+
+def _license_urlopen(req, timeout: float):
+    """urllib request to the license server that survives dead proxies, VPN clients and broken DNS.
+
+    Order: direct connection (no proxy) -> direct to a DoH/known IP -> system proxy.
+    An HTTPError from the server is always returned as is (the server did answer).
+    """
+    import urllib.error
+
+    last_exc: Optional[BaseException] = None
+
+    # 1) Direct connection, ignoring the system proxy.
+    if not _resolved_ips:
+        try:
+            return _direct_open(req, timeout)
+        except urllib.error.HTTPError:
+            raise
+        except Exception as exc:
+            last_exc = exc
+
+    # 2) Direct via an address from DoH / the fallback list (broken DNS or a stale resolved IP).
+    ips = list(_resolved_ips) or _doh_resolve(_LICENSE_HOST) or list(_FALLBACK_IPS)
+    for ip in ips:
+        try:
+            resp = _open_with_ip(_direct_open, req, timeout, ip)
+        except urllib.error.HTTPError:
+            # The server answered: the address is right, return the error as is.
+            _resolved_ips[:] = [ip]
+            raise
+        except Exception as exc:
+            last_exc = exc
+            continue
         _resolved_ips[:] = [ip]
         return resp
+
+    # 3) Last resort: the system/env proxy (a network that only works through a proxy).
+    _resolved_ips.clear()
+    try:
+        return _system_open(req, timeout)
+    except urllib.error.HTTPError:
+        raise
+    except Exception as exc:
+        last_exc = exc
+
     if last_exc is not None:
         raise last_exc
     raise OSError("license server unreachable")
@@ -413,14 +482,15 @@ def verify_license(key: str, machine_id: Optional[str] = None,
     Returns LicenseCheckResult(valid, expiry, features, reason).
     Does not touch the network: the whole check is fully local.
     """
-    if not key or not key.strip():
+    key = normalize_license_key(key)
+    if not key:
         return LicenseCheckResult(valid=False, reason="Ключ не указан")
 
     if not _CRYPTO_AVAILABLE:
         return LicenseCheckResult(valid=False, reason="Модуль cryptography не установлен")
 
     try:
-        payload_part, sig_part = key.strip().split(".", 1)
+        payload_part, sig_part = key.split(".", 1)
     except ValueError:
         return LicenseCheckResult(valid=False, reason="Некорректный формат ключа")
 
@@ -524,7 +594,7 @@ def _current_license_key() -> str:
     if cfg_path.exists():
         try:
             data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            return (data.get("license_key") or "").strip()
+            return normalize_license_key(data.get("license_key") or "")
         except Exception:
             return ""
     return ""
@@ -548,6 +618,7 @@ def _online_validate(key: str) -> Optional[dict]:
     """
     try:
         import urllib.request
+        key = normalize_license_key(key)
         req = urllib.request.Request(
             f"{LICENSE_API_BASE}/license/validate",
             data=json.dumps({"key": key}).encode("utf-8"),
@@ -579,13 +650,28 @@ def _check_revocation_detail(key: str) -> Optional[tuple[bool, str]]:
     if fresh and fresh != key:
         _PENDING_REFRESH[key] = fresh
     revoked = not bool(data.get("valid", True))
-    return revoked, (str(data.get("reason") or "") if revoked else "")
+    reason = str(data.get("reason") or "").strip() if revoked else ""
+    if revoked and _is_unknown_key_reason(reason):
+        # The key is signed with our private key (the local RSA check passed), so it was issued
+        # by us. "Not found in the database" means the server lost the row (a restored/re-seeded
+        # DB or an out-of-band key), not that the license was revoked. Keep the local status:
+        # real revocations come back as "отозван" / "перенесён" / "истёк".
+        _log(f"validate: server does not know the key ({reason}); keeping the local status")
+        return False, ""
+    return revoked, reason
+
+
+def _is_unknown_key_reason(reason: str) -> bool:
+    """True for the server's "Ключ не найден в базе" answer (unknown key, not a revocation)."""
+    text = (reason or "").lower()
+    return "не найден" in text or "not found" in text
 
 
 def _apply_refreshed_key(old_key: str, new_key: str, machine_id: str) -> Optional[LicenseCheckResult]:
     """Accepts a key reissued by the server only if it passes the local
     check (signed with our public key, bound to this PC, not expired) and
     is valid at least as long as the old one. Saves it to config.json."""
+    new_key = normalize_license_key(new_key)
     new_result = verify_license(new_key, machine_id, require_binding=True)
     if not new_result.valid:
         return None
@@ -610,6 +696,7 @@ def _activate_online(key: str, machine_id: str) -> tuple[Optional[str], str]:
     """
     import urllib.error
     import urllib.request
+    key = normalize_license_key(key)
     req = urllib.request.Request(
         f"{LICENSE_API_BASE}/license/activate",
         data=json.dumps({"key": key, "machine_id": machine_id}).encode("utf-8"),
@@ -618,19 +705,40 @@ def _activate_online(key: str, machine_id: str) -> tuple[Optional[str], str]:
     )
     try:
         with _license_urlopen(req, timeout=ACTIVATION_TIMEOUT) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        bound = str(data.get("license_key") or "").strip()
+            raw = resp.read().decode("utf-8", errors="replace")
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            _log(f"activate: unexpected reply from the server ({raw[:120]!r})")
+            return None, REASON_SERVER_ERROR
+        bound = normalize_license_key(data.get("license_key") if isinstance(data, dict) else "")
         if not bound:
             return None, "Сервер активации вернул пустой ответ"
         return bound, ""
     except urllib.error.HTTPError as exc:
-        try:
-            detail = json.loads(exc.read().decode("utf-8")).get("detail")
-        except Exception:
-            detail = None
-        return None, str(detail or f"Ошибка активации (HTTP {exc.code})")
+        detail = _http_error_detail(exc)
+        _log(f"activate: HTTP {exc.code} {detail!r}")
+        if exc.code == 404:
+            # The server does not know this key: usually a test/old key, or an incomplete copy.
+            return None, REASON_KEY_NOT_FOUND
+        return None, detail or f"Ошибка активации (HTTP {exc.code})"
+    except Exception as exc:
+        _log(f"activate: {type(exc).__name__}: {exc}")
+        return None, REASON_NEED_INTERNET
+
+
+def _http_error_detail(exc) -> str:
+    """The "detail" field of a FastAPI error response as plain text ('' when there is none)."""
+    try:
+        payload = json.loads(exc.read().decode("utf-8", errors="replace"))
     except Exception:
-        return None, "Для первой активации нужен интернет. Проверьте подключение и попробуйте снова."
+        return ""
+    detail = payload.get("detail") if isinstance(payload, dict) else payload
+    if isinstance(detail, list) and detail:
+        detail = detail[0]
+    if isinstance(detail, dict):
+        detail = detail.get("msg") or detail.get("message") or ""
+    return str(detail or "").strip()
 
 
 def _key_fingerprint(key: str) -> str:
@@ -676,7 +784,7 @@ def _save_license_key(key: str, config_path: Optional[Path] = None) -> None:
             data = json.loads(cfg_path.read_text(encoding="utf-8"))
         except Exception:
             data = {}
-    data["license_key"] = key.strip()
+    data["license_key"] = normalize_license_key(key)
     cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -691,7 +799,7 @@ _AUTO_ACTIVATE_TRIED: set[str] = set()
 
 
 def _evaluate(allow_network: bool, force: bool = False, key: Optional[str] = None) -> LicenseCheckResult:
-    key = (key if key is not None else _current_license_key()).strip()
+    key = normalize_license_key(key if key is not None else _current_license_key())
     if not key:
         return LicenseCheckResult(valid=False, reason="Лицензия не активирована")
 
@@ -762,7 +870,7 @@ def apply_license_key(key: str, config_path: Optional[Path] = None) -> LicenseCh
     together with machine_id, and the bound key is what gets saved to config.json.
     An invalid key is not saved (it does not overwrite a working one).
     """
-    key = (key or "").strip()
+    key = normalize_license_key(key)
     machine_id = ensure_machine_id()
     result = verify_license(key, machine_id)
     if not result.valid:

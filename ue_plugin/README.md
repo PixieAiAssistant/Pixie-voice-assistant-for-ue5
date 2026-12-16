@@ -3,6 +3,7 @@
 The stock Unreal Engine Python API cannot create nodes and wires in Blueprint graphs, delete or rename
 variables, set function parameters, build BSP brushes or return a detailed compiler log. PixieBridge is a small
 editor-only plugin that adds these abilities. The Pixie voice agent talks to it over Python Remote Execution.
+The current build targets **Unreal Engine 5.8**; that is the only version shipped in `agent/ue_versions/`.
 
 ## How it works
 
@@ -48,14 +49,19 @@ GitHub build machine has no Unreal Engine. The Pixie installer takes the whole `
 
 ## Installing into a project
 
-* With the button on Pixie's main screen: pick the UE version and press **Install plugin**. The plugin is
-  copied into the project folder from the settings. Restart the editor.
+* Automatically (the normal way): the Pixie app copies the matching plugin into `<Project>\Plugins\PixieBridge`
+  by itself as soon as it knows the project folder and engine version — there is no button to press. The
+  **Unreal Engine** card on the home screen shows the result. If the folder is a different engine version,
+  the project is left untouched and the card says so. If Unreal Editor is holding the old files, Pixie waits
+  and installs the update when the editor closes. Restart the editor afterwards.
 * By voice (fallback): "Pixie, install the plugin" (`ue_bp_manage action=install_plugin`). Pixie asks UE for the
   engine version and the project folder and copies the matching build to `<Project>\Plugins\PixieBridge`.
   Restart the editor afterwards.
 * Manually: copy `agent\ue_versions\<version>\plugin\PixieBridge` to `<Project>\Plugins\`.
 
 The plugin is enabled by default (`EnabledByDefault`). It is editor-only and is not included in a packaged game.
+The bundled build is **PixieBridge 1.2.0**; a rebuilt plugin is detected as an update by comparing its binaries
+even when the version number did not change.
 
 ## Supporting other UE versions
 
