@@ -34,7 +34,8 @@ INSTALL_PS = "irm https://claude.ai/install.ps1 | iex"  # the official installer
 SUBSCRIPTION_METHODS = {"claude.ai", "oauth_token"}
 _STRIP_IN_SUBSCRIPTION = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 # Pixie's own secrets never reach child processes (Claude runs shell commands on its own).
-SECRET_ENV = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_API_KEY", "PIXIE_LICENSE_KEY")
+SECRET_ENV = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_API_KEY", "PIXIE_LICENSE_KEY",
+              "OPENROUTER_API_KEY")
 
 
 def scrub_env(env: dict | None = None) -> dict[str, str]:

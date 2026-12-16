@@ -45,7 +45,7 @@ class DelegateTest(unittest.TestCase):
             res = ct.delegate({"task": TASK}, config={}, jobs=self.jm, context=self.ctx,
                               status_check=lambda c, code=code: ca.ClaudeStatus(code))
             self.assertTrue(res.startswith("❌ Claude is not connected"), res)
-            self.assertIn("Claude for heavy tasks", res)
+            self.assertIn("Second brain for heavy tasks", res)
         self.assertEqual(self.jm.list(), [])
 
     def test_start_runs_with_token_and_revokes(self):

@@ -981,7 +981,7 @@ import ue_bp_templates
 import claude_agent
 import claude_tools
 import resource_locks
-from job_manager import jobs
+from job_manager import HEAVY_JOB_LABELS, jobs
 from tool_router import ToolRouter
 from pixie_mcp_http import McpServer, declaration_to_tool
 import ue_material_tools
@@ -1998,7 +1998,8 @@ def _build_router() -> ToolRouter:
 
     def _blocked(owner, conflict):
         if owner == "pixie":
-            journal.show_flash("error", f"⛔ {resource_locks._pretty(conflict.held)}: Claude #{conflict.owner.split(':')[-1]}")
+            label = HEAVY_JOB_LABELS.get(conflict.owner.split(":", 1)[0], "Claude")
+            journal.show_flash("error", f"⛔ {resource_locks._pretty(conflict.held)}: {label} #{conflict.owner.split(':')[-1]}")
     r.on_blocked = _blocked
     return r
 
@@ -2015,14 +2016,15 @@ MCP_TOOLS = [
 
 def _on_job_event(job) -> None:
     """Background task status on the panel island."""
-    if job.kind != "claude":
+    label = HEAVY_JOB_LABELS.get(job.kind)
+    if not label:
         return
     if job.state == "running" and not job.meta.get("_shown_start"):
         job.meta["_shown_start"] = True
-        journal.show_flash("info", f"Claude #{job.id}: {job.title}")
+        journal.show_flash("info", f"{label} #{job.id}: {job.title}")
     elif job.state in ("done", "failed", "cancelled") and not job.meta.get("_shown_end"):
         job.meta["_shown_end"] = True
-        journal.show_flash("info" if job.state == "done" else "error", f"Claude #{job.id}: {job.state}")
+        journal.show_flash("info" if job.state == "done" else "error", f"{label} #{job.id}: {job.state}")
 
 
 jobs.subscribe(_on_job_event)

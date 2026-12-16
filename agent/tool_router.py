@@ -34,6 +34,8 @@ DEDUP_TOOLS = {
     "ue_teleport_actor", "ue_attach_actor", "ue_bp_graph_edit", "ue_material_edit", "ue_input", "ue_bp_template",
     "claude_delegate", "ue_load_level", "ue_play", "ue_save_level",
 }
+# The background-task owners (resource_locks owners are "kind:id") and how Pixie names them.
+_AGENT_LABELS = {"claude": "Claude", "openrouter": "OpenRouter"}
 # Stateful tools: the same arguments twice in a row are two real actions ("undo" + "undo again" = two steps back),
 # so they are never skipped by the time window. Only a re-send of a call that is STILL running is merged.
 INFLIGHT_ONLY_TOOLS = {"ue_undo"}
@@ -167,7 +169,7 @@ class ToolRouter:
         if owner == PIXIE:
             title = conflict.label
             task = holder.split(":", 1)[-1]
-            who = "Claude" if holder.startswith("claude:") else "a background task"
+            who = _AGENT_LABELS.get(holder.split(":", 1)[0], "a background task")
             return (f"⛔ BLOCKED, nothing was changed: {who} is working on {resource_locks._pretty(conflict.held)} right now "
                     f"(background task #{task} \"{title}\"). Tell the user in ONE short sentence that {who} is working "
                     f"on this part and they should wait until the task is finished — you will announce it — or ask "
@@ -250,7 +252,8 @@ class ToolRouter:
             entry = self.journal.begin(name, args)
             title = entry.title if entry is not None else None
         elif owner != PIXIE and resources:
-            title = f"Claude task #{owner.split(':', 1)[-1]}: {name}"
+            label = _AGENT_LABELS.get(owner.split(":", 1)[0], "Claude")
+            title = f"{label} task #{owner.split(':', 1)[-1]}: {name}"
         token = self.undo_title.set(title) if self.undo_title is not None else None
         # A worker thread cannot be cancelled: it releases Pixie's transient lock itself when the edit really ends,
         # so a cancelled call (reconnect, stop) does not open its zone to Claude while Unreal is still being changed.

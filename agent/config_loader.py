@@ -117,7 +117,16 @@ DEFAULTS: dict[str, Any] = {
     "undo_hotkey": "ctrl+alt+z",  # undo Pixie's last command in Unreal
     "telemetry": False,  # reserved: telemetry is not implemented yet and sends nothing
     "onboarding_complete": False,
-    # Claude as the second, "heavy" agent (claude_agent.py) through the user's Claude Code CLI.
+    # The second, "heavy" agent: Claude Code CLI or an OpenRouter model (claude_agent.py / openrouter_agent.py).
+    "heavy_provider": "claude",         # claude | openrouter — what the home screen switcher picked
+    "openrouter_enabled": True,         # used only when an API key and a model are saved
+    "openrouter_api_key": "",           # encrypted at rest with DPAPI (see _KEY_FIELDS)
+    "openrouter_model": "",             # empty = the user has not chosen a model yet
+    "openrouter_allow_shell": True,     # builds and checks need the shell
+    "openrouter_max_parallel": 1,
+    "openrouter_timeout_min": 60,
+    "openrouter_max_turns": 30,         # model ↔ tool round trips per task
+    "openrouter_max_cost_usd": 0.5,     # per task, USD; 0 = no limit
     "claude_enabled": True,             # used only when the CLI is installed and signed in
     "claude_auth": "subscription",      # subscription: API keys are hidden from the CLI | api_key: pass them through
     "claude_cli_path": "",              # empty = find it automatically
@@ -131,9 +140,13 @@ DEFAULTS: dict[str, Any] = {
 }
 
 # ---------------------------------------------------------------------------
-# API key at rest: Windows DPAPI (per Windows user), never plain text in config.json.
-# An environment variable GEMINI_API_KEY always wins over the stored key.
+# API keys at rest: Windows DPAPI (per Windows user), never plain text in config.json.
+# An environment variable (GEMINI_API_KEY / OPENROUTER_API_KEY) always wins over the stored key.
 # ---------------------------------------------------------------------------
+_KEY_FIELDS = {
+    "gemini_api_key": "gemini_api_key_dpapi",
+    "openrouter_api_key": "openrouter_api_key_dpapi",
+}
 _KEY_FIELD = "gemini_api_key"
 _KEY_FIELD_ENC = "gemini_api_key_dpapi"
 
@@ -219,15 +232,18 @@ def load_config() -> dict[str, Any]:
     if not isinstance(data, dict):
         data = {}
     needs_save = _migrate(data) or not existed
-    plain = _clean_key(data.get(_KEY_FIELD))
-    enc = data.pop(_KEY_FIELD_ENC, "")
-    if plain:
-        needs_save = True                     # a legacy plain-text key: re-save it encrypted
-    elif enc:
-        plain = _clean_key(unprotect_secret(enc))
-        if not plain:
-            data[_KEY_FIELD_ENC] = enc        # cannot decrypt (another Windows user/PC): keep it, ask again
-    merged = {**DEFAULTS, **data, _KEY_FIELD: plain}
+    resolved_keys: dict[str, str] = {}
+    for field, enc_field in _KEY_FIELDS.items():
+        plain = _clean_key(data.get(field))
+        enc = data.pop(enc_field, "")
+        if plain:
+            needs_save = True                 # a legacy plain-text key: re-save it encrypted
+        elif enc:
+            plain = _clean_key(unprotect_secret(enc))
+            if not plain:
+                data[enc_field] = enc         # cannot decrypt (another Windows user/PC): keep it, ask again
+        resolved_keys[field] = plain
+    merged = {**DEFAULTS, **data, **resolved_keys}
     if needs_save:
         save_config(merged)
     return merged
@@ -243,14 +259,16 @@ def api_key(config: dict[str, Any] | None = None) -> str:
 
 def save_config(data: dict[str, Any]) -> None:
     out = dict(data)
-    key = _clean_key(out.pop(_KEY_FIELD, ""))
-    out[_KEY_FIELD] = ""
-    if key:
-        token = protect_secret(key)
-        if token:
-            out[_KEY_FIELD_ENC] = token
-        else:
-            out[_KEY_FIELD] = key             # no DPAPI (not Windows): keep the old behaviour
+    for field, enc_field in _KEY_FIELDS.items():
+        key = _clean_key(out.pop(field, ""))
+        out[field] = ""
+        if key:
+            token = protect_secret(key)
+            if token:
+                out[enc_field] = token
+            else:
+                out[field] = key              # no DPAPI (not Windows): keep the old behaviour
+        # No key in `out`: an existing encrypted field (another Windows user's token) is left untouched.
     try:
         tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
         tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")

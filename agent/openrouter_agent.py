@@ -1,0 +1,1066 @@
+"""OpenRouter as Pixie's second, "heavy" agent — any tool-capable model behind one API key.
+
+Why OpenRouter and not one more CLI:
+* Claude Code has its own CLI; OpenRouter is an OpenAI-compatible HTTP API, so the agent loop itself
+  lives here (pure standard library: urllib + json, no new dependencies).
+* One key opens models from many makers (DeepSeek, Qwen, Claude, GPT, Gemini…): the user picks a model
+  on the home screen, and Pixie hands the heavy background task to it just like she hands it to Claude.
+
+What the agent can do inside a task:
+* local file tools (list_dir, read_file, write_file, edit_file, search_files) and run_command, all
+  confined to the project folder and the task's zone; the engine folder and Pixie's own folder are read-only;
+* the running Unreal editor through Pixie's MCP endpoint (pixie_mcp_http.py), with the task's per-task token
+  and the same resource locks as Claude.
+
+Money safety: every task has a step limit (openrouter_max_turns), a time limit (openrouter_timeout_min)
+and a per-task cost limit (openrouter_max_cost_usd, USD; 0 = off). OpenRouter returns the real cost in
+`usage.cost` when usage accounting is requested.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import claude_agent   # scrub_env() and the shared "no secrets in child processes" rule
+from config_loader import BASE_DIR
+
+API_BASE = "https://openrouter.ai/api/v1"
+KEYS_PAGE = "https://openrouter.ai/keys"
+REFERER = "https://pixie-ai.pro"
+APP_TITLE = "Pixie"
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+REQUEST_TIMEOUT = 300.0          # one chat completion request, seconds
+TOOL_RESULT_LIMIT = 12000        # characters of one tool result that go back to the model
+SYSTEM_PROMPT = """You are the heavy-lifting partner of Pixie, a voice assistant for Unreal Engine game developers.
+Pixie (a real-time voice model) handles simple requests herself and delegated THIS task to you ({model}) because it needs
+deep work: C++, complex logic, debugging, refactoring, builds or checks. The user talks to Pixie, not to you,
+and does not watch your console. Work autonomously; never wait for input.
+
+Your tools:
+- Files: list_dir, read_file, write_file, edit_file, search_files. Paths are relative to the project folder.
+- Shell: run_command (cmd.exe inside the project folder): builds, compiles, git status, checks.
+- Running Unreal Editor: the `pixie` tools (names starting with ue_, plus execute_unreal_python): Blueprint graphs,
+  variables, assets, Python in the editor, compile. Prefer them over guessing; read before you edit.
+  Every edit you make there is one undoable step in the editor ("{agent_label} task #{task_id}").
+
+Rules:
+- Stay inside the task's zone (the files, folders and assets listed in the task). Pixie has locked that zone for you
+  and keeps the user away from it. Writes outside the zone or the project folder are refused by your tools:
+  then finish what you can and explain what is left.
+- The engine folder is READ-ONLY reference (headers, sources): never edit, write or delete files there.
+- C++ changes: keep them compiling. If you build, use the project's own engine (path in the task). If the editor is
+  open, prefer Live Coding (ue_run_console "LiveCoding.Compile") or explain that the editor must be closed to build.
+- Do not commit, push, delete user data or touch anything outside the project unless the task explicitly says so.
+- FINAL MESSAGE: when the work is done, answer WITHOUT calling any more tools. Pixie reads your final message out
+  loud: write it in {language}, plain spoken words, at most 6 short sentences: what you changed (file / asset names),
+  whether it compiles/works, and what the user must do next (if anything). No code blocks, no markdown tables,
+  no long lists."""
+
+
+# ---------------------------------------------------------------------------
+# Errors and the raw HTTP layer (urllib only: no requests/httpx dependency)
+# ---------------------------------------------------------------------------
+
+class OpenRouterError(Exception):
+    """A failure with a short machine code (auth, credits, rate_limit, network…) and a human message."""
+
+    def __init__(self, code: str, message: str = "") -> None:
+        super().__init__(message or code)
+        self.code = code
+        self.message = message or code
+
+
+def _urlopen(request: urllib.request.Request, timeout: float):
+    """Single point for tests: patch this to fake the network."""
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
+def _error_message(body: Any) -> str:
+    """OpenRouter error payload → one line of text. Accepts dict, JSON text or raw text."""
+    data = body
+    if isinstance(body, (bytes, bytearray)):
+        body = body.decode("utf-8", "replace")
+    if isinstance(body, str):
+        try:
+            data = json.loads(body)
+        except json.JSONDecodeError:
+            return body.strip()[:300]
+    if isinstance(data, dict):
+        err = data.get("error", data)
+        if isinstance(err, dict):
+            return str(err.get("message") or err.get("detail") or err.get("code") or "").strip()[:300]
+        return str(err or "").strip()[:300]
+    return str(data or "").strip()[:300]
+
+
+def classify_http_error(status: Any, message: str = "") -> OpenRouterError:
+    """HTTP status / error code → OpenRouterError with a code the UI and the agent can explain."""
+    try:
+        num = int(status)
+    except (TypeError, ValueError):
+        num = 0
+    low = (message or "").lower()
+    if num in (401, 403):
+        return OpenRouterError("auth", message or "OpenRouter did not accept the API key")
+    if num == 402:
+        return OpenRouterError("credits", message or "Not enough credits on the OpenRouter balance")
+    if num == 404:
+        if "tool" in low:
+            return OpenRouterError("no_tools", message or "This model cannot call tools")
+        return OpenRouterError("model", message or "OpenRouter model not found")
+    if num == 429:
+        return OpenRouterError("rate_limit", message or "OpenRouter rate limit reached")
+    if num == 408:
+        return OpenRouterError("timeout", message or "OpenRouter did not answer in time")
+    if num >= 500:
+        return OpenRouterError("server", message or f"OpenRouter server error ({num})")
+    if num == 400:
+        return OpenRouterError("bad_request", message or "OpenRouter rejected the request")
+    return OpenRouterError("http", message or f"OpenRouter error ({num})")
+
+
+def _request(method: str, url: str, api_key: str | None = None, payload: Any = None,
+             timeout: float = 60.0, attempts: int = 3,
+             sleep: Callable[[float], None] | None = None) -> Any:
+    """JSON request with retries for 429/5xx/network hiccups. Raises OpenRouterError."""
+    sleep = sleep or time.sleep
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Accept": "application/json", "HTTP-Referer": REFERER, "X-Title": APP_TITLE}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    tries = max(1, int(attempts))
+    last: OpenRouterError | None = None
+    for attempt in range(tries):
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with _urlopen(request, timeout=timeout) as response:
+                raw = response.read()
+            try:
+                return json.loads(raw.decode("utf-8") or "null")
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise OpenRouterError("bad_response", "OpenRouter sent an unexpected response")
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read()
+            except Exception:
+                body = b""
+            message = _error_message(body) or str(getattr(exc, "reason", "") or "")
+            err = classify_http_error(exc.code, message)
+            last = err
+            if exc.code == 429 or exc.code >= 500:
+                if attempt + 1 < tries:
+                    sleep(min(8.0, 1.5 * (2 ** attempt)))
+                    continue
+            raise err
+        except OpenRouterError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            low = str(reason).lower()
+            code = "timeout" if isinstance(reason, TimeoutError) or "timed out" in low else "network"
+            last = OpenRouterError(code, f"Could not reach OpenRouter: {reason}")
+            if attempt + 1 < tries:
+                sleep(1.0 * (attempt + 1))
+                continue
+            raise last
+    raise last or OpenRouterError("network", "Could not reach OpenRouter")
+
+
+def api_key_from(config: dict | None = None) -> str:
+    """The OpenRouter key: the OPENROUTER_API_KEY environment variable first, then the saved one."""
+    env = str(os.environ.get("OPENROUTER_API_KEY") or "").strip().splitlines()
+    if env and env[0].strip():
+        return env[0].strip()
+    stored = str((config or {}).get("openrouter_api_key") or "").strip().splitlines()
+    return stored[0].strip() if stored else ""
+
+
+def mask_key(key: str) -> str:
+    """sk-or-…ab12: enough for the user to recognise the key, never the whole secret."""
+    text = str(key or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 8:
+        return "••••"
+    return "••••" + text[-4:]
+
+
+# ---------------------------------------------------------------------------
+# The key and the model list
+# ---------------------------------------------------------------------------
+
+@dataclass
+class OpenRouterStatus:
+    code: str                 # disabled | no_key | invalid_key | network | no_model | ready
+    model: str = ""
+    key_tail: str = ""
+    detail: str = ""
+    checked: float = field(default_factory=time.time)
+
+    @property
+    def ready(self) -> bool:
+        return self.code == "ready" and bool(self.model)
+
+
+_key_cache: dict[str, tuple[float, dict]] = {}
+_models_cache: dict[str, tuple[float, list[dict]]] = {}
+_cache_lock = threading.Lock()
+
+# Tried in order when the user has not chosen a model yet (only a suggestion shown by the UI).
+PREFERRED_MODELS = (
+    "deepseek/deepseek-v4.1-flash-1214",
+    "deepseek/deepseek-chat",
+    "qwen/qwen3-coder",
+    "google/gemini-2.5-flash",
+    "openai/gpt-4o-mini",
+)
+
+
+def forget_status() -> None:
+    with _cache_lock:
+        _key_cache.clear()
+        _models_cache.clear()
+
+
+def _key_id(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
+def validate_key(key: str, timeout: float = 20.0, attempts: int = 2) -> dict:
+    """GET /key: proves the API key works. Returns the key info (label, usage, limits…)."""
+    data = _request("GET", f"{API_BASE}/key", api_key=key, timeout=timeout, attempts=attempts)
+    info = data.get("data") if isinstance(data, dict) else None
+    return info if isinstance(info, dict) else {}
+
+
+def _per_million(value: Any) -> float | None:
+    """OpenRouter prices are USD per token; the UI shows USD per 1M tokens."""
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return None
+    return price * 1_000_000 if price >= 0 else None
+
+
+def parse_models(data: Any) -> list[dict]:
+    """GET /models payload → [{id, name, tools, context_length, prompt_price, completion_price}].
+
+    `tools` = the model can call functions, so it can really work on a project instead of only chatting.
+    """
+    raw = data.get("data") if isinstance(data, dict) else data
+    out: list[dict] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "").strip()
+        if not model_id:
+            continue
+        supported = item.get("supported_parameters")
+        supports = [str(p).lower() for p in supported] if isinstance(supported, list) else []
+        pricing = item.get("pricing") if isinstance(item.get("pricing"), dict) else {}
+        try:
+            context = int(item.get("context_length") or 0)
+        except (TypeError, ValueError):
+            context = 0
+        out.append({
+            "id": model_id,
+            "name": str(item.get("name") or model_id).strip(),
+            "tools": "tools" in supports,
+            "context_length": context,
+            "prompt_price": _per_million(pricing.get("prompt")),
+            "completion_price": _per_million(pricing.get("completion")),
+        })
+    return out
+
+
+def list_models(api_key: str | None = None, timeout: float = 30.0, tools_only: bool = True,
+                use_cache: bool = False, max_age: float = 3600.0) -> list[dict]:
+    """Models offered by OpenRouter (by default only those that support tool calling)."""
+    cache_key = _key_id(api_key or "")
+    with _cache_lock:
+        cached = _models_cache.get(cache_key)
+        if use_cache and cached and time.time() - cached[0] < max_age:
+            models = cached[1]
+            return [m for m in models if m["tools"]] if tools_only else list(models)
+    data = _request("GET", f"{API_BASE}/models", api_key=api_key or None, timeout=timeout, attempts=2)
+    models = parse_models(data)
+    with _cache_lock:
+        _models_cache[cache_key] = (time.time(), models)
+    return [m for m in models if m["tools"]] if tools_only else list(models)
+
+
+def resolve_model(configured: str, models: list[dict]) -> str:
+    """The model the UI should preselect: the saved one, else the first preferred tool-capable model."""
+    saved = str(configured or "").strip()
+    ids = {m["id"] for m in models}
+    if saved and (not ids or saved in ids):
+        return saved
+    for candidate in PREFERRED_MODELS:
+        if not ids or candidate in ids:
+            return candidate
+    return models[0]["id"] if models else ""
+
+
+def check_status(config: dict | None, use_cache: bool = True, max_age: float = 120.0,
+                 validate: Callable[[str], dict] | None = None) -> OpenRouterStatus:
+    """Is OpenRouter usable right now? Cheap when cached (one /key request)."""
+    cfg = config or {}
+    if not cfg.get("openrouter_enabled", True):
+        return OpenRouterStatus("disabled")
+    key = api_key_from(cfg)
+    if not key:
+        return OpenRouterStatus("no_key")
+    model = str(cfg.get("openrouter_model") or "").strip()
+    kid = _key_id(key)
+    now = time.time()
+    info: dict | None = None
+    with _cache_lock:
+        cached = _key_cache.get(kid)
+        if use_cache and cached and now - cached[0] < max_age:
+            info = cached[1]
+    if info is None:
+        tail = mask_key(key)
+        try:
+            info = (validate or validate_key)(key)
+        except OpenRouterError as exc:
+            code = "invalid_key" if exc.code == "auth" else "network" if exc.code in ("network", "timeout") else "error"
+            return OpenRouterStatus(code, model=model, key_tail=tail, detail=exc.message)
+        except Exception as exc:      # a status check must never break the home screen
+            return OpenRouterStatus("network", model=model, key_tail=tail, detail=str(exc)[:200])
+        with _cache_lock:
+            _key_cache[kid] = (time.time(), info)
+    tail = mask_key(key)
+    if not model:
+        return OpenRouterStatus("no_model", key_tail=tail)
+    return OpenRouterStatus("ready", model=model, key_tail=tail)
+
+
+# ---------------------------------------------------------------------------
+# One chat completion
+# ---------------------------------------------------------------------------
+
+SYSTEM_PROMPT = """You are the heavy-lifting partner of Pixie, a voice assistant for Unreal Engine game developers.
+Pixie (a real-time voice model) handles simple requests herself and delegated THIS task to you ({model}) because it needs
+deep work: C++, complex logic, debugging, refactoring, builds or checks. The user talks to Pixie, not to you,
+and does not watch your console. Work autonomously; never wait for input.
+
+Your tools:
+- Files: list_dir, read_file, write_file, edit_file, search_files. Paths are relative to the project folder.
+- Shell: run_command (cmd.exe inside the project folder): builds, compiles, git status, checks.
+- Running Unreal Editor: the `pixie` tools (names starting with ue_, plus execute_unreal_python): Blueprint graphs,
+  variables, assets, Python in the editor, compile. Prefer them over guessing; read before you edit.
+  Every edit you make there is one undoable step in the editor ("{agent_label} task #{task_id}").
+
+Rules:
+- Stay inside the task's zone (the files, folders and assets listed in the task). Pixie has locked that zone for you
+  and keeps the user away from it. Writes outside the zone or the project folder are refused by your tools:
+  then finish what you can and explain what is left.
+- The engine folder is READ-ONLY reference (headers, sources): never edit, write or delete files there.
+- C++ changes: keep them compiling. If you build, use the project's own engine (path in the task). If the editor is
+  open, prefer Live Coding (ue_run_console "LiveCoding.Compile") or explain that the editor must be closed to build.
+- Do not commit, push, delete user data or touch anything outside the project unless the task explicitly says so.
+- FINAL MESSAGE: when the work is done, answer WITHOUT calling any more tools. Pixie reads your final message out
+  loud: write it in {language}, plain spoken words, at most 6 short sentences: what you changed (file / asset names),
+  whether it compiles/works, and what the user must do next (if anything). No code blocks, no markdown tables,
+  no long lists."""
+
+
+def _message_text(content: Any) -> str:
+    """OpenAI message.content is usually a string, but some providers send a list of text parts."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                if item.get("type") in (None, "text") and item.get("text") is not None:
+                    parts.append(str(item.get("text") or ""))
+            elif isinstance(item, str):
+                parts.append(item)
+        return "".join(parts)
+    return str(content)
+
+
+def extract_completion(data: Any) -> dict:
+    """A /chat/completions answer → {content, tool_calls, finish_reason, usage}, or raises OpenRouterError."""
+    if not isinstance(data, dict):
+        raise OpenRouterError("bad_response", "OpenRouter returned an unexpected response")
+    if data.get("error"):
+        err = data["error"]
+        message = _error_message(data) or "OpenRouter returned an error"
+        code = err.get("code") if isinstance(err, dict) else None
+        raise classify_http_error(code, message)
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise OpenRouterError("bad_response", "OpenRouter returned an empty response")
+    choice = choices[0]
+    message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+    calls: list[dict] = []
+    for raw in message.get("tool_calls") or []:
+        if not isinstance(raw, dict):
+            continue
+        function = raw.get("function") if isinstance(raw.get("function"), dict) else {}
+        name = str(function.get("name") or "").strip()
+        if name:
+            calls.append({"id": str(raw.get("id") or ""), "name": name, "arguments": function.get("arguments")})
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    return {
+        "content": _message_text(message.get("content")),
+        "tool_calls": calls,
+        "finish_reason": str(choice.get("finish_reason") or ""),
+        "usage": usage,
+    }
+
+
+def chat_completion(model: str, messages: list[dict], tools: list[dict] | None, api_key: str,
+                    timeout: float = REQUEST_TIMEOUT, attempts: int = 3) -> Any:
+    """POST /chat/completions. `usage: {include: true}` asks OpenRouter to report the real USD cost."""
+    payload: dict[str, Any] = {"model": model, "messages": messages, "usage": {"include": True}}
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+    return _request("POST", f"{API_BASE}/chat/completions", api_key=api_key, payload=payload,
+                    timeout=timeout, attempts=attempts)
+
+
+# ---------------------------------------------------------------------------
+# Pixie's tools over MCP (the Unreal editor side of the task)
+# ---------------------------------------------------------------------------
+
+class McpClient:
+    """Minimal MCP client (Streamable HTTP, JSON responses) for Pixie's own endpoint.
+
+    Only what the agent needs: initialize, tools/list and tools/call with the task's bearer token.
+    """
+
+    PROTOCOL = "2025-06-18"
+
+    def __init__(self, url: str, token: str, timeout: float = 120.0) -> None:
+        self.url = url
+        self.token = token
+        self.timeout = timeout
+        self.tools: list[dict] = []
+        self.tool_names: set[str] = set()
+        self._next_id = 0
+
+    def _post(self, message: dict) -> Any:
+        data = json.dumps(message).encode("utf-8")
+        request = urllib.request.Request(self.url, data=data, method="POST", headers={
+            "Content-Type": "application/json", "Accept": "application/json",
+            "Authorization": f"Bearer {self.token}"})
+        try:
+            with _urlopen(request, self.timeout) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read()
+            except Exception:
+                body = b""
+            raise OpenRouterError("mcp", _error_message(body) or f"Pixie tools answered HTTP {exc.code}")
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise OpenRouterError("mcp", f"Pixie tools are unreachable: {getattr(exc, 'reason', exc)}")
+        if not raw:
+            return None                      # 202: a notification needs no answer
+        try:
+            reply = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise OpenRouterError("mcp", "Pixie tools sent an unexpected response")
+        if isinstance(reply, dict) and reply.get("error"):
+            err = reply["error"]
+            raise OpenRouterError("mcp", str(err.get("message") if isinstance(err, dict) else err))
+        return reply.get("result") if isinstance(reply, dict) else None
+
+    def _rpc(self, method: str, params: dict | None = None) -> Any:
+        self._next_id += 1
+        return self._post({"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": params or {}})
+
+    def connect(self) -> list[dict]:
+        """Handshake + tools/list: fills self.tools (OpenAI definitions) and self.tool_names."""
+        self._rpc("initialize", {"protocolVersion": self.PROTOCOL, "capabilities": {},
+                                 "clientInfo": {"name": APP_TITLE, "version": "1"}})
+        self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        result = self._rpc("tools/list") or {}
+        self.tools = [self._to_tool(t) for t in (result.get("tools") or [])
+                      if isinstance(t, dict) and t.get("name")]
+        self.tool_names = {t["function"]["name"] for t in self.tools}
+        return self.tools
+
+    @staticmethod
+    def _to_tool(tool: dict) -> dict:
+        schema = tool.get("inputSchema")
+        if not isinstance(schema, dict) or not schema:
+            schema = {"type": "object", "properties": {}}
+        else:
+            schema = dict(schema)
+            schema.setdefault("type", "object")
+            schema.setdefault("properties", {})
+        return {"type": "function", "function": {
+            "name": str(tool.get("name") or ""),
+            "description": str(tool.get("description") or "")[:2000],
+            "parameters": schema,
+        }}
+
+    def call_tool(self, name: str, arguments: dict) -> str:
+        result = self._rpc("tools/call", {"name": name, "arguments": arguments or {}}) or {}
+        parts: list[str] = []
+        content = result.get("content") if isinstance(result, dict) else None
+        if isinstance(content, list):
+            for item in content:
+                if isinstance(item, dict) and item.get("text") is not None:
+                    parts.append(str(item.get("text") or ""))
+        text = "\n".join(p for p in parts if p).strip()
+        if not text:
+            text = json.dumps(result, ensure_ascii=False) if result else "✅ done"
+        if isinstance(result, dict) and result.get("isError") and not text.lstrip().startswith(("❌", "⛔")):
+            text = "❌ " + text
+        return text
+
+
+# ---------------------------------------------------------------------------
+# Local tools: files, search and the shell — confined to the project and the task's zone
+# ---------------------------------------------------------------------------
+
+def _fn(name: str, description: str, properties: dict, required: list[str] | None = None) -> dict:
+    params: dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        params["required"] = required
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": params}}
+
+
+LOCAL_TOOLS: list[dict] = [
+    _fn("list_dir", "List folders and files inside the project (relative paths).",
+        {"path": {"type": "string", "description": "Folder relative to the project root; default is the root."}}),
+    _fn("read_file", "Read a text file from the project (optionally a 1-based line range).",
+        {"path": {"type": "string", "description": "File path relative to the project root."},
+         "start_line": {"type": "integer", "description": "First line to read (1-based, optional)."},
+         "end_line": {"type": "integer", "description": "Last line to read (1-based, optional)."}},
+        ["path"]),
+    _fn("write_file", "Create or overwrite a text file inside the task's zone (never the engine folder).",
+        {"path": {"type": "string", "description": "File path relative to the project root."},
+         "content": {"type": "string", "description": "Full file content."}}, ["path", "content"]),
+    _fn("edit_file", "Replace one exact, unique piece of text in a file (old_text → new_text).",
+        {"path": {"type": "string", "description": "File path relative to the project root."},
+         "old_text": {"type": "string", "description": "Exact text to replace; must appear once."},
+         "new_text": {"type": "string", "description": "Replacement text."}}, ["path", "old_text", "new_text"]),
+    _fn("search_files", "Search text files of the project with a regular expression (or plain text).",
+        {"query": {"type": "string", "description": "Regular expression or plain text to find."},
+         "path": {"type": "string", "description": "Folder or file to search; default is the project root."},
+         "max_results": {"type": "integer", "description": "Maximum matches to return (default 50, max 200)."}},
+        ["query"]),
+    _fn("run_command", "Run a shell command (cmd.exe) inside the project folder: builds, compiles, checks.",
+        {"command": {"type": "string", "description": "Command line to run."},
+         "timeout": {"type": "integer", "description": "Seconds before the command is stopped (default 120, max 600)."}},
+        ["command"]),
+]
+LOCAL_TOOL_NAMES = {t["function"]["name"] for t in LOCAL_TOOLS}
+
+_BINARY_EXT = {".uasset", ".umap", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".dll", ".exe", ".pdb",
+               ".lib", ".obj", ".bin", ".pdf", ".zip", ".7z", ".rar", ".pak", ".ttf", ".otf", ".wav", ".mp3",
+               ".ogg", ".mp4", ".avi", ".mov", ".dds", ".fbx", ".glb"}
+_SKIP_DIRS = {".git", "binaries", "intermediate", "saved", "deriveddatacache", "node_modules", "__pycache__",
+              ".venv", "venv", ".idea", ".vs"}
+
+
+class _ToolError(Exception):
+    """A tool misuse the model can fix: it comes back as a ❌ text, never as a crash."""
+
+
+def _norm(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _is_under(path: str, base: str) -> bool:
+    try:
+        return os.path.commonpath([_norm(path), _norm(base)]) == _norm(base)
+    except ValueError:
+        return False          # different drives
+
+
+def _fmt_size(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
+
+
+def _looks_text(path: str) -> bool:
+    if os.path.splitext(path)[1].lower() in _BINARY_EXT:
+        return False
+    try:
+        with open(path, "rb") as f:
+            head = f.read(1024)
+    except OSError:
+        return False
+    return b"\x00" not in head
+
+
+def _as_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+class Toolbox:
+    """The tools the model calls: local files/shell plus Pixie's Unreal tools over MCP.
+
+    Every file write is checked twice: inside the project folder, inside the task's zone (the files the
+    user/Pixie listed for the task; the whole project when none were listed), and never in the engine
+    folder or Pixie's own folder.
+    """
+
+    def __init__(self, root: str, config: dict | None = None, add_dirs: list[str] | None = None,
+                 mcp: McpClient | None = None, task_files: list[str] | None = None, job=None) -> None:
+        cfg = config or {}
+        self.root = os.path.abspath(str(root)) if root and os.path.isdir(str(root)) else ""
+        self.job = job
+        self.mcp = mcp
+        self.add_dirs = [os.path.abspath(str(d)) for d in (add_dirs or []) if d and os.path.isdir(str(d))]
+        self.read_only = self.add_dirs + ([str(BASE_DIR)] if os.path.isdir(str(BASE_DIR)) else [])
+        self.allow_shell = bool(cfg.get("openrouter_allow_shell", cfg.get("claude_allow_shell", True)))
+        self.write_roots = self._write_roots(task_files or [])
+
+    def _write_roots(self, task_files: list[str]) -> list[str]:
+        roots: list[str] = []
+        for raw in task_files:
+            text = str(raw or "").strip().strip('"')
+            if not text:
+                continue
+            if os.path.isabs(text) or not self.root:
+                roots.append(os.path.abspath(text))
+            else:
+                roots.append(os.path.abspath(os.path.join(self.root, text)))
+        return roots or ([self.root] if self.root else [])
+
+    def _rel(self, full: str) -> str:
+        if self.root and _is_under(full, self.root):
+            return os.path.relpath(full, self.root).replace("\\", "/")
+        return full
+
+    def _resolve_read(self, raw: Any) -> str:
+        text = str(raw or "").strip().strip('"')
+        if not text:
+            if self.root:
+                return self.root
+            raise _ToolError("Give a path: there is no project folder set in Pixie.")
+        base = self.root or os.getcwd()
+        full = os.path.abspath(text if os.path.isabs(text) else os.path.join(base, text))
+        allowed = [b for b in [self.root, *self.add_dirs, *self.write_roots] if b]
+        if allowed and not any(_is_under(full, b) for b in allowed):
+            raise _ToolError("Path is outside the project folder: read_file and search_files work only in the "
+                             "project and the read-only engine folder.")
+        return full
+
+    def _resolve_write(self, raw: Any) -> str:
+        text = str(raw or "").strip().strip('"')
+        if not text:
+            raise _ToolError("Give a file path.")
+        if not self.root:
+            raise _ToolError("No project folder is known for this task: file changes are not allowed.")
+        full = os.path.abspath(text if os.path.isabs(text) else os.path.join(self.root, text))
+        if any(_is_under(full, ro) for ro in self.read_only):
+            raise _ToolError(f"{self._rel(full)} is read-only: the engine folder and Pixie's own folder are never "
+                             "changed.")
+        if self.write_roots and not any(_is_under(full, r) for r in self.write_roots):
+            raise _ToolError(f"{self._rel(full)} is outside the task's zone. Pixie locked the zone for this task: "
+                             "only the files listed in the task can be changed.")
+        return full
+
+
+    # ------------------------------------------------------------------ local tools
+    def tool_list_dir(self, args: dict) -> str:
+        full = self._resolve_read(args.get("path") or ".")
+        if not os.path.isdir(full):
+            raise _ToolError(f"Not a folder: {self._rel(full)}")
+        with os.scandir(full) as scan:
+            entries = sorted(scan, key=lambda e: (not e.is_dir(), e.name.lower()))
+        lines: list[str] = []
+        for index, entry in enumerate(entries):
+            if index >= 200:
+                lines.append(f"… ({len(entries) - index} more entries not shown)")
+                break
+            if entry.is_dir():
+                lines.append(f"{entry.name}/")
+            else:
+                try:
+                    size = entry.stat().st_size
+                except OSError:
+                    size = 0
+                lines.append(f"{entry.name} ({_fmt_size(size)})")
+        return "\n".join(lines) or "(empty folder)"
+
+    def tool_read_file(self, args: dict) -> str:
+        full = self._resolve_read(args.get("path"))
+        if os.path.isdir(full):
+            raise _ToolError(f"{self._rel(full)} is a folder: use list_dir.")
+        try:
+            with open(full, "r", encoding="utf-8", errors="replace") as handle:
+                lines = handle.read().splitlines()
+        except OSError as exc:
+            raise _ToolError(f"Could not read {self._rel(full)}: {exc}")
+        start = max(1, _as_int(args.get("start_line"), 1))
+        end = _as_int(args.get("end_line"), 0) or len(lines)
+        text = "\n".join(lines[start - 1:max(start - 1, end)])
+        if not text:
+            return "(empty file)"
+        if len(text) > 30000:
+            text = text[:30000] + "\n… (truncated: read a smaller line range)"
+        return text
+
+    def tool_write_file(self, args: dict) -> str:
+        full = self._resolve_write(args.get("path"))
+        content = args.get("content")
+        content = "" if content is None else str(content)
+        try:
+            parent = os.path.dirname(full)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(full, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(content)
+        except OSError as exc:
+            raise _ToolError(f"Could not write {self._rel(full)}: {exc}")
+        return f"✅ Wrote {len(content)} characters to {self._rel(full)}."
+
+    def tool_edit_file(self, args: dict) -> str:
+        full = self._resolve_write(args.get("path"))
+        old = args.get("old_text")
+        new = args.get("new_text")
+        old = "" if old is None else str(old)
+        new = "" if new is None else str(new)
+        if not old:
+            raise _ToolError("Give old_text: the exact text to replace.")
+        if os.path.isdir(full):
+            raise _ToolError(f"{self._rel(full)} is a folder: use write_file.")
+        try:
+            with open(full, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError as exc:
+            raise _ToolError(f"Could not read {self._rel(full)}: {exc}")
+        count = text.count(old)
+        if count == 0:
+            raise _ToolError(f"old_text was not found in {self._rel(full)}. Read the file again and copy the exact "
+                             "text, including whitespace.")
+        if count > 1:
+            raise _ToolError(f"old_text appears {count} times in {self._rel(full)}: add more surrounding text so it "
+                             "matches exactly once.")
+        try:
+            with open(full, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text.replace(old, new, 1))
+        except OSError as exc:
+            raise _ToolError(f"Could not write {self._rel(full)}: {exc}")
+        return f"✅ Edited {self._rel(full)}."
+
+    def tool_search_files(self, args: dict) -> str:
+        query = str(args.get("query") or "").strip()
+        if not query:
+            raise _ToolError("Give query: the text or regular expression to find.")
+        try:
+            pattern = re.compile(query, re.IGNORECASE)
+        except re.error:
+            pattern = re.compile(re.escape(query), re.IGNORECASE)
+        base = self._resolve_read(args.get("path") or ".")
+        if not os.path.exists(base):
+            raise _ToolError(f"Not found: {self._rel(base)}")
+        limit = max(1, min(200, _as_int(args.get("max_results"), 50)))
+        files = [base] if os.path.isfile(base) else []
+        if not files:
+            for folder, dirnames, filenames in os.walk(base):
+                dirnames[:] = sorted(d for d in dirnames if d.lower() not in _SKIP_DIRS)
+                files.extend(os.path.join(folder, name) for name in sorted(filenames))
+        matches: list[str] = []
+        scanned = 0
+        for path in files:
+            if scanned >= 400 or len(matches) >= limit:
+                break
+            if not _looks_text(path):
+                continue
+            scanned += 1
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                    for number, line in enumerate(handle, 1):
+                        if pattern.search(line):
+                            matches.append(f"{self._rel(path)}:{number}: {line.strip()[:300]}")
+                            if len(matches) >= limit:
+                                break
+            except OSError:
+                continue
+        return "\n".join(matches) or "No matches."
+
+    def tool_run_command(self, args: dict) -> str:
+        command = str(args.get("command") or "").strip()
+        if not command:
+            raise _ToolError("Give command: the shell command to run.")
+        if not self.allow_shell:
+            raise _ToolError("Shell commands are disabled for the heavy agent (openrouter_allow_shell in config.json).")
+        if not self.root:
+            raise _ToolError("No project folder is known for this task: run_command needs the project folder.")
+        timeout = max(5, min(600, _as_int(args.get("timeout"), 120)))
+        output = tempfile.TemporaryFile()
+        try:
+            proc = subprocess.Popen(command, shell=True, cwd=self.root, stdin=subprocess.DEVNULL,
+                                    stdout=output, stderr=subprocess.STDOUT, env=claude_agent.scrub_env(),
+                                    creationflags=CREATE_NO_WINDOW)
+        except OSError as exc:
+            output.close()
+            raise _ToolError(f"Could not start the command: {exc}")
+        if self.job is not None:
+            self.job.proc = proc
+        started = time.monotonic()
+        cancelled = timed_out = False
+        try:
+            while proc.poll() is None:
+                if getattr(self.job, "cancel_requested", False):
+                    cancelled = True
+                    _kill_tree(proc)
+                    break
+                if time.monotonic() - started > timeout:
+                    timed_out = True
+                    _kill_tree(proc)
+                    break
+                time.sleep(0.15)
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+        finally:
+            if self.job is not None:
+                self.job.proc = None
+        output.seek(0)
+        text = output.read().decode("utf-8", errors="replace")
+        output.close()
+        tail = text[-8000:].strip()
+        if cancelled:
+            return "❌ cancelled by the user"
+        if timed_out:
+            return f"⏱ The command did not finish in {timeout} s and was stopped.\n{tail}".strip()
+        return f"exit code {proc.returncode}\n{tail}".strip()
+
+    # ------------------------------------------------------------------ dispatch
+    def call(self, name: str, args: Any) -> str:
+        """Runs one tool call from the model. Tool problems come back as ❌ text, never as exceptions."""
+        args = args if isinstance(args, dict) else {}
+        if name in LOCAL_TOOL_NAMES:
+            try:
+                return str(getattr(self, "tool_" + name)(args))[:TOOL_RESULT_LIMIT]
+            except _ToolError as exc:
+                return f"❌ {exc}"
+            except Exception as exc:
+                return f"❌ {name}: {exc}"
+        if self.mcp is not None and name in self.mcp.tool_names:
+            try:
+                return self.mcp.call_tool(name, args)[:TOOL_RESULT_LIMIT]
+            except OpenRouterError as exc:
+                return f"❌ {name}: {exc.message}"
+            except Exception as exc:
+                return f"❌ {name}: {exc}"
+        return f"❌ Unknown tool: {name}"
+
+
+def _kill_tree(proc) -> None:
+    try:
+        from job_manager import kill_tree
+        kill_tree(proc)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Running one task (called inside a job thread)
+# ---------------------------------------------------------------------------
+
+def _parse_arguments(raw: Any) -> tuple[dict, str]:
+    """tool_calls[].function.arguments → (dict, error). Some models send a dict, most send JSON text."""
+    if raw is None or raw == "":
+        return {}, ""
+    if isinstance(raw, dict):
+        return raw, ""
+    try:
+        value = json.loads(str(raw))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}, "❌ The tool arguments were not valid JSON. Send a JSON object as function.arguments."
+    if not isinstance(value, dict):
+        return {}, "❌ The tool arguments must be a JSON object."
+    return value, ""
+
+
+def _args_text(raw: Any) -> str:
+    if isinstance(raw, str):
+        return raw
+    try:
+        return json.dumps(raw if raw is not None else {}, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return "{}"
+
+
+def _describe_call(name: str, args: dict) -> str:
+    """A short progress line: what the model is doing right now ('read_file Source/Hero.cpp')."""
+    target = ""
+    for key in ("path", "command", "query"):
+        if args.get(key):
+            target = str(args.get(key))
+            break
+    return f"{name} {target}".strip()[:160]
+
+
+def _last_step(job) -> str:
+    try:
+        return str(job.progress[-1]) if job.progress else "none"
+    except Exception:
+        return "none"
+
+
+def _spoken_error(exc: OpenRouterError, model: str) -> str:
+    """An OpenRouter failure as one sentence Pixie can say and act on."""
+    messages = {
+        "auth": "OpenRouter did not accept the API key (HTTP 401). On the Pixie home screen open the second-brain "
+                "card and save a new OpenRouter key.",
+        "credits": "OpenRouter refused the task: not enough credits on the OpenRouter balance (HTTP 402).",
+        "no_tools": f"OpenRouter model {model} cannot call tools, so it cannot work on a project. Choose a different "
+                    "model on the Pixie home screen second-brain card.",
+        "model": f"OpenRouter model {model} was not found. Choose a different model on the Pixie home screen "
+                 "second-brain card.",
+        "rate_limit": "OpenRouter rate limit reached (HTTP 429). Wait a little and ask again.",
+        "bad_request": f"OpenRouter rejected the request ({exc.message}).",
+        "server": f"OpenRouter had a server error ({exc.message}). Try again a bit later.",
+        "network": "Could not reach OpenRouter. Check the internet connection (or VPN) and try again.",
+        "timeout": "OpenRouter did not answer in time. Try again.",
+        "mcp": f"Pixie's Unreal tools could not be reached ({exc.message}).",
+    }
+    return messages.get(exc.code, f"OpenRouter error: {exc.message}")
+
+
+def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | None,
+             add_dirs: list[str] | None = None) -> tuple[bool, str]:
+    """Runs one delegated task on OpenRouter. mcp = {"url":..., "token":...} or None.
+
+    Returns (ok, spoken summary) exactly like claude_agent.run_task.
+    """
+    cfg = dict(config or {})
+    model = str(model or cfg.get("openrouter_model") or "").strip()
+    key = api_key_from(cfg)
+    if not key:
+        return False, _spoken_error(OpenRouterError("auth"), model or "?")
+    if not model:
+        return False, "OpenRouter has no model chosen yet. Pick one on the Pixie home screen second-brain card."
+    if getattr(job, "cancel_requested", False):
+        return False, "cancelled by the user"
+    language = str(cfg.get("claude_reply_language") or cfg.get("openrouter_reply_language") or "English")
+    timeout_min = max(0.05, float(cfg.get("openrouter_timeout_min") or cfg.get("claude_timeout_min") or 60))
+    deadline = time.monotonic() + timeout_min * 60
+    max_turns = int(cfg.get("openrouter_max_turns") or 30)
+    if max_turns <= 0:
+        max_turns = 30
+    max_cost = max(0.0, float(cfg.get("openrouter_max_cost_usd") or 0))
+
+    mcp_client: McpClient | None = None
+    mcp_failed = False
+    if isinstance(mcp, dict) and mcp.get("url") and mcp.get("token"):
+        mcp_client = McpClient(str(mcp["url"]), str(mcp["token"]))
+        try:
+            mcp_client.connect()
+        except Exception:
+            mcp_client = None
+            mcp_failed = True
+    toolbox = Toolbox(cwd, config=cfg, add_dirs=add_dirs, mcp=mcp_client,
+                      task_files=list(cfg.get("task_files") or []), job=job)
+    tools = list(LOCAL_TOOLS) + (list(mcp_client.tools) if mcp_client else [])
+    system = SYSTEM_PROMPT.format(language=language, model=model, agent_label="OpenRouter",
+                                  task_id=getattr(job, "id", 0))
+    user_text = prompt
+    if mcp_failed:
+        user_text += ("\nNOTE: the Unreal editor tools are not available in this task (Pixie's MCP endpoint did "
+                      "not answer).\n")
+    messages: list[dict] = [{"role": "system", "content": system}, {"role": "user", "content": user_text}]
+
+    total_cost = 0.0
+    prompt_tokens = completion_tokens = 0
+    turns = 0
+
+    def save_meta() -> None:
+        try:
+            job.meta.update(model=model, cost_usd=round(total_cost, 6) if total_cost else None,
+                            prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, turns=turns)
+        except Exception:
+            pass
+
+    while turns < max_turns:
+        if getattr(job, "cancel_requested", False):
+            save_meta()
+            return False, "cancelled by the user"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            save_meta()
+            return False, (f"OpenRouter did not finish in {int(timeout_min)} minutes and was stopped. "
+                           f"Last step: {_last_step(job)}.")
+        turns += 1
+        try:
+            data = chat_completion(model, messages, tools, key, timeout=min(remaining, REQUEST_TIMEOUT))
+            result = extract_completion(data)
+        except OpenRouterError as exc:
+            if exc.code == "auth":
+                forget_status()
+            save_meta()
+            return False, _spoken_error(exc, model)
+        usage = result["usage"]
+        prompt_tokens += _as_int(usage.get("prompt_tokens"), 0)
+        completion_tokens += _as_int(usage.get("completion_tokens"), 0)
+        cost = usage.get("cost")
+        if isinstance(cost, (int, float)) and cost > 0:
+            total_cost += float(cost)
+
+        calls, content = result["tool_calls"], result["content"]
+        if not calls:
+            save_meta()
+            final = content.strip() or "OpenRouter finished without a summary."
+            if result["finish_reason"] == "length":
+                final += " (The answer hit the model's length limit.)"
+            if mcp_failed:
+                final += " (The Unreal tools were not available to OpenRouter in this task.)"
+            return True, final
+        assistant_calls = [{
+            "id": call["id"] or f"call_{turns}_{index}", "type": "function",
+            "function": {"name": call["name"], "arguments": _args_text(call["arguments"])},
+        } for index, call in enumerate(calls)]
+        messages.append({"role": "assistant", "content": content or None, "tool_calls": assistant_calls})
+        for call in assistant_calls:
+            if getattr(job, "cancel_requested", False):
+                save_meta()
+                return False, "cancelled by the user"
+            name = call["function"]["name"]
+            args, arg_error = _parse_arguments(call["function"]["arguments"])
+            step = _describe_call(name, args)
+            if step:
+                try:
+                    job.add_progress(step)
+                except Exception:
+                    pass
+            text = arg_error or toolbox.call(name, args)
+            messages.append({"role": "tool", "tool_call_id": call["id"], "name": name,
+                             "content": str(text)[:TOOL_RESULT_LIMIT]})
+        if max_cost > 0 and total_cost >= max_cost:
+            save_meta()
+            return False, (f"OpenRouter stopped the task: the per-task cost limit of ${max_cost:.2f} was reached "
+                           f"after {turns} steps. Last step: {_last_step(job)}.")
+    save_meta()
+    return False, (f"OpenRouter stopped after {max_turns} steps without a final answer. "
+                   f"Last step: {_last_step(job)}.")
+

@@ -22,6 +22,8 @@ pyinstaller --noconfirm --onedir --windowed --name Pixie `
   --hidden-import=claude_agent `
   --hidden-import=claude_setup `
   --hidden-import=claude_tools `
+  --hidden-import=openrouter_agent `
+  --hidden-import=openrouter_setup `
   --hidden-import=job_manager `
   --hidden-import=resource_locks `
   --hidden-import=tool_router `

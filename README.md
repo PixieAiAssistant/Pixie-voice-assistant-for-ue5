@@ -36,7 +36,7 @@ You say *"put a point light above the table and make it warmer"*, and Pixie does
 | 🛡 **Guard rails** | Names are checked against the engine and close matches are suggested for typos. Graph edits are atomic, so a batch either applies in full or not at all. Dangerous Python and shell commands are blocked. |
 | 🖥 **Windows helper** | Opens installed apps and websites, switches windows, types text into the right window, presses shortcuts, manages files, runs safe terminal commands. |
 | 📄 **Knows your game** | Attach your design document (PDF, TXT or Markdown). Pixie reads it and searches it when needed. |
-| 🤝 **Claude Code for heavy tasks** (optional) | Connect Claude Code with your Claude Pro/Max subscription and hand off C++, refactoring, debugging and builds. Claude works in the background while you keep talking to Pixie. |
+| 🤝 **Second brain for heavy tasks** (optional) | Connect **Claude Code** (your Claude Pro/Max subscription) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more, pay per use) and hand off C++, refactoring, debugging and builds. It works in the background while you keep talking to Pixie. |
 | 🌍 **8 languages** | English, Русский, Українська, Español, 中文, हिन्दी, Français, Deutsch. |
 
 ## The floating panel
@@ -95,11 +95,11 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 | Voice conversation over Gemini Live, 8 languages | ✅ | ✅ |
 | Windows helper (windows, apps, keys, text, files, terminal) | ✅ | ✅ |
 | Floating panel, hotkeys, audio devices, design document search | ✅ | ✅ |
-| Claude Code for C++ and heavy tasks (needs your own Claude subscription) | ✅ | ✅ |
+| Second brain for C++ and heavy tasks: Claude Code (your subscription) or OpenRouter (your key, per use) | ✅ | ✅ |
 | Unreal Engine 5.8: actors, levels, Blueprint graphs, materials, Enhanced Input, camera, console, recipes | | ✅ |
 | Undo for editor changes | | ✅ |
 
-Every Unreal Engine tool (`ue_*`) is license-gated: the Free tier does not touch the editor at all. Claude Code is not billed through Pixie — it uses your own Claude Pro/Max subscription and is optional.
+Every Unreal Engine tool (`ue_*`) is license-gated: the Free tier does not touch the editor at all. Neither brain is billed through Pixie — Claude Code uses your own Claude Pro/Max subscription, OpenRouter tasks are paid from your own OpenRouter balance, and both are optional.
 
 Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Paste the key in **Settings → Pixie Pro license** and press **Activate**. The key is bound to your PC. Activation needs the internet once; after that the licence is verified locally and the daily online check is best-effort (it does not block offline work).
 
@@ -114,7 +114,8 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Undo the last thing you did."
 > "What does the design doc say about enemy health?"
 > "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
-> "Ask Claude to write a C++ health component for the hero." *(needs Claude Code connected with your Claude subscription; runs in the background while you keep talking to Pixie)*
+> "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
+> "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
 ## What's new in 1.3.10
 
@@ -169,13 +170,13 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 * **Fall damage template works on Characters**, overlap events of components are found when asked as plain events, and vector values like `[0,0,1800]` are accepted.
 * **Shorter, livelier replies:** one or two sentences, and every personality was tuned to match.
 * **After an editor crash** Pixie says once that Unreal is not responding instead of repeating the last action and answer.
-* **Claude:** Pixie asks before handing work to Claude, the engine folder is read-only for it, and your Gemini key is never passed to it or to terminal commands. The Claude Code setup shows what it is doing.
+* **Second brain:** Pixie asks before handing work over, the engine folder and her own folder are read-only for the heavy agent, and your Gemini/OpenRouter keys are never passed to it or to terminal commands. The connection pages show what is going on. OpenRouter tasks also have a step limit, a time limit and a per-task cost limit.
 * **Fixes:** safe rollback of Blueprint edits in headless runs, background task cancel and lock races, damaged config values, unit tests in the release build.
 
 ## What's new in 1.3.4
 
-* **Claude for heavy tasks:** connect Claude Code on the home screen (one click: install and sign in with your Claude Pro/Max subscription, no API key). Pixie hands C++, debugging, refactoring and builds to Claude, which works **in the background** while you keep talking. Claude gets the running editor through Pixie's own tools, and its edits are undoable steps. API keys in your environment are hidden from it, so it never switches to per-token billing by itself.
-* **No conflicts:** the files and assets of a Claude task are locked. If you ask Pixie to change them meanwhile, she says Claude is working on that part. When the task ends, Pixie tells you the result.
+* **Second brain for heavy tasks:** the home screen card switches between **Claude Code** (one click: install and sign in with your Claude Pro/Max subscription, no API key) and **OpenRouter** (paste one API key, pick any tool-capable model — DeepSeek, Qwen, Claude, GPT… — with its context size and price shown; the key is stored encrypted). Pixie hands C++, debugging, refactoring and builds to the selected brain, which works **in the background** while you keep talking. It gets the running editor through Pixie's own tools, and its edits are undoable steps. API keys in your environment are hidden from it, so Claude never switches to per-token billing by itself, and OpenRouter tasks are capped by steps, time and cost (`openrouter_max_cost_usd`, 0 = off).
+* **No conflicts:** the files and assets of a heavy task are locked. If you ask Pixie to change them meanwhile, she says the second brain is working on that part. When the task ends, Pixie tells you the result.
 * **Blueprint templates:** fall damage, health, damage zone, rotator, key toggle and print message, each built by one voice command, with names checked against the engine. If a step fails, the Blueprint is rolled back.
 * **Existing logic is kept:** wiring a new action to an event that already has logic adds a Sequence node instead of cutting the old wire.
 * **Plugin installs itself** for the project's engine version (no button).
@@ -228,7 +229,7 @@ The full list is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voi
 | Unreal bridge and helpers | `agent/ue_bridge.py`, `agent/ue_tools.py`, `agent/ue58_core.py`, `agent/ue_versions.py` |
 | Blueprints, materials, input | `agent/ue_blueprint_tools.py`, `agent/ue_material_tools.py`, `agent/ue_input_tools.py` |
 | Blueprint templates | `agent/ue_bp_templates.py` |
-| Claude Code and background tasks | `agent/claude_agent.py`, `agent/claude_setup.py`, `agent/claude_tools.py`, `agent/job_manager.py`, `agent/resource_locks.py` |
+| Second brain (Claude Code / OpenRouter) and background tasks | `agent/claude_agent.py`, `agent/claude_setup.py`, `agent/openrouter_agent.py`, `agent/openrouter_setup.py`, `agent/claude_tools.py`, `agent/job_manager.py`, `agent/resource_locks.py` |
 | Windows helper | `agent/win_apps.py` |
 | Undo and action history | `agent/action_journal.py`, `agent/ue_undo.py` |
 | Safety | `agent/ue_python_guard.py` |

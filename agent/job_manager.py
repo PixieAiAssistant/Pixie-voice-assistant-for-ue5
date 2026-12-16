@@ -1,9 +1,10 @@
 """Background jobs: work that must not freeze the voice dialog.
 
-Two kinds today:
-  claude  a heavy task delegated to Claude Code (claude_agent.py). Announced by voice when it ends.
-  shell   a terminal command that did not finish within a few seconds. Its output is kept, and a short
-          note goes to Pixie with her next tool result (no spoken interruption).
+Kinds today:
+  claude      a heavy task delegated to Claude Code (claude_agent.py). Announced by voice when it ends.
+  openrouter  a heavy task delegated to an OpenRouter model (openrouter_agent.py). Announced the same way.
+  shell       a terminal command that did not finish within a few seconds. Its output is kept, and a short
+              note goes to Pixie with her next tool result (no spoken interruption).
 
 Each job holds resource locks (resource_locks.py) for its whole life, so Pixie cannot change what
 the job is working on. Jobs whose zone is busy wait in the queue and start by themselves.
@@ -23,6 +24,8 @@ from resource_locks import Conflict, LockManager, locks as _default_locks
 
 ACTIVE_STATES = ("queued", "running")
 FINAL_STATES = ("done", "failed", "cancelled")
+# The second-brain job kinds and how they are named in reports and on the panel.
+HEAVY_JOB_LABELS = {"claude": "Claude", "openrouter": "OpenRouter"}
 
 
 @dataclass
@@ -74,7 +77,7 @@ class Job:
 class JobManager:
     def __init__(self, lock_manager: LockManager | None = None, max_parallel: dict[str, int] | None = None) -> None:
         self.locks = lock_manager or _default_locks
-        self.max_parallel = {"claude": 1, "shell": 16}
+        self.max_parallel = {"claude": 1, "openrouter": 1, "shell": 16}
         self.max_parallel.update(max_parallel or {})
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
@@ -219,8 +222,10 @@ class JobManager:
     def _queue_report(self, job: Job) -> None:
         verdict = {"done": "finished", "failed": "FAILED", "cancelled": "was cancelled"}[job.state]
         body = job.result[:1500] if job.result else "(no output)"
-        if job.kind == "claude":
-            text = f"[Background task #{job.id} for Claude \"{job.title}\" {verdict} after {int(job.elapsed())} s. Result: {body}]"
+        label = HEAVY_JOB_LABELS.get(job.kind)
+        if label:
+            text = (f"[Background task #{job.id} for {label} \"{job.title}\" {verdict} after "
+                    f"{int(job.elapsed())} s. Result: {body}]")
         else:
             text = f"[Background command #{job.id} \"{job.title[:80]}\" {verdict}. Output: {body[:600]}]"
         if job.announce and job.state != "cancelled":

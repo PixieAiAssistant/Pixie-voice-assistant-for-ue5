@@ -20,6 +20,8 @@ import customtkinter as ctk
 import claude_agent
 import claude_setup
 import licensing
+import openrouter_agent
+import openrouter_setup
 import ue_versions
 import ui_theme as theme
 import updates
@@ -163,8 +165,8 @@ class Dashboard(ctk.CTk):
         self._refresh_update_banner(fetch_app=True)
 
     def _build_ui(self):
-        # The home cards live in their own frame: the "Connect Claude" page replaces them in this window.
-        self._claude_page = None
+        # The home cards live in their own frame: a connection page (Claude or OpenRouter) replaces them here.
+        self._setup_page = None
         self._home = ctk.CTkFrame(self, fg_color="transparent")
         self._home.pack(fill="both", expand=True, padx=26, pady=22)
         outer = self._home
@@ -219,7 +221,7 @@ class Dashboard(ctk.CTk):
         ).pack(anchor="w", padx=16, pady=(0, 14))
 
         self._build_ue_card(outer)
-        self._build_claude_card(outer)
+        self._build_heavy_card(outer)
 
         # --- Main Start/Stop button ---
         self.start_stop_btn = theme.button(outer, _loc("start_btn", self._lang), "primary", height=50,
@@ -605,31 +607,73 @@ class Dashboard(ctk.CTk):
             self._set_update_status(_loc("update_status_failed", self._lang))
 
     # ------------------------------------------------------------------
-    # Claude: the second agent for heavy tasks (Claude Code CLI with the user's subscription)
+    # The second brain for heavy tasks: Claude Code CLI or OpenRouter (one switcher, one card)
     # ------------------------------------------------------------------
-    def _build_claude_card(self, outer):
+    def _heavy_provider(self) -> str:
+        chosen = str(self.data.get("heavy_provider") or "claude").strip().lower()
+        return chosen if chosen in ("claude", "openrouter") else "claude"
+
+    def _provider_enabled(self, provider: str) -> bool:
+        flag = "claude_enabled" if provider == "claude" else "openrouter_enabled"
+        return bool(self.data.get(flag, True))
+
+    def _build_heavy_card(self, outer):
         if self.data.get("project_type") == "no_ue":
             return
         card = theme.card(outer)
         card.pack(fill="x", pady=(0, 14))
         row = ctk.CTkFrame(card, fg_color="transparent")
         row.pack(fill="x", padx=16, pady=(12, 2))
-        theme.section_title(row, _loc("claude_card_title", self._lang)).pack(side="left")
-        self.claude_switch_var = ctk.BooleanVar(value=bool(self.data.get("claude_enabled", True)))
-        self.claude_switch = ctk.CTkSwitch(row, text="", variable=self.claude_switch_var, width=46,
-                                           command=self._on_claude_toggle, progress_color=theme.ACCENT)
-        self.claude_switch.pack(side="right")
-        self.claude_status_label = ctk.CTkLabel(card, text=_loc("claude_checking", self._lang), font=theme.FONT_BODY,
-                                                text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
-                                                wraplength=460)
-        self.claude_status_label.pack(fill="x", padx=16, pady=(4, 14))
-        self.claude_btn = theme.button(card, "", "secondary", height=32, command=self._on_claude_action)
+        theme.section_title(row, _loc("heavy_card_title", self._lang)).pack(side="left")
+        self.heavy_switch_var = ctk.BooleanVar(value=self._provider_enabled(self._heavy_provider()))
+        self.heavy_switch = ctk.CTkSwitch(row, text="", variable=self.heavy_switch_var, width=46,
+                                          command=self._on_heavy_toggle, progress_color=theme.ACCENT)
+        self.heavy_switch.pack(side="right")
+        # Switcher: which brain takes the heavy tasks (brand names: the same in every language).
+        self.provider_switch = theme.segmented(card, ["Claude", "OpenRouter"], command=self._on_provider_pick,
+                                               width=380)
+        self.provider_switch.pack(fill="x", padx=16, pady=(2, 2))
+        self.provider_switch.set("Claude" if self._heavy_provider() == "claude" else "OpenRouter")
+        self.heavy_status_label = ctk.CTkLabel(
+            card, text=_loc("openrouter_checking" if self._heavy_provider() == "openrouter" else "claude_checking",
+                            self._lang),
+            font=theme.FONT_BODY, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w", wraplength=460)
+        self.heavy_status_label.pack(fill="x", padx=16, pady=(4, 14))
+        self.heavy_btn = theme.button(card, "", "secondary", height=32, command=self._on_heavy_action)
         self._claude_state = None
-        self._refresh_claude(use_cache=True)
+        self._openrouter_state = None
+        self._refresh_heavy(use_cache=True)
 
-    def _on_claude_toggle(self):
-        self.data = update_config(claude_enabled=bool(self.claude_switch_var.get()))
-        self._refresh_claude(use_cache=True)
+    def _on_provider_pick(self, label: str):
+        provider = "claude" if label == "Claude" else "openrouter"
+        if provider == self._heavy_provider():
+            return
+        self.data = update_config(heavy_provider=provider)
+        self.heavy_switch_var.set(self._provider_enabled(provider))
+        self._refresh_heavy(use_cache=True)
+
+    def _on_heavy_toggle(self):
+        flag = "claude_enabled" if self._heavy_provider() == "claude" else "openrouter_enabled"
+        self.data = update_config(**{flag: bool(self.heavy_switch_var.get())})
+        self._refresh_heavy(use_cache=True)
+
+    def _on_heavy_action(self):
+        """Opens the connection page of the selected brain (Claude or OpenRouter)."""
+        if self._heavy_provider() == "openrouter":
+            self._open_openrouter_setup()
+        else:
+            self._open_claude_setup()
+
+    def _refresh_heavy(self, use_cache: bool = False):
+        if not hasattr(self, "heavy_status_label"):
+            return      # the card is hidden (no Unreal project chosen)
+        key = "openrouter_checking" if self._heavy_provider() == "openrouter" else "claude_checking"
+        self.heavy_status_label.configure(text=_loc(key, self._lang), text_color=theme.COLOR_TEXT_DIM)
+        self.heavy_btn.pack_forget()
+        if self._heavy_provider() == "openrouter":
+            self._refresh_openrouter(use_cache)
+        else:
+            self._refresh_claude(use_cache)
 
     def _refresh_claude(self, use_cache: bool = False):
         cfg = dict(self.data)
@@ -647,23 +691,67 @@ class Dashboard(ctk.CTk):
         if not self.winfo_exists():
             return
         self._claude_state = status
+        if self._heavy_provider() != "claude":
+            return
         key = {"disabled": "claude_status_disabled", "not_installed": "claude_status_not_installed",
                "not_logged_in": "claude_status_not_logged_in", "ready": "claude_status_ready",
                "api_billing": "claude_status_api_billing"}.get(status.code, "claude_status_not_installed")
         color = theme.COLOR_SUCCESS if status.code == "ready" else theme.COLOR_TEXT_DIM
-        self.claude_status_label.configure(text=_loc(key, self._lang), text_color=color)
-        self.claude_btn.pack_forget()
+        self.heavy_status_label.configure(text=_loc(key, self._lang), text_color=color)
+        self.heavy_btn.pack_forget()
         action = {"not_installed": ("claude_install_btn", self._on_claude_action),
                   "not_logged_in": ("claude_login_btn", self._on_claude_action),
                   "ready": ("claude_open_window_btn", self._on_claude_open_window),
                   "api_billing": ("claude_open_window_btn", self._on_claude_open_window)}.get(status.code)
         if action:
             text_key, command = action
-            self.claude_btn.configure(text=_loc(text_key, self._lang), state="normal", command=command)
-            self.claude_status_label.pack_configure(pady=(4, 4))
-            self.claude_btn.pack(fill="x", padx=16, pady=(4, 14))
+            self.heavy_btn.configure(text=_loc(text_key, self._lang), state="normal", command=command)
+            self.heavy_status_label.pack_configure(pady=(4, 4))
+            self.heavy_btn.pack(fill="x", padx=16, pady=(4, 14))
         else:
-            self.claude_status_label.pack_configure(pady=(4, 14))
+            self.heavy_status_label.pack_configure(pady=(4, 14))
+
+    def _refresh_openrouter(self, use_cache: bool = False):
+        cfg = dict(self.data)
+
+        def work():
+            status = openrouter_agent.check_status(cfg, use_cache=use_cache)
+            try:
+                self.after(0, lambda: self._show_openrouter(status))
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_openrouter(self, status):
+        if not self.winfo_exists():
+            return
+        self._openrouter_state = status
+        if self._heavy_provider() != "openrouter":
+            return
+        key = {"disabled": "openrouter_status_disabled", "no_key": "openrouter_status_no_key",
+               "invalid_key": "openrouter_status_invalid_key", "no_model": "openrouter_status_no_model",
+               "network": "openrouter_status_network", "error": "openrouter_status_network",
+               "ready": "openrouter_status_ready"}.get(status.code, "openrouter_status_no_key")
+        color = theme.COLOR_SUCCESS if status.code == "ready" else theme.COLOR_TEXT_DIM
+        self.heavy_status_label.configure(text=_loc(key, self._lang, model=status.model), text_color=color)
+        self.heavy_btn.pack_forget()
+        action = {"no_key": ("openrouter_connect_btn", self._on_openrouter_action),
+                  "invalid_key": ("openrouter_connect_btn", self._on_openrouter_action),
+                  "no_model": ("openrouter_choose_model_btn", self._on_openrouter_action),
+                  "network": ("openrouter_connect_btn", self._on_openrouter_action),
+                  "error": ("openrouter_connect_btn", self._on_openrouter_action),
+                  "ready": ("openrouter_settings_btn", self._on_openrouter_action)}.get(status.code)
+        if action:
+            text_key, command = action
+            self.heavy_btn.configure(text=_loc(text_key, self._lang), state="normal", command=command)
+            self.heavy_status_label.pack_configure(pady=(4, 4))
+            self.heavy_btn.pack(fill="x", padx=16, pady=(4, 14))
+        else:
+            self.heavy_status_label.pack_configure(pady=(4, 14))
+
+    def _on_openrouter_action(self):
+        self._open_openrouter_setup()
 
     def _on_claude_action(self):
         """Opens the "Connect Claude" page in this window: install and sign-in are explained there."""
@@ -673,37 +761,54 @@ class Dashboard(ctk.CTk):
         """Opens the interactive Claude Code window (the user works with Claude directly there)."""
         if claude_agent.open_claude_window(self.data):
             return
-        self.claude_status_label.configure(text=_loc("claude_open_window_failed", self._lang),
+        self.heavy_status_label.configure(text=_loc("claude_open_window_failed", self._lang),
                                           text_color=theme.COLOR_DANGER)
 
-    def _open_claude_setup(self):
-        if self._claude_page is not None:
+    def _open_setup(self, factory):
+        """Packs a connection page (Claude or OpenRouter) instead of the home cards."""
+        if self._setup_page is not None:
             return
         self._home.pack_forget()
-        page = claude_setup.ClaudeSetupPage(
-            self, lang=self._lang, config=dict(self.data), status=self._claude_state,
-            on_back=self._close_claude_setup, on_changed=self._on_claude_changed)
+        page = factory()
         page.pack(fill="both", expand=True, padx=26, pady=22)
-        self._claude_page = page
+        self._setup_page = page
+
+    def _open_claude_setup(self):
+        self._open_setup(lambda: claude_setup.ClaudeSetupPage(
+            self, lang=self._lang, config=dict(self.data), status=self._claude_state,
+            on_back=self._close_setup_page, on_changed=self._on_claude_changed))
+
+    def _open_openrouter_setup(self):
+        self._open_setup(lambda: openrouter_setup.OpenRouterSetupPage(
+            self, lang=self._lang, config=dict(self.data), status=self._openrouter_state,
+            on_back=self._close_setup_page, on_changed=self._on_openrouter_changed))
 
     def _on_claude_changed(self, status):
         """The setup page reports a new Claude state: keep the home card in sync."""
         self._claude_state = status
-        self._show_claude(status)
+        if self._heavy_provider() == "claude":
+            self._show_claude(status)
 
-    def _close_claude_page(self):
-        """Closes the "Connect Claude" page (if open) and stops what it was running."""
-        page, self._claude_page = self._claude_page, None
+    def _on_openrouter_changed(self, status):
+        """The setup page reports a new OpenRouter state: keep the home card in sync."""
+        self._openrouter_state = status
+        if self._heavy_provider() == "openrouter":
+            self._show_openrouter(status)
+
+    def _close_setup_page(self):
+        """Closes the connection page (if open) and stops what it was running."""
+        page, self._setup_page = self._setup_page, None
         if page is not None:
             try:
                 page.close()
             except Exception:
                 pass
 
-    def _close_claude_setup(self):
-        self._close_claude_page()
+    def _close_setup(self):
+        self._close_setup_page()
+        self.data = load_config()      # the page saved a new key/provider/model: pick it up
         self._home.pack(fill="both", expand=True, padx=26, pady=22)
-        self._refresh_claude(use_cache=False)
+        self._refresh_heavy(use_cache=False)
 
     def _on_theme_pick(self, new_theme: str):
         theme.apply_theme(new_theme)
@@ -887,7 +992,7 @@ class Dashboard(ctk.CTk):
         # If the agent is running, stop it before opening the settings
         if self._is_agent_running():
             self._stop_agent()
-        self._close_claude_page()
+        self._close_setup_page()
         self.destroy()
         try:
             from onboarding import run_onboarding
@@ -899,8 +1004,8 @@ class Dashboard(ctk.CTk):
 
     def _on_exit(self):
         """Closing with the X: kill ALL agent processes and exit."""
-        # The setup page may be waiting for a sign-in or downloading Claude Code: stop it first
-        self._close_claude_page()
+        # The setup page may be waiting for a key check or downloading a model list: stop it first
+        self._close_setup_page()
         if self._update_cancel is not None:
             self._update_cancel.set()      # a Pixie update still downloading stops with the window
 
