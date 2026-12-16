@@ -7,7 +7,7 @@ import queue
 import tempfile
 
 # App version
-APP_VERSION = "1.3.8"
+APP_VERSION = "1.3.9"
 
 
 # =========================================================================

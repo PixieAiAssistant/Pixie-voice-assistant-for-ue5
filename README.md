@@ -14,7 +14,7 @@ Every change it makes can be undone.
 [![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
 [![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
-[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-138)
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-139)
 
 <img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
@@ -110,6 +110,18 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "What does the design doc say about enemy health?"
 > "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
 > "Ask Claude to write a C++ health component for the hero." *(runs in the background; keep talking to Pixie)*
+
+## What's new in 1.3.9
+
+* **Lights actually get their colour:** `LightColor` was silently written as `[0, 0, 0]` (the engine's ToolsetLibrary reports success but zeroes FColor). Colours are now converted to `unreal.Color(r, g, b, a)`, read back and verified — a wrong value is an error, not a "done".
+* **One-call materials:** new `ue_set_material` tool assigns a material to an actor or a Blueprint component (with slots) and verifies it; property tools now point to it instead of failing on `Material` / `OverrideMaterials`.
+* **Blueprint templates stop ignoring parameters:** aliases like `message -> text` and `rotation_speed [0,0,180] -> Yaw 180°/s` work, unknown parameters are refused before anything changes, and the reply lists the values actually used.
+* **Heroes are visible:** a new Character Blueprint automatically gets the project's default character mesh + animation blueprint, and spawning any actor without a mesh returns a clear warning (surfaced as ⚠️ instead of ✅).
+* **On the floor, not half-buried:** a spawned or moved actor that straddles a solid surface is lifted to stand on it (`snapped_to_surface` / `floor_note`); labels stay unique (`Floor` → `Floor (1)`).
+* **Better recovery from errors:** ambiguous names list candidates with class and coordinates; "Actor not found" lists similar/available labels and a hint; error details are no longer stripped by the bridge. `ue_api_lookup` understands `Class method` queries with a space.
+* **Windows:** `open_app` never falls back to a browser (web shortcuts and URL Start-menu entries are filtered, web requests are sent to `open_url`), localized/UWP apps are found by their English name for focus/type/close, `close_by_name` verifies the window is really gone, `manage_file` understands `~` / `%USERPROFILE%` / `Downloads/...`, and terminal commands run through a UTF-8 batch (`chcp 65001`) so Cyrillic no longer turns into `??????`.
+* **More honest voice replies:** the prompt now requires checking the echoed tool values before saying "done", and the system prompt carries the real user folders and Windows 11 version.
+* **Tests:** 35 new regression tests; 251 total. Re-verified live on UE 5.8 (19/19), Windows (16/16) and the agent core (14/14).
 
 ## What's new in 1.3.8
 
