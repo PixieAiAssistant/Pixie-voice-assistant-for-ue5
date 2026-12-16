@@ -117,6 +117,15 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
+## What's new in 1.3.11
+
+* **Second brain for heavy tasks — now with OpenRouter:** the home screen card is now called **"Second brain for heavy tasks"** and has a **Claude / OpenRouter** switcher. Claude works exactly as before (Claude Code CLI with your subscription); OpenRouter connects with one API key — paste it into the in-app page, pick any tool-capable model from the live list (DeepSeek, Qwen, Claude, GPT… with context size and price shown), and Pixie hands the heavy background work to it. The key is stored DPAPI-encrypted; the model list is filtered to models that really support tool calling, and the default suggestion is DeepSeek V4.1 Flash.
+* **Safe by default:** OpenRouter tasks have a step limit (`openrouter_max_turns`), a time limit (`openrouter_timeout_min`) and a per-task cost limit (`openrouter_max_cost_usd`, $0.50 by default, `0` = off); the real USD cost comes back in `usage`. API keys are removed from every child process (`OPENROUTER_API_KEY` included).
+* **What the OpenRouter agent can do:** local file tools (`list_dir`, `read_file`, `write_file`, `edit_file`, `search_files`), `run_command` for builds and checks, and the running Unreal editor through Pixie's own MCP endpoint with the task token and resource locks. Writes are confined to the project folder and the task's zone; the engine folder and Pixie's own folder stay read-only.
+* **Voice understands both brains:** `claude_delegate` takes `provider: auto | claude | openrouter` (`auto` = the brain selected on the home screen), so asking for Claude, DeepSeek or OpenRouter by voice routes to the right one; panel flashes, lock messages, announcements and undo titles name the actual provider.
+* **Two-step connection page:** the OpenRouter page inside Pixie explains both steps, checks the key against OpenRouter before saving it, and lists models only once the key is accepted — all texts in 8 languages.
+* **Tests:** 33 new tests for the OpenRouter client (status, tool-capable model list, path/zone rules, MCP, agent loop, cost/step/cancel limits, delegation, localisation); 304 in total.
+
 ## What's new in 1.3.10
 
 * **Activation no longer depends on the system proxy:** the license request now connects directly (ignoring the Windows/env proxy) and only falls back to the system proxy if the direct connection fails. A closed VPN/proxy client (v2rayN, Clash and similar leave `ProxyEnable=1` with a dead `127.0.0.1` port in the registry) no longer makes activation fail with "the first activation needs internet" while the network works fine.
