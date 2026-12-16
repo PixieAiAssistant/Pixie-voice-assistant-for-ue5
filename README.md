@@ -117,6 +117,14 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
+## What's new in 1.3.13
+
+* **The model picker is a searchable list inside the window:** the OpenRouter page no longer opens a dropdown with 400+ models over the whole screen. **Choose a model** opens a list inside the page — a search box (every word matches a name or an id: `deepseek flash`, `claude opus`), rows with the live price (`$0.15 / $0.60 per 1M tokens`, `free` for `:free` models), 30 rows at a time with **Show more**, and **Update prices** to re-read them from openrouter.ai right now.
+* **Prices are synced with openrouter.ai:** the list and its prices come from `GET /models` and are cached in `openrouter_models.json`. Pixie refreshes them on every app start (at most once per 6 hours), when the page opens and on demand; offline the picker keeps the prices of the last successful sync, and the page shows when they were synced.
+* **Back / Done no longer leave an empty window:** both buttons called a handler that closed the page without packing the home cards back — the window stayed blank. They now return to the home screen.
+* **Everything fits the window without scrolling:** the done state is one **Done — back to home** button, a finished step drops its long explanation, and step 1 collapses to "key accepted + Change the key" once the key is known (528–693 px of content in an 839 px page instead of a scroll).
+* **Tests:** 9 new tests (model sync + timeline, offline fallback, picker search, page wiring); 317 in total.
+
 ## What's new in 1.3.12
 
 * **The update banner works again:** the check no longer dies on GitHub's JSON API. Anonymous API calls are limited to 60 requests per hour per IP — behind a shared or VPN address GitHub answers 403 "rate limit exceeded", the error was swallowed silently and a freshly published release never showed up. When the API gives nothing, the newest version is now taken from the `github.com/.../releases/latest` redirect (`Location` header, no page downloaded, no API quota), so v1.3.11 is detected immediately.

@@ -32,7 +32,7 @@
 
 #define MyAppName "Pixie"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.12"
+  #define MyAppVersion "1.3.13"
 #endif
 #define MyAppPublisher "Pixie Assistant"
 #define MyAppURL "https://pixie-ai.pro/"
