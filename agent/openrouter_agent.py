@@ -382,6 +382,19 @@ def tools_models(models: list[dict]) -> list[dict]:
     return [m for m in models if m.get("tools")]
 
 
+def filter_models(names: dict[str, str], query: str) -> list[str]:
+    """Model ids matching the search box: every word has to appear in the name or in the id.
+
+    names: model id → the shown name, already in picker order. Lives here (no GUI imports), so the
+    search logic is unit-testable in a clean environment without customtkinter.
+    """
+    words = [w for w in str(query or "").lower().split() if w]
+    if not words:
+        return list(names)
+    return [mid for mid in names
+            if all(w in names.get(mid, "").lower() or w in mid.lower() for w in words)]
+
+
 def resolve_model(configured: str, models: list[dict]) -> str:
     """The model the UI should preselect: the saved one, else the first preferred tool-capable model."""
     saved = str(configured or "").strip()

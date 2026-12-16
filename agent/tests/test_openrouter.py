@@ -17,7 +17,6 @@ import claude_tools
 import config_loader as cl
 import localization as loc
 import openrouter_agent as orr
-import openrouter_setup as ors
 from job_manager import Job, JobManager
 from resource_locks import LockManager
 
@@ -279,13 +278,13 @@ class PickerTest(unittest.TestCase):
             "anthropic/claude-opus-5": "Anthropic: Claude Opus 5",
             "qwen/qwen3-coder": "Qwen: Qwen3 Coder 480B",
         }
-        self.assertEqual(ors.filter_models(names, ""), list(names))
-        self.assertEqual(ors.filter_models(names, "deepseek"), ["deepseek/deepseek-v4.1-flash-1214"])
-        self.assertEqual(ors.filter_models(names, "DEEPSEEK flash"), ["deepseek/deepseek-v4.1-flash-1214"])
-        self.assertEqual(ors.filter_models(names, "qwen3-coder"), ["qwen/qwen3-coder"])
-        self.assertEqual(ors.filter_models(names, "opus"), ["anthropic/claude-opus-5"])
-        self.assertEqual(ors.filter_models(names, "gpt-6"), [])
-        self.assertEqual(ors.filter_models(names, "  "), list(names))
+        self.assertEqual(orr.filter_models(names, ""), list(names))
+        self.assertEqual(orr.filter_models(names, "deepseek"), ["deepseek/deepseek-v4.1-flash-1214"])
+        self.assertEqual(orr.filter_models(names, "DEEPSEEK flash"), ["deepseek/deepseek-v4.1-flash-1214"])
+        self.assertEqual(orr.filter_models(names, "qwen3-coder"), ["qwen/qwen3-coder"])
+        self.assertEqual(orr.filter_models(names, "opus"), ["anthropic/claude-opus-5"])
+        self.assertEqual(orr.filter_models(names, "gpt-6"), [])
+        self.assertEqual(orr.filter_models(names, "  "), list(names))
 
 
 class SetupPageSourceTest(unittest.TestCase):

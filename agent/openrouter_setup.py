@@ -48,19 +48,6 @@ _KEY_ERROR_KEYS = {
 }
 
 
-def filter_models(names: dict[str, str], query: str) -> list[str]:
-    """Model ids matching the search box: every word has to appear in the name or in the id.
-
-    names: model id → the name shown in the picker (already in picker order). Pure function,
-    so the picker logic is unit-testable without a window.
-    """
-    words = [w for w in str(query or "").lower().split() if w]
-    if not words:
-        return list(names)
-    return [mid for mid in names
-            if all(w in names.get(mid, "").lower() or w in mid.lower() for w in words)]
-
-
 class OpenRouterSetupPage(ctk.CTkFrame):
     """The "Connect OpenRouter" page: two explained steps, no console.
 
@@ -644,8 +631,8 @@ class OpenRouterSetupPage(ctk.CTkFrame):
             return
         for child in list(self._picker_list.winfo_children()):
             child.destroy()
-        matches = filter_models({mid: self._model_names.get(mid, mid) for mid in self._model_ids},
-                                self._picker_query)
+        matches = openrouter_agent.filter_models(
+            {mid: self._model_names.get(mid, mid) for mid in self._model_ids}, self._picker_query)
         self._picker_matches = matches
         chosen = self._chosen_model_id((self._status.model if self._status else "") or "")
         shown = matches[:self._picker_shown]
