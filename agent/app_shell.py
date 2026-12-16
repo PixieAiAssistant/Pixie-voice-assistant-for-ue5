@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import tkinter
 import webbrowser
 
 import customtkinter as ctk
@@ -123,6 +124,34 @@ def _kill_all_pixie_agents() -> bool:
     return killed_any
 
 
+class _ScrollArea(ctk.CTkScrollableFrame):
+    """Scrollable container for the home cards.
+
+    CustomTkinter registers a CTkScrollableFrame for light/dark switches but never repaints its
+    canvas, so the area around the cards would keep the old theme's colour. This subclass
+    recolours it (the frame is transparent: the canvas shows the window background).
+    """
+
+    def _set_appearance_mode(self, mode_string: str):
+        super()._set_appearance_mode(mode_string)
+        try:
+            bg = self._apply_appearance_mode(self._parent_frame.cget("bg_color"))
+            tkinter.Frame.configure(self, bg=bg)      # the cards' own frame, under the canvas
+            self._parent_canvas.configure(bg=bg)
+        except Exception:
+            pass
+
+    def scroll_to_bottom(self) -> None:
+        """Brings the last block of the column into view (the update banner lives under Exit)."""
+        try:
+            self.update_idletasks()
+            bbox = self._parent_canvas.bbox("all")
+            if bbox and bbox[3] > self._parent_canvas.winfo_height():
+                self._parent_canvas.yview_moveto(1.0)
+        except Exception:
+            pass
+
+
 class Dashboard(ctk.CTk):
     def __init__(self, app_version: str = ""):
         super().__init__()
@@ -144,6 +173,7 @@ class Dashboard(ctk.CTk):
         self._update_cancel_btn = None
         self._app_updating = False          # the one-click update is downloading / starting the installer
         self._update_phase = ""             # downloading | installing
+        self._update_revealed = False       # the home column was already scrolled to the banner once
         self._update_bytes = (0, 0)         # (downloaded, total) bytes of PixieSetup.exe
         self._update_cancel: threading.Event | None = None
 
@@ -165,9 +195,12 @@ class Dashboard(ctk.CTk):
         self._refresh_update_banner(fetch_app=True)
 
     def _build_ui(self):
-        # The home cards live in their own frame: a connection page (Claude or OpenRouter) replaces them here.
+        # The home cards live in their own scrollable frame: a connection page (Claude or OpenRouter)
+        # replaces them here, and a short window scrolls them instead of cutting a card off.
         self._setup_page = None
-        self._home = ctk.CTkFrame(self, fg_color="transparent")
+        self._home = _ScrollArea(self, fg_color="transparent",
+                                 scrollbar_button_color=theme.COLOR_CONTROL,
+                                 scrollbar_button_hover_color=theme.COLOR_CONTROL_HOVER)
         self._home.pack(fill="both", expand=True, padx=26, pady=22)
         outer = self._home
         name = self.data.get("assistant_name", "Pixie")
@@ -246,9 +279,11 @@ class Dashboard(ctk.CTk):
         theme.button(outer, _loc("exit_btn", self._lang), "ghost", height=32, font=theme.FONT_SMALL,
                      command=self._on_exit).pack(pady=(6, 0))
 
-        # --- Update banner slot: the lowest block of the home screen (empty while everything is current) ---
+        # --- Update banner slot: the lowest block of the home screen, under the Exit button ---
+        # It is a normal card in the home column (the column scrolls, so it never covers a card).
+        # Packed only while there is something to offer (see _show_update_banner), so with
+        # everything current it takes no space.
         self._update_slot = ctk.CTkFrame(outer, fg_color="transparent")
-        self._update_slot.pack(fill="x", pady=(10, 0))
 
     # ------------------------------------------------------------------
     # Unreal Engine: version + PixieBridge plugin (Blueprint logic)
@@ -397,7 +432,11 @@ class Dashboard(ctk.CTk):
             self._update_banner = None
         view = updates.banner_view(info, self._lang, self._app_version)
         if view is None:
+            if self._update_slot.winfo_manager():
+                self._update_slot.pack_forget()     # everything is current: no banner at all
             return
+        if not self._update_slot.winfo_manager():
+            self._update_slot.pack(fill="x", pady=(10, 0))
         card = theme.card(self._update_slot)
         card.pack(fill="x")
         self._update_banner = card
@@ -419,6 +458,21 @@ class Dashboard(ctk.CTk):
             self._render_update_progress()
         else:
             self._render_update_buttons(view["buttons"])
+        self._reveal_update_banner()
+
+    def _reveal_update_banner(self):
+        """Scrolls the home column down to the banner once, when it first appears.
+
+        The banner is the last block (under the Exit button) and the column is taller than the
+        window, so without this the notice would sit just below the visible part of the page.
+        """
+        if self._update_revealed:
+            return
+        self._update_revealed = True
+        try:
+            self.after_idle(self._home.scroll_to_bottom)
+        except Exception:
+            pass
 
     def _render_update_buttons(self, kinds):
         buttons = self._update_buttons

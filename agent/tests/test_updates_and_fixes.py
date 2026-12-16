@@ -192,6 +192,63 @@ class UpdateBannerTest(UpdateCheckFixtures):
     def test_banner_view_returns_none_for_no_update(self):
         self.assertIsNone(updates.banner_view(updates.UpdateInfo(), "ru", "1.3.5"))
 
+    def test_api_rate_limit_falls_back_to_the_releases_page(self):
+        """A 403 from api.github.com (60 anonymous requests per hour per IP) must not hide the banner."""
+        proj = make_project(self.root / "l")
+        self.assertEqual(uv.ensure_plugin(proj, "5.8").code, "installed_now")
+        tag_url = f"https://github.com/{updates.GITHUB_REPO}/releases/tag/v1.3.6"
+
+        def api_limited(*a, **k):
+            raise OSError("HTTP Error 403: rate limit exceeded")
+
+        def web_tag(url, timeout=updates.CHECK_TIMEOUT):
+            return tag_url
+
+        self.assertEqual(updates.fetch_latest_release(fetch=api_limited, web_fetch=web_tag), ("1.3.6", tag_url))
+        info = updates.collect_update_info(self.cfg(proj), "1.3.5", fetch=api_limited, web_fetch=web_tag)
+        self.assertEqual((info.kind, info.app_latest, info.app_url), ("app", "1.3.6", tag_url))
+        self.assertEqual(updates.check_app_update("1.3.5", api_limited, web_tag), ("1.3.6", tag_url))
+        self.assertEqual(updates.check_app_update("1.3.6", api_limited, web_tag), ("", ""))
+        self.assertEqual(updates.fetch_latest_release(fetch=lambda *a: {"name": "no version"},
+                                                      web_fetch=web_tag), ("1.3.6", tag_url))
+
+    def test_web_fallback_rejects_anything_that_is_not_a_version_tag(self):
+        self.assertEqual(updates._web_latest_release(get_url=lambda *a: f"https://github.com/{updates.GITHUB_REPO}/releases"), ("", ""))
+        self.assertEqual(updates._web_latest_release(get_url=lambda *a: ""), ("", ""))
+        self.assertEqual(updates._web_latest_release(get_url=lambda *a: "https://github.com/x/y/releases/tag/nightly"), ("", ""))
+
+        def offline(*a, **k):
+            raise OSError("offline")
+
+        self.assertEqual(updates._web_latest_release(get_url=offline), ("", ""))
+
+    def test_redirect_target_comes_from_the_location_header(self):
+        import io
+        import urllib.error
+        import urllib.request
+
+        def opener(code, location=""):
+            class FakeOpener:
+                def open(self, request, timeout=0):
+                    raise urllib.error.HTTPError(request.full_url, code, "moved",
+                                                 {"Location": location}, io.BytesIO(b""))
+
+            return FakeOpener()
+
+        target = f"https://github.com/{updates.GITHUB_REPO}/releases/tag/v1.3.6"
+        with mock.patch.object(urllib.request, "build_opener", lambda *a, **k: opener(302, target)):
+            self.assertEqual(updates._http_redirect_target(updates.RELEASES_PAGE), target)
+        with mock.patch.object(urllib.request, "build_opener", lambda *a, **k: opener(302, "/releases/tag/v1.3.7")):
+            self.assertEqual(updates._http_redirect_target(updates.RELEASES_PAGE), "https://github.com/releases/tag/v1.3.7")
+        with mock.patch.object(urllib.request, "build_opener", lambda *a, **k: opener(403)):
+            with self.assertRaises(urllib.error.HTTPError):
+                updates._http_redirect_target(updates.RELEASES_PAGE)
+
+    def test_injected_api_stub_never_touches_the_network(self):
+        # No web_fetch given and fetch injected (tests): the github.com fallback must stay unused.
+        self.assertEqual(updates.fetch_latest_release(fetch=lambda *a: {"name": "no version"}), ("", ""))
+        self.assertEqual(updates.check_app_update("1.3.5", fetch=lambda *a: {}), ("", ""))
+
 
 class UpdateLocalizationTest(unittest.TestCase):
     def test_all_keys_exist_in_all_languages(self):

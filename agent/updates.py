@@ -4,7 +4,8 @@ No UI and no third-party libraries: the dashboard runs `collect_update_info` in 
 (so a slow or missing network never blocks the window) and tests pass a fake `fetch` (no network).
 
 Two independent signals:
-* the app: the newest published GitHub release is newer than the running APP_VERSION;
+* the app: the newest published GitHub release is newer than the running APP_VERSION
+  (the JSON API first, then the github.com/releases/latest redirect when the API is rate-limited);
 * the plugin: the packaged PixieBridge for the selected UE version differs from the installed one
   (a newer VersionName or a rebuilt DLL, see ue_versions.plugin_state).
 """
@@ -13,6 +14,8 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Callable
@@ -51,28 +54,79 @@ def _http_json(url: str, timeout: float = CHECK_TIMEOUT) -> dict:
         return json.loads(response.read().decode("utf-8", errors="replace"))
 
 
-def fetch_latest_release(fetch: Callable[[str, float], dict] | None = None) -> tuple[str, str]:
-    """(version, release page url) of the newest published release; ('', '') when offline or unknown."""
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Stops at the 3xx answer: the tag is read from Location, no release page is downloaded."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _http_redirect_target(url: str, timeout: float = CHECK_TIMEOUT) -> str:
+    """The URL github.com/<repo>/releases/latest redirects to (…/releases/tag/vX.Y.Z).
+
+    A 200 answer (a proxy that followed the redirect itself) also ends up as the final url.
+    """
+    opener = urllib.request.build_opener(_NoRedirect)
+    request = urllib.request.Request(url, headers={"User-Agent": "Pixie-Update-Check"})
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return str(response.geturl() or "")
+    except urllib.error.HTTPError as exc:
+        location = (exc.headers.get("Location") or "") if exc.headers else ""
+        if 300 <= exc.code < 400 and location:
+            return urllib.parse.urljoin(url, location)
+        raise
+
+
+def _web_latest_release(get_url: Callable[[str, float], str] | None = None) -> tuple[str, str]:
+    """(version, release page) from the github.com/releases/latest redirect — the no-API path.
+
+    The JSON API gives anonymous callers only 60 requests per hour per IP: behind a shared or
+    VPN address it answers 403 "rate limit exceeded" and the banner would never show. The plain
+    web redirect has no such quota, so the check falls back to it when the API says nothing.
+    """
+    getter = get_url or _http_redirect_target
+    try:
+        final = str(getter(RELEASES_PAGE, CHECK_TIMEOUT) or "")
+    except Exception:
+        return "", ""
+    match = re.search(r"/releases/tag/([^/?#]+)", final)
+    if not match:
+        return "", ""
+    version = _VERSION_RE.search(match.group(1))
+    if not version:
+        return "", ""
+    return version.group(0), final
+
+
+def fetch_latest_release(fetch: Callable[[str, float], dict] | None = None,
+                         web_fetch: Callable[[str, float], str] | None = None) -> tuple[str, str]:
+    """(version, release page url) of the newest published release; ('', '') when offline or unknown.
+
+    The GitHub API is asked first; when it yields no version (offline, 403 rate limit, a repo
+    without a published "latest" release) the releases/latest redirect on github.com is used.
+    """
     getter = fetch or _http_json
     try:
         data = getter(LATEST_RELEASE_API, CHECK_TIMEOUT)
     except Exception:
-        return "", ""
-    if not isinstance(data, dict):
-        return "", ""
-    raw = str(data.get("tag_name") or data.get("name") or "")
-    match = _VERSION_RE.search(raw)
-    if not match:
-        return "", ""
-    url = str(data.get("html_url") or "").strip() or RELEASES_PAGE
-    return match.group(0), url
+        data = None
+    if isinstance(data, dict):
+        raw = str(data.get("tag_name") or data.get("name") or "")
+        match = _VERSION_RE.search(raw)
+        if match:
+            url = str(data.get("html_url") or "").strip() or RELEASES_PAGE
+            return match.group(0), url
+    if fetch is not None and web_fetch is None:
+        return "", ""      # an injected API stub (tests): never touch the network
+    return _web_latest_release(web_fetch)
 
 
-def check_app_update(current_version: str, fetch=None) -> tuple[str, str]:
+def check_app_update(current_version: str, fetch=None, web_fetch=None) -> tuple[str, str]:
     """(new version, page url) when GitHub has a newer Pixie than `current_version`; ('', '') otherwise."""
     if not current_version:
         return "", ""
-    latest, url = fetch_latest_release(fetch)
+    latest, url = fetch_latest_release(fetch, web_fetch)
     if not latest or not is_newer(latest, current_version):
         return "", ""
     return latest, url
@@ -129,7 +183,7 @@ def plugin_update_info(config: dict) -> tuple[bool, str, str, str]:
 
 
 def collect_update_info(config: dict | None = None, current_version: str = "",
-                        fetch=None, app: tuple[str, str] | None = None) -> UpdateInfo:
+                        fetch=None, app: tuple[str, str] | None = None, web_fetch=None) -> UpdateInfo:
     """What updates the home screen should offer.
 
     `app=(version, url)` reuses an already checked result instead of asking GitHub again.
@@ -137,7 +191,7 @@ def collect_update_info(config: dict | None = None, current_version: str = "",
     """
     cfg = config if config is not None else load_config()
     if app is None:
-        app_latest, app_url = check_app_update(current_version, fetch)
+        app_latest, app_url = check_app_update(current_version, fetch, web_fetch)
     else:
         app_latest, app_url = app
     outdated, plugin_latest, plugin_installed, project = plugin_update_info(cfg)
