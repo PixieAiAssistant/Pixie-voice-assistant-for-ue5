@@ -14,7 +14,7 @@ Every change it makes can be undone.
 [![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
 [![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
-[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-137)
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-138)
 
 <img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
@@ -110,6 +110,12 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "What does the design doc say about enemy health?"
 > "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
 > "Ask Claude to write a C++ health component for the hero." *(runs in the background; keep talking to Pixie)*
+
+## What's new in 1.3.8
+
+* **One-click update:** the update banner now has **Update now**. Pixie downloads the new installer with a progress bar ("12.3 of 85.0 MB"), can cancel it, then installs silently into the same folder and restarts by herself. Your API key, licence, settings and the Claude sign-in stay as they are (a spare copy of the settings is kept and put back if anything goes missing). **Release page** is still there as a small link. Works from 1.3.8 on: updating to 1.3.8 itself still goes through the release page.
+* **Claude download progress:** while Claude Code is being installed, the Connect Claude page shows a progress bar and "Downloaded X of Y MB (P%)" instead of only a waiting text.
+* **Tests:** 9 new tests for the download, the settings backup and the progress.
 
 ## What's new in 1.3.7
 
