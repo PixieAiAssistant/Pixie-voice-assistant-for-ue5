@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from fnmatch import fnmatch
 from pathlib import Path
@@ -193,7 +194,57 @@ def _scan_glob(root: Path, pattern: str) -> list[Path]:
     return [p for p in root.rglob(glob_pattern) if p.is_file() and not _should_skip(p)]
 
 
+# One build at a time. A full scan of Engine/Plugins can take over a minute (field test BUG-F6), so the agent starts it
+# in the background (build_index_in_background) and connects to Gemini at once; library calls keep using the old index.
+_BUILD_LOCK = threading.Lock()
+
+
+def _index_is_fresh(cfg: dict) -> tuple[bool, dict]:
+    if not _INDEX_PATH.exists():
+        return False, {}
+    age = time.time() - _INDEX_PATH.stat().st_mtime
+    try:
+        with open(_INDEX_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return False, {}
+    same_version = (data.get("engine_version") == cfg["engine_version"]
+                    and data.get("recipes_dir") == cfg["recipes_dir"])
+    return age < 7 * 86400 and same_version, data
+
+
+def build_index_in_background(log=print) -> threading.Thread | None:
+    """Starts (re)building the index in a daemon thread if it is missing or stale. Returns the thread, or None when
+    the index is already fresh or a build is running."""
+    try:
+        fresh, _ = _index_is_fresh(_load_config())
+    except Exception:
+        fresh = False
+    if fresh or _BUILD_LOCK.locked():
+        return None
+
+    def work():
+        started = time.monotonic()
+        try:
+            msg = build_index()
+        except Exception as exc:  # the library is optional: never break the agent
+            msg = f"Library index skipped: {exc}"
+        try:
+            log(f"[System]: {msg} ({time.monotonic() - started:.1f}s, in the background)")
+        except Exception:
+            pass
+
+    thread = threading.Thread(target=work, name="pixie-library-index", daemon=True)
+    thread.start()
+    return thread
+
+
 def build_index(force: bool = False) -> str:
+    with _BUILD_LOCK:
+        return _build_index_locked(force)
+
+
+def _build_index_locked(force: bool = False) -> str:
     cfg = _load_config()
     if _INDEX_PATH.exists() and not force:
         age = time.time() - _INDEX_PATH.stat().st_mtime
@@ -246,24 +297,40 @@ def build_index(force: bool = False) -> str:
         "count": len(entries),
         "entries": entries,
     }
-    with open(_INDEX_PATH, "w", encoding="utf-8") as f:
+    # Atomic: a reader never sees a half-written file.
+    tmp = _INDEX_PATH.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, _INDEX_PATH)
 
     return f"✅ UE {cfg['engine_version']} index built: {len(entries)} scripts/recipes."
 
 
-def _load_index() -> dict:
+_STILL_BUILDING = ("❌ The script library is still being indexed (first start, about a minute). Use ue_api_lookup "
+                   "or the recipes for now and try the library again later.")
+
+
+def _load_index() -> dict | None:
+    """The current index; a missing one is built now, unless a background build is running (then None)."""
     if not _INDEX_PATH.exists():
+        if _BUILD_LOCK.locked():
+            return None
         build_index(force=True)
-    with open(_INDEX_PATH, encoding="utf-8") as f:
-        return json.load(f)
+    else:
+        build_index_in_background()  # stale → refreshed in the background, the old one serves meanwhile
+    try:
+        with open(_INDEX_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
 
 
 def search_library(query: str, limit: int = 6) -> str:
     if not query.strip():
         return "❌ Give a search query (for example: camera, blueprint, sequencer)."
-    build_index()
     data = _load_index()
+    if data is None:
+        return _STILL_BUILDING
     scored = []
     for entry in data.get("entries", []):
         s = _score_entry(entry, query)
@@ -294,8 +361,9 @@ def load_snippet(script_id: str, max_chars: int | None = None) -> str:
     if not path.is_absolute():
         path = _BASE_DIR / path
     if not path.exists():
-        build_index()
         data = _load_index()
+        if data is None:
+            return _STILL_BUILDING
         match = None
         want = script_id.lower()
         for entry in data.get("entries", []):

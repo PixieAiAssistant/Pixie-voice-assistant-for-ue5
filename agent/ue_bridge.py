@@ -113,6 +113,18 @@ def _wrap_in_transaction(script_body: str, title: str) -> str:
     )
 
 
+def pie_guarded(script_body: str) -> str:
+    """A level-editing script: while Play In Editor runs it answers at once with a clear error instead of failing with a
+    misleading one (in PIE EditorAssetLibrary finds no assets and spawn_actor_from_class returns None)."""
+    return (
+        f"__pixie_pie_src = {script_body!r}\n"
+        "if _pixie_in_pie():\n"
+        "    _output({'error': PIXIE_PIE_ERROR, 'pie': True})\n"
+        "else:\n"
+        "    exec(compile(__pixie_pie_src, '<pixie>', 'exec'), globals())\n"
+    )
+
+
 def _needs_plain_run(script_body: str) -> bool:
     lowered = script_body.lower()
     return any(marker in lowered for marker in _NO_TRANSACTION_MARKERS)
@@ -381,19 +393,36 @@ _class_filter = (class_filter or "").lower().strip()
 _limit = int(limit)
 
 rows = []
+matched = 0
 for actor in actors:
-    row = _actor_row(actor)
-    if _class_filter and _class_filter not in row["class"].lower():
+    try:
+        cls = actor.get_class().get_name() if actor.get_class() else ""
+    except Exception:
+        cls = ""
+    if _class_filter and _class_filter not in cls.lower():
         continue
     if _query:
-        hay = " ".join([row["name"], row["label"], row["class"]]).lower()
+        try:
+            lbl = _safe_label(actor)
+        except Exception:
+            lbl = ""
+        hay = " ".join([actor.get_name(), lbl, cls]).lower()
         if _query not in hay:
             continue
-    rows.append(row)
-    if len(rows) >= _limit:
-        break
+    # Count EVERY match (the answer to "how many"), list only the first `limit`.
+    matched += 1
+    if len(rows) < _limit:
+        rows.append(_actor_row(actor))
 
-_output({"count": len(rows), "total_in_level": len(actors), "actors": rows})
+_result = {"count": matched, "shown": len(rows), "total_in_level": len(actors),
+           "note": "count = actors matching the query/filter (answer 'how many' with it); "
+                   "total_in_level = all actors on the level, not matches", "actors": rows}
+if matched > len(rows):
+    _result["note"] += "; only the first %d are listed" % len(rows)
+if _pixie_in_pie():
+    _result["warning"] = ("Play In Editor is running: the editor level may read as empty or incomplete now. Do not "
+                          "conclude actors are missing; stop the game first (ue_play action=stop).")
+_output(_result)
 """
 
 FIND_ACTORS_SCRIPT = r"""
@@ -424,13 +453,16 @@ for actor in subsystem.get_all_level_actors():
             "location": [round(loc.x, 1), round(loc.y, 1), round(loc.z, 1)],
         })
 
-_output({"matches": matches, "count": len(matches)})
+_res = {"matches": matches, "count": len(matches)}
+if _pixie_in_pie():
+    _res["warning"] = "Play In Editor is running: the editor level may read as empty now; stop the game first."
+_output(_res)
 """
 
 GET_ACTOR_INFO_SCRIPT = r"""
 actor = _find_actor(identifier)
 if not actor:
-    _output({"error": "Actor not found", "identifier": identifier})
+    _output({"error": PIXIE_PIE_ERROR if _pixie_in_pie() else "Actor not found", "identifier": identifier})
 else:
     props = {}
     for prop in (properties or []):
@@ -564,8 +596,11 @@ def _sort_components(comp_list, camera_only=False):
 
 _actor_ident, _component_hint = _split_actor_identifier(identifier)
 
-actor = _find_actor(_actor_ident)
-if not actor:
+_amb = _pixie_ambiguous(_actor_ident)
+actor = None if _amb else _find_actor(_actor_ident)
+if _amb:
+    _output(_pixie_ambiguous_error(_actor_ident, _amb))
+elif not actor:
     _output({"error": "Actor not found", "identifier": identifier})
 else:
     _component_class = (component_class or "").strip()

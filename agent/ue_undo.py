@@ -126,10 +126,33 @@ def history_text() -> str:
         {"undo": data.get("undo", []), "redo": data.get("redo", [])}, ensure_ascii=False)
 
 
-def ue_undo_tool(action: str = "undo") -> str:
+def _steps(value) -> int:
+    try:
+        return max(1, min(10, int(float(str(value).strip() or 1))))
+    except (TypeError, ValueError):
+        return 1
+
+
+def ue_undo_tool(action: str = "undo", steps=1) -> str:
+    """steps: how many of Pixie's last commands to undo/redo, one after another (stops at the first refusal)."""
     action = (action or "undo").strip().lower()
-    if action == "redo":
-        return undo_last(redo=True)
     if action == "history":
         return history_text()
-    return undo_last()
+    redo = action == "redo"
+    count = _steps(steps)
+    if count == 1:
+        return undo_last(redo=redo)
+    done, lines = 0, []
+    for _ in range(count):
+        text = undo_last(redo=redo)
+        if not text.lstrip().startswith("✅"):
+            lines.append(text)
+            break
+        done += 1
+        lines.append(text)
+    head = "✅" if done == count else ("⚠️" if done else "❌")
+    verb = "redone" if redo else "undone"
+    summary = f"{head} {done} of {count} command(s) {verb}."
+    if done < count:
+        summary += " The rest was NOT " + verb + ": say so honestly."
+    return summary + "\n" + "\n".join(lines)

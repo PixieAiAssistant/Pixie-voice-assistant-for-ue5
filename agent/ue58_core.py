@@ -110,11 +110,87 @@ def _normalize_game_path(path):
             path = "/Game/" + path.lstrip("/")
     return path
 
+def _pixie_load(path):
+    """Loads an asset by its path. EditorAssetLibrary returns nothing while Play In Editor runs, so it falls back to
+    unreal.load_asset (works in both states)."""
+    path = (path or "").strip()
+    if not path:
+        return None
+    asset = None
+    try:
+        if unreal.EditorAssetLibrary.does_asset_exist(path.split(".")[0]):
+            asset = unreal.EditorAssetLibrary.load_asset(path)
+    except Exception:
+        asset = None
+    if asset is None:
+        try:
+            asset = unreal.load_asset(path)
+        except Exception:
+            asset = None
+    return asset
+
+def _pixie_in_pie():
+    """True while Play In Editor / Simulate runs: the editor level cannot be edited then."""
+    try:
+        if _les().is_in_play_in_editor():
+            return True
+    except Exception:
+        pass
+    try:
+        return _ues().get_game_world() is not None
+    except Exception:
+        return False
+
+_PIXIE_AXES = {"vector": ("x", "y", "z"), "rotator": ("pitch", "yaw", "roll")}
+
+def _pixie_vec3(raw, kind="vector"):
+    """[1,2,3] | "1, 2, 3" | {"x":..} / {"yaw":..} | "(X=1,Y=2,Z=3)" / "(Pitch=0,Yaw=90,Roll=0)" -> [a, b, c] or None.
+    A rotator dict/UE text may give only some axes (missing ones are 0)."""
+    if raw is None:
+        return None
+    if isinstance(raw, (unreal.Vector,)):
+        return [raw.x, raw.y, raw.z]
+    if isinstance(raw, (unreal.Rotator,)):
+        return [raw.pitch, raw.yaw, raw.roll]
+    val = raw
+    if isinstance(val, str):
+        text = val.strip()
+        if not text:
+            return None
+        named = re.findall(r"([A-Za-z]+)\\s*[=:]\\s*(-?[0-9.]+(?:e-?[0-9]+)?)", text)
+        if named:
+            val = {k.lower(): v for k, v in named}
+        else:
+            val = _parse_value(text)
+            if isinstance(val, str):
+                parts = [x for x in re.split(r"[,;\\s]+", val.strip("()[] ")) if x]
+                val = parts
+    if isinstance(val, dict):
+        low = {str(k).lower(): v for k, v in val.items()}
+        axes = _PIXIE_AXES.get(kind, _PIXIE_AXES["vector"])
+        if not any(a in low for a in axes):
+            return None
+        try:
+            return [float(low.get(a, 0.0)) for a in axes]
+        except (TypeError, ValueError):
+            return None
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return [float(val)] * 3 if kind == "scale" else None
+    if isinstance(val, (list, tuple)) and len(val) == 3:
+        try:
+            return [float(v) for v in val]
+        except (TypeError, ValueError):
+            return None
+    return None
+
+PIXIE_PIE_ERROR = ("Play In Editor is running: the editor level cannot be changed while the game is playing, so nothing "
+                   "was done. Tell the user to stop the game (or call ue_play action=stop) and then repeat the request.")
+
 def _load_asset(path):
     path = _normalize_game_path(path)
     if not path:
         return None
-    return unreal.EditorAssetLibrary.load_asset(path)
+    return _pixie_load(path)
 
 def _load_blueprint(path):
     asset = _load_asset(path)
@@ -164,6 +240,32 @@ def _find_actor(identifier):
         if ident in name or ident in label:
             best = best or actor
     return best
+
+def _pixie_ambiguous(identifier):
+    """Labels of the actors a partial name matches when there is NO exact match and more than one partial one.
+    _find_actor would silently take the first of them: for deleting/moving that is the wrong actor half the time."""
+    actor_part, _ = _split_actor_identifier(identifier or "")
+    ident = actor_part.lower().strip()
+    if not ident or ident in ("selection", "selected", "выделенный", "выделение", "выделенное"):
+        return []
+    hits = []
+    for actor in _eas().get_all_level_actors():
+        name = actor.get_name().lower()
+        try:
+            label = _safe_label(actor).lower()
+        except Exception:
+            label = ""
+        if ident == name or ident == label:
+            return []
+        if ident in name or ident in label:
+            hits.append(_safe_label(actor) or actor.get_name())
+    return hits if len(hits) > 1 else []
+
+def _pixie_ambiguous_error(identifier, hits):
+    shown = ", ".join(hits[:12]) + (" …" if len(hits) > 12 else "")
+    return {"error": f"'{identifier}' matches {len(hits)} actors ({shown}), so nothing was done. Ask the user which one "
+                     "(or use the exact label); for several at once, call the tool once per exact label.",
+            "candidates": hits[:30]}
 
 def _get_blueprint_for_actor(actor):
     try:

@@ -44,6 +44,7 @@ installer/output/
 # App runtime artifacts (created at launch, not needed in git).
 agent/pixie_agent.log
 agent/script_library_index.json
+agent/script_library_index.json.tmp
 agent/ue_temp_scripts/
 *.log
 

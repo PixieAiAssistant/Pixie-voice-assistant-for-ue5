@@ -976,7 +976,7 @@ def build_declarations(types: Any) -> list:
     return [
         F(
             name="ue_bp_create",
-            description="Create a NEW Blueprint asset. parent_class: Actor, Pawn, Character, PlayerController, GameModeBase, ActorComponent, SceneComponent or the /Game/... path of another BP.",
+            description="Create a NEW Blueprint asset. parent_class: Actor, Pawn, Character, PlayerController, GameModeBase, ActorComponent, SceneComponent or the /Game/... path of another BP. NOT for levels/maps (a path with Lvl_/Map_ or a Maps/Levels folder): a new level is ue_load_level create=true.",
             parameters=S(type="OBJECT", properties={
                 "asset_path": string("/Game/Folder/BP_Name"),
                 "parent_class": string("Parent class, Actor by default"),
@@ -1064,7 +1064,8 @@ def build_declarations(types: Any) -> list:
             description=(
                 "Builds/changes graph logic in ONE atomic batch. ops is a JSON array of operations:\n"
                 "add_node {ref, kind, ...}: kind=call_function{function:'Class.Func' from ue_bp_find_nodes} | event{event} | "
-                "custom_event{name, params:[{name,type}]} | component_event{component, event} | variable_get/variable_set{variable} | "
+                "custom_event{name, params:[{name,type}]} | component_event{component, event} | variable_get/variable_set{variable} "
+                "(variable_set: the value INPUT pin is named after the variable, e.g. 'set.Score'; Output_Get is its output) | "
                 "branch | sequence | cast{class} | macro{macro} | self | make_struct/break_struct{struct} | input_key{key} | "
                 "enhanced_input{action:'/Game/.../IA_Name'} | spawn_actor{class} | call_dispatcher/bind_dispatcher{dispatcher} | "
                 "comment{text, nodes:[refs]}; "

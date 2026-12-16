@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from ue_bridge import get_bridge
+from ue_bridge import get_bridge, pie_guarded
 import licensing
 from resource_locks import truthy
 
@@ -94,7 +94,11 @@ for path in paths:
     if len(rows) >= limit:
         break
 
-_output({"folder": folder, "count": len(rows), "assets": rows})
+_res = {"folder": folder, "count": len(rows), "assets": rows}
+if len(rows) >= limit:
+    _res["truncated"] = True
+    _res["note"] = "limit reached: there may be more assets; count is only how many are listed"
+_output(_res)
 """
 
 FIND_ASSETS_SCRIPT = r"""
@@ -167,7 +171,11 @@ else:
             if len(rows) >= _limit:
                 break
 
-    _output({"query": query, "count": len(rows), "assets": rows})
+    _res = {"query": query, "count": len(rows), "assets": rows}
+    if len(rows) >= _limit:
+        _res["truncated"] = True
+        _res["note"] = "limit reached: there may be more matches; count is only how many are listed"
+    _output(_res)
 """
 
 LIST_ACTOR_COMPONENTS_SCRIPT = r"""
@@ -527,7 +535,7 @@ else:
     def _from_asset(path):
         # "…/BP_Hero.BP_Hero_C" is a Blueprint class path: load the asset itself without _C.
         obj_path = path[:-2] if path.endswith("_C") else path
-        asset = unreal.EditorAssetLibrary.load_asset(obj_path) if unreal.EditorAssetLibrary.does_asset_exist(obj_path.split(".")[0]) else None
+        asset = _pixie_load(obj_path)
         if asset is None and path.endswith("_C"):
             try:
                 return unreal.load_class(None, path), None
@@ -557,7 +565,7 @@ else:
                 if actor_class or mesh:
                     break
     elif key in _BASIC:
-        mesh = unreal.EditorAssetLibrary.load_asset(f"/Engine/BasicShapes/{_BASIC[key]}.{_BASIC[key]}")
+        mesh = _pixie_load(f"/Engine/BasicShapes/{_BASIC[key]}.{_BASIC[key]}")
     elif _class_path.startswith("/Script/") or (not _class_path.startswith("/") and "." in _class_path and "/" not in _class_path):
         # /Script/Engine.PointLight, Engine.PointLight → PointLight
         actor_class = getattr(unreal, _class_path.rsplit(".", 1)[-1], None)
@@ -586,16 +594,19 @@ else:
         _output({"error": f"Class/Blueprint not found: {_class_path}. Find the exact path with ue_find_assets "
                           "(a project Blueprint is /Game/.../BP_Name), an engine class is a short name (PointLight), "
                           "basic shapes are cube/sphere/cylinder/cone/plane."})
+    elif (location and _pixie_vec3(location) is None) or (rotation and _pixie_vec3(rotation, "rotator") is None):
+        _output({"error": f"Could not read location={location!r} / rotation={rotation!r}: give [x, y, z] in cm and "
+                          "[pitch, yaw, roll] in degrees. Nothing was spawned."})
     else:
-        loc = _parse_value(location) if location else None
-        rot = _parse_value(rotation) if rotation else None
-        new_loc = unreal.Vector(*[float(v) for v in loc]) if isinstance(loc, (list, tuple)) and len(loc) == 3 else unreal.Vector(0.0, 0.0, 0.0)
+        loc = _pixie_vec3(location) if location else None
+        rot = _pixie_vec3(rotation, "rotator") if rotation else None
+        new_loc = unreal.Vector(*loc) if loc else unreal.Vector(0.0, 0.0, 0.0)
         # [pitch, yaw, roll] (positionally unreal.Rotator is roll, pitch, yaw)
-        new_rot = unreal.Rotator(pitch=float(rot[0]), yaw=float(rot[1]), roll=float(rot[2])) if isinstance(rot, (list, tuple)) and len(rot) == 3 else unreal.Rotator(0.0, 0.0, 0.0)
+        new_rot = unreal.Rotator(pitch=rot[0], yaw=rot[1], roll=rot[2]) if rot else unreal.Rotator(0.0, 0.0, 0.0)
         subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
         actor = subsystem.spawn_actor_from_class(actor_class, new_loc, new_rot)
         if not actor:
-            _output({"error": f"Could not spawn an actor of class {_class_path}"})
+            _output({"error": PIXIE_PIE_ERROR if _pixie_in_pie() else f"Could not spawn an actor of class {_class_path}"})
         else:
             if mesh is not None:
                 _mc = actor.get_component_by_class(unreal.SkeletalMeshComponent if isinstance(mesh, unreal.SkeletalMesh) else unreal.StaticMeshComponent)
@@ -642,20 +653,30 @@ else:
 """
 
 DELETE_ACTOR_SCRIPT = r"""
-actor = _find_actor(identifier)
-if not actor:
+_amb = _pixie_ambiguous(identifier)
+actor = None if _amb else _find_actor(identifier)
+if _amb:
+    _output(_pixie_ambiguous_error(identifier, _amb))
+elif not actor:
     _output({"error": "Actor not found", "identifier": identifier})
 else:
     name = actor.get_name()
     label = _safe_label(actor)
     subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     ok = subsystem.destroy_actor(actor)
-    _output({"deleted": bool(ok), "name": name, "label": label})
+    if ok:
+        _output({"deleted": True, "name": name, "label": label})
+    else:
+        _output({"error": f"Unreal refused to delete {label or name} (it may be locked or part of a level instance)",
+                 "name": name, "label": label})
 """
 
 DUPLICATE_ACTOR_SCRIPT = r"""
-actor = _find_actor(identifier)
-if not actor:
+_amb = _pixie_ambiguous(identifier)
+actor = None if _amb else _find_actor(identifier)
+if _amb:
+    _output(_pixie_ambiguous_error(identifier, _amb))
+elif not actor:
     _output({"error": "Actor not found", "identifier": identifier})
 else:
     off = _parse_value(offset) if offset else None
@@ -687,11 +708,18 @@ if not les:
 else:
     try:
         if save_all:
-            les.save_all_dirty_levels()
-            _output({"saved_all": True})
+            ok = les.save_all_dirty_levels()
+            if ok is False:
+                _output({"error": "Unreal could not save all levels (a file may be read-only or checked out)"})
+            else:
+                _output({"saved_all": True})
         else:
             ok = les.save_current_level()
-            _output({"saved_current_level": bool(ok)})
+            if not ok:
+                _output({"error": "Unreal did not save the current level (an unsaved new map needs a path: use "
+                                  "ue_load_level create=true; or the file is read-only)"})
+            else:
+                _output({"saved_current_level": True})
     except Exception as exc:
         _output({"error": f"Save failed: {exc}"})
 """
@@ -727,8 +755,11 @@ else:
 """
 
 SET_ACTOR_LABEL_SCRIPT = r"""
-actor = _find_actor(identifier)
-if not actor:
+_amb = _pixie_ambiguous(identifier)
+actor = None if _amb else _find_actor(identifier)
+if _amb:
+    _output(_pixie_ambiguous_error(identifier, _amb))
+elif not actor:
     _output({"error": "Actor not found", "identifier": identifier})
 else:
     old_label = _safe_label(actor)
@@ -928,7 +959,7 @@ def ue_set_component_property(
     if not identifier.strip() or not property_name.strip():
         return "❌ identifier and property_name are required."
     return _run(
-        SET_COMPONENT_PROPERTY_SCRIPT,
+        pie_guarded(SET_COMPONENT_PROPERTY_SCRIPT),
         identifier=identifier.strip(),
         component_name=component_name,
         component_class=component_class,
@@ -963,8 +994,22 @@ for _k, _v in list(vars(_main).items()):
             pass
 _gc.collect()
 level_path = _normalize_game_path(level_path)
+_dirty = []
+try:
+    _dirty = [str(p.get_name()) for p in (unreal.EditorLoadingAndSavingUtils.get_dirty_map_packages() or [])]
+except Exception:
+    _dirty = []
+_mode = str(if_unsaved or "stop").lower()
 if not level_path:
     _output({"error": "level_path is empty"})
+elif _pixie_in_pie():
+    _output({"error": PIXIE_PIE_ERROR})
+elif _dirty and _mode not in ("save", "discard"):
+    _output({"error": "The open level has UNSAVED changes (" + ", ".join(_dirty[:5]) + "). Opening another level now "
+                      "would throw them away, so nothing was done. Ask the user: save them first (call ue_load_level "
+                      "again with if_unsaved=save) or drop them (if_unsaved=discard).", "unsaved": _dirty[:10]})
+elif _dirty and _mode == "save" and not _les().save_all_dirty_levels():
+    _output({"error": "Could not save the unsaved levels, so the level was NOT switched.", "unsaved": _dirty[:10]})
 else:
     les = _les()
     if not les:
@@ -1004,17 +1049,20 @@ else:
 
 TELEPORT_ACTOR_SCRIPT = """
 identifier = identifier.strip()
-actor = _pixie_target(identifier)
+_amb = _pixie_ambiguous(identifier)
+actor = None if _amb else _pixie_target(identifier)
 _target = _pixie_target(relative_to) if relative_to else None
-if not actor:
+if _amb:
+    _output(_pixie_ambiguous_error(identifier, _amb))
+elif not actor:
     _output({"error": "Actor not found", "identifier": identifier})
 elif relative_to and _target is None:
     _output({"error": f"Reference actor not found: {relative_to}. Nothing was moved."})
 elif _target is not None and _target == actor:
     _output({"error": "The actor cannot be placed relative to itself: name the other actor."})
 else:
-    loc = _parse_value(location)
-    rot = _parse_value(rotation)
+    loc = _pixie_vec3(location) if location else None
+    rot = _pixie_vec3(rotation, "rotator") if rotation else None
     result = {"actor": actor.get_name(), "identifier": identifier}
     # set_actor_location does not mark the actor for the undo history by itself: without modify() the move cannot be undone.
     actor.modify()
@@ -1028,29 +1076,44 @@ else:
             actor.set_actor_location(_placed, False, True)
             result["location"] = [round(_placed.x, 2), round(_placed.y, 2), round(_placed.z, 2)]
             result["placed"] = f"{placement or 'above'} {_safe_label(_target)} (by its bounds)"
-    elif isinstance(loc, (list, tuple)) and len(loc) == 3:
-        new_loc = unreal.Vector(float(loc[0]), float(loc[1]), float(loc[2]))
+    elif loc:
+        new_loc = unreal.Vector(loc[0], loc[1], loc[2])
         try:
             actor.set_actor_location(new_loc, False, True)
             result["location"] = [new_loc.x, new_loc.y, new_loc.z]
         except Exception as exc:
             result["location_error"] = str(exc)
-    if isinstance(rot, (list, tuple)) and len(rot) == 3:
-        new_rot = unreal.Rotator(pitch=float(rot[0]), yaw=float(rot[1]), roll=float(rot[2]))
+    if rot:
+        new_rot = unreal.Rotator(pitch=rot[0], yaw=rot[1], roll=rot[2])
         try:
             actor.set_actor_rotation(new_rot, False)
             result["rotation"] = [new_rot.pitch, new_rot.yaw, new_rot.roll]
         except Exception as exc:
             result["rotation_error"] = str(exc)
+    _bad = []
+    if location and not loc and _target is None:
+        _bad.append(f"location={location!r} is not [x, y, z]")
+    if rotation and not rot:
+        _bad.append(f"rotation={rotation!r} is not [pitch, yaw, roll]")
+    if _bad or result.get("location_error") or result.get("rotation_error"):
+        _problems = "; ".join(_bad + [str(result.get(k)) for k in ("location_error", "rotation_error") if result.get(k)])
+        if "location" in result or "rotation" in result:
+            # Part of it was applied (it is in the undo history): a warning, not a failure.
+            result["warning"] = "ONLY PARTLY DONE: " + _problems + ". Tell the user what was not applied."
+        else:
+            result["error"] = _problems + ". Nothing was changed."
+    elif "location" not in result and "rotation" not in result:
+        result["error"] = "Nothing to do: give location [x, y, z], rotation [pitch, yaw, roll] or relative_to."
     _output(result)
 """
 
 
 @licensing.requires_pro("UE tools")
-def ue_load_level(level_path: str, create: bool = False, template: str = "basic") -> str:
+def ue_load_level(level_path: str, create: bool = False, template: str = "basic", if_unsaved: str = "stop") -> str:
     if not level_path.strip():
         return "❌ Give level_path, e.g. /Game/Variant_Combat/Lvl_Combat"
-    return _run(LOAD_LEVEL_SCRIPT, level_path=level_path.strip(), create=truthy(create), template=template or "basic")
+    return _run(LOAD_LEVEL_SCRIPT, level_path=level_path.strip(), create=truthy(create), template=template or "basic",
+                if_unsaved=str(if_unsaved or "stop"))
 
 
 @licensing.requires_pro("UE actor tools")
@@ -1060,10 +1123,10 @@ def ue_teleport_actor(identifier: str, location: str = "", rotation: str = "", r
     if not identifier.strip():
         return "❌ Give the actor identifier."
     if relative_to.strip():
-        return _run(PLACE_HELPER + TELEPORT_ACTOR_SCRIPT, identifier=identifier.strip(), location="",
+        return _run(pie_guarded(PLACE_HELPER + TELEPORT_ACTOR_SCRIPT), identifier=identifier.strip(), location="",
                     rotation=rotation or "", relative_to=relative_to.strip(), placement=placement or "above",
                     gap=_default_gap(placement, gap))
-    return _run(PLACE_HELPER + TELEPORT_ACTOR_SCRIPT, identifier=identifier.strip(), location=location or "",
+    return _run(pie_guarded(PLACE_HELPER + TELEPORT_ACTOR_SCRIPT), identifier=identifier.strip(), location=location or "",
                 rotation=rotation or "", relative_to="", placement="above", gap=0.0)
 
 
@@ -1083,7 +1146,7 @@ def ue_spawn_actor(class_path: str, location: str = "", rotation: str = "", labe
     if not class_path.strip():
         return "❌ Give class_path, e.g. StaticMeshActor, PointLight or /Game/Blueprints/BP_Enemy."
     return _run(
-        PLACE_HELPER + SPAWN_ACTOR_SCRIPT,
+        pie_guarded(PLACE_HELPER + SPAWN_ACTOR_SCRIPT),
         class_path=class_path.strip(),
         location=location or "",
         rotation=rotation or "",
@@ -1098,19 +1161,19 @@ def ue_spawn_actor(class_path: str, location: str = "", rotation: str = "", labe
 def ue_delete_actor(identifier: str) -> str:
     if not identifier.strip():
         return "❌ Give the identifier of the actor to delete."
-    return _run(DELETE_ACTOR_SCRIPT, identifier=identifier.strip())
+    return _run(pie_guarded(DELETE_ACTOR_SCRIPT), identifier=identifier.strip())
 
 
 @licensing.requires_pro("UE actor tools")
 def ue_duplicate_actor(identifier: str, offset: str = "", label: str = "") -> str:
     if not identifier.strip():
         return "❌ Give the identifier of the actor to duplicate."
-    return _run(DUPLICATE_ACTOR_SCRIPT, identifier=identifier.strip(), offset=offset or "", label=label.strip())
+    return _run(pie_guarded(DUPLICATE_ACTOR_SCRIPT), identifier=identifier.strip(), offset=offset or "", label=label.strip())
 
 
 @licensing.requires_pro("UE tools")
 def ue_save_level(save_all: bool = False) -> str:
-    return _run(SAVE_LEVEL_SCRIPT, save_all=truthy(save_all))
+    return _run(pie_guarded(SAVE_LEVEL_SCRIPT), save_all=truthy(save_all))
 
 
 @licensing.requires_pro("UE tools")
@@ -1127,7 +1190,7 @@ def ue_stop_play_in_editor() -> str:
 def ue_set_actor_label(identifier: str, new_label: str) -> str:
     if not identifier.strip() or not new_label.strip():
         return "❌ identifier and new_label are required."
-    return _run(SET_ACTOR_LABEL_SCRIPT, identifier=identifier.strip(), new_label=new_label.strip())
+    return _run(pie_guarded(SET_ACTOR_LABEL_SCRIPT), identifier=identifier.strip(), new_label=new_label.strip())
 
 
 @licensing.requires_pro("UE actor tools")
@@ -1135,7 +1198,7 @@ def ue_attach_actor(child_identifier: str, parent_identifier: str, socket_name: 
     if not child_identifier.strip() or not parent_identifier.strip():
         return "❌ child_identifier and parent_identifier are required."
     return _run(
-        ATTACH_ACTOR_SCRIPT,
+        pie_guarded(ATTACH_ACTOR_SCRIPT),
         child_identifier=child_identifier.strip(),
         parent_identifier=parent_identifier.strip(),
         socket_name=socket_name.strip(),
@@ -1184,5 +1247,5 @@ def ue_add_brush(shape: str = "box", location: str = "", rotation: str = "", bru
         return f"❌ Unknown shape «{shape}». Available: {', '.join(BRUSH_SHAPES)}."
     if isinstance(params, dict):
         params = json.dumps(params)
-    return _run(ADD_BRUSH_SCRIPT, shape=shape, location=location or "", rotation=rotation or "",
+    return _run(pie_guarded(ADD_BRUSH_SCRIPT), shape=shape, location=location or "", rotation=rotation or "",
                 brush_type=brush_type or "additive", params=params or "", label=(label or "").strip())

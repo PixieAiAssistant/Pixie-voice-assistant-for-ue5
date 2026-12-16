@@ -949,6 +949,7 @@ def window_control(action: str, name: str = "") -> str:
 from ue_bridge import (
     _pick_node,
     get_bridge,
+    pie_guarded,
     run_with_args,
     LIST_ACTORS_SCRIPT,
     FIND_ACTORS_SCRIPT,
@@ -1004,6 +1005,7 @@ from ue_bridge import UNDO_TITLE
 import audio_control
 from ue_script_library import (
     build_index,
+    build_index_in_background,
     search_library,
     load_snippet,
     get_recipes_manifest,
@@ -1048,11 +1050,27 @@ def ue_find_actors(name_part: str = "", label_part: str = "", class_part: str = 
         class_part=class_part.strip(),
     )
 
+# Names the model invents for an actor's transform. They are not editor properties: the transform is read from the
+# top-level location/rotation/scale of ue_get_actor_info and changed with ue_teleport_actor (field test BUG-F4).
+_TRANSFORM_ALIASES = {
+    "actorlocation": "location", "k2_setactorlocation": "location", "setactorlocation": "location",
+    "worldlocation": "location", "actorrotation": "rotation", "k2_setactorrotation": "rotation",
+    "setactorrotation": "rotation", "worldrotation": "rotation", "actortransform": "transform",
+    "actorscale": "scale", "actorscale3d": "scale", "setactorscale3d": "scale",
+}
+
+
+def _transform_alias(name: str) -> str | None:
+    return _TRANSFORM_ALIASES.get((name or "").strip().replace(" ", "").replace("_", "").lower().replace("k2", "k2_"))
+
+
 @licensing.requires_pro("UE actor tools")
 def ue_get_actor_info(identifier: str, properties: str = "") -> str:
     if not identifier.strip():
         return "❌ Give the actor name or label."
     prop_list = [p.strip() for p in properties.split(",") if p.strip()] if properties else COMMON_ACTOR_PROPERTIES
+    # location/rotation/scale are always in the reply: do not try to read them as properties (an error the model trips on).
+    prop_list = [p for p in prop_list if not _transform_alias(p)]
     return run_with_args(
         GET_ACTOR_INFO_SCRIPT,
         identifier=identifier.strip(),
@@ -1078,7 +1096,7 @@ def ue_set_property(identifier: str, property_name: str, value: str, component_c
     if not identifier.strip() or not property_name.strip():
         return "❌ identifier and property_name are required."
     return run_with_args(
-        SET_PROPERTY_SCRIPT,
+        pie_guarded(SET_PROPERTY_SCRIPT),
         identifier=identifier.strip(),
         property_name=property_name.strip(),
         value=value,
@@ -1091,6 +1109,17 @@ def ue_select_or_focus(identifiers: str, focus=False) -> str:
 
 def ue_set_property_any(identifier: str, property_name: str, value: str, component_name: str = "", component_class: str = "") -> str:
     """ue_set_property with a component by name (formerly ue_set_component_property)."""
+    alias = _transform_alias(property_name) if not (component_name or "").strip() and "." not in (identifier or "") else None
+    if alias in ("location", "rotation"):
+        # 'ActorRotation' / 'K2_SetActorRotation' are not properties: do what was meant (move/rotate the actor).
+        result = ue_teleport_actor(identifier, value if alias == "location" else "", value if alias == "rotation" else "")
+        return result + ("\n(Note: actor location/rotation is set with ue_teleport_actor; use it directly next time.)"
+                         if str(result).startswith("✅") else "")
+    if alias == "scale":
+        property_name = "RelativeScale3D"
+    elif alias == "transform":
+        return ("❌ Nothing was changed: an actor's transform is not one property. Move/rotate it with ue_teleport_actor "
+                "(location [x, y, z], rotation [pitch, yaw, roll]); scale with ue_set_property RelativeScale3D [x, y, z].")
     if (component_name or "").strip():
         return ue_set_component_property(identifier, property_name, value, component_name, component_class)
     return ue_set_property(identifier, property_name, value, component_class)
@@ -1116,8 +1145,8 @@ def ue_api_lookup(query: str, limit: int = 12) -> str:
 
 
 @licensing.requires_pro("UE tools")
-def ue_undo_tool(action: str = "undo") -> str:
-    return ue_undo.ue_undo_tool(action)
+def ue_undo_tool(action: str = "undo", steps=1) -> str:
+    return ue_undo.ue_undo_tool(action, steps)
 
 async def execute_unreal_python(script_code: str) -> str:
     return await asyncio.to_thread(_sync_execute_unreal, script_code)
@@ -1382,7 +1411,7 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_list_actors",
-            description="Find actors in the current level: query is a substring of the name/label/class, class_filter is a class (StaticMeshActor, PointLight…). ALWAYS call it first if you do not know the exact object name.",
+            description="Find actors in the current level: query is a substring of the name/label/class, class_filter is a class (StaticMeshActor, PointLight…). ALWAYS call it first if you do not know the exact object name. Reply: count = how many actors MATCH (answer 'how many' with it), total_in_level = all actors on the level.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -1567,6 +1596,10 @@ tools_list = [
                     "level_path": types.Schema(type="STRING", description="/Game/... e.g. /Game/Maps/Lvl_Arena"),
                     "create": types.Schema(type="BOOLEAN"),
                     "template": types.Schema(type="STRING", format="enum", enum=["basic", "empty", "open_world"]),
+                    "if_unsaved": types.Schema(type="STRING", format="enum", enum=["stop", "save", "discard"],
+                                               description="When the open level has unsaved changes: stop (default: "
+                                               "nothing happens, ask the user) | save them first | discard them. "
+                                               "Use save/discard ONLY after the user chose."),
                 },
                 required=["level_path"],
             ),
@@ -1761,7 +1794,11 @@ tools_list = [
             ),
             parameters=types.Schema(
                 type="OBJECT",
-                properties={"action": types.Schema(type="STRING", format="enum", enum=["undo", "redo", "history"])},
+                properties={
+                    "action": types.Schema(type="STRING", format="enum", enum=["undo", "redo", "history"]),
+                    "steps": types.Schema(type="INTEGER", description="How many of your last commands to undo/redo in "
+                                          "one call (default 1). 'отмени два последних' → steps=2."),
+                },
                 required=["action"],
             ),
         ),
@@ -1875,7 +1912,7 @@ def _build_router() -> ToolRouter:
     r.register("ue_open_asset", lambda a: ue_open_asset(a.get("asset_path", "")))
     def _load_level(a):
         result = ue_load_level(a.get("level_path", ""), resource_locks.truthy(a.get("create", False)),
-                               str(a.get("template") or "basic"))
+                               str(a.get("template") or "basic"), str(a.get("if_unsaved") or "stop"))
         if str(result).startswith("✅"):
             _UE_STATE["level"] = str(a.get("level_path", ""))
         return result
@@ -1896,7 +1933,7 @@ def _build_router() -> ToolRouter:
     r.register("ue_play_in_editor", lambda a: ue_play_in_editor())
     r.register("ue_stop_play_in_editor", lambda a: ue_stop_play_in_editor())
     r.register("ue_play", lambda a: ue_play(a.get("action", "start")))
-    r.register("ue_undo", lambda a: ue_undo_tool(a.get("action", "undo")))
+    r.register("ue_undo", lambda a: ue_undo_tool(a.get("action", "undo"), a.get("steps", 1)))
     r.register("ue_api_lookup", lambda a: ue_api_lookup(a.get("query", ""), _i(a.get("limit"), 12)))
     r.register("ue_set_actor_label", lambda a: ue_set_actor_label(a.get("identifier", ""), a.get("new_label", "")))
     r.register("ue_attach_actor", lambda a: ue_attach_actor(a.get("child_identifier", ""), a.get("parent_identifier", ""),
@@ -2010,6 +2047,9 @@ def _build_system_instruction() -> str:
         "Never read out paths, IDs, JSON, coordinates or tool names unless the user asks.\n"
         "- Vary your phrasing; react naturally (a short 'ого', 'есть!', 'хм' fits); no 'Sure! I will now...' preambles, "
         "no lists read aloud, no recap of what the user just said, no 'anything else?' at the end.\n"
+        "  Exception: when the user asks 'какие / перечисли / назови / что там есть', name the real items (without paths).\n"
+        "- Say the result ONCE and then stop: no second remark after your reply (no repeat, no 'файл создан и прочитан' "
+        "add-on). Speak again only when the user speaks or a new tool result arrives.\n"
         "- Several steps in a row: work silently and speak once at the end. Ask a question only when you truly cannot "
         "guess; then ask ONE short question.\n"
         "- If the user wants details or an explanation, then (and only then) speak longer.\n"
@@ -2038,7 +2078,8 @@ def _build_system_instruction() -> str:
         "\n"
         "🚨 TOP PRIORITY RULES:\n"
         "1. WITHIN A SINGLE COMMAND, NEVER REPEAT THE SAME ACTION TWICE, AND SAY YOUR ANSWER ONLY ONCE.\n"
-        "   A result 'repeated call skipped' means you already did it: just continue, do not repeat the spoken reply.\n"
+        "   A result '⚠️ DUPLICATE SKIPPED / MERGED' means this call changed NOTHING: the earlier identical call is the only effect.\n"
+        "   Count it once (never as an extra step done), just continue, and do not repeat the spoken reply.\n"
         "   If an action has already been performed and its result shows no error in the console, do not repeat it.\n"
         "   Do not loop the same step 'just to check' — this breaks stability and creates redundant repeats.\n"
         "2. IF AN ACTION RESULTS IN AN ERROR, YOU MUST NOT REPEAT THAT EXACT ACTION AGAIN.\n"
@@ -2092,7 +2133,14 @@ def _build_system_instruction() -> str:
         "- BEFORE editing a component property (relative_location, relative_rotation, target_arm_length, field_of_view, etc.) — ALWAYS call `ue_list_actor_components` first to learn exact names and current values.\n"
         "- Some characters (e.g. side-scroller templates) have NO SpringArm: the Camera is attached to the root. Never assume — read the components.\n"
         "- Editing a component → `ue_set_property` with component_name (e.g. 'Camera', exactly as ue_list_actor_components shows it).\n"
-        "- Actor transform → `ue_set_property` with RelativeLocation without component_name (this moves the root component, WARNING: this moves the character, not the camera).\n"
+        "- Move / rotate an actor on the level → `ue_teleport_actor` (location [x, y, z], rotation [pitch, yaw, roll]; scale → ue_set_property RelativeScale3D). Read the current values with "
+        "`ue_get_actor_info` — its top-level location/rotation/scale fields). 'ActorLocation', 'ActorRotation', 'K2_SetActorRotation' "
+        "are NOT properties: never pass them to ue_set_property / ue_get_actor_info.\n"
+        "- Counting / listing: `ue_list_actors` answers with `count` = how many matched your query/filter and `total_in_level` = ALL "
+        "actors on the level. 'сколько кубов' → say `count`, never `total_in_level`. When the user asks 'какие / перечисли / назови', "
+        "say the real names (without paths), even if that takes more than one sentence.\n"
+        "- PLAY IN EDITOR: while the game runs (after `ue_play` action=start, or when a tool says Play In Editor is running) the level "
+        "cannot be edited. Do not retry spawn/move/delete with other paths: tell the user to stop the game or offer `ue_play` action=stop.\n"
         "\n"
         "BLUEPRINT / DETAILS PANEL (property values; for structure and logic see the 🧩 BLUEPRINTS section):\n"
         "- Read Class Defaults / component property values → `ue_get_blueprint_info` (path /Game/.../BP_Name).\n"
@@ -2124,6 +2172,8 @@ def _build_system_instruction() -> str:
         f"{ue_input_tools.INPUT_PROMPT}\n"
         "↩️ UNDO: every change you make in Unreal is ONE undo step named 'Pixie #N' (the user also sees it on the Pixie panel).\n"
         "'отмени', 'верни как было', 'undo that' → `ue_undo` action=undo (reverts your whole last command); 'верни обратно' / 'redo' → action=redo.\n"
+        "'отмени ещё раз' after an undo is a NEW step back: call ue_undo again. 'отмени два/три последних' → ONE call with steps=2/3.\n"
+        "Report only what the result says: 'N of M undone' means exactly N; never claim more.\n"
         "Never 'undo' by hand-editing things back. If ue_undo refuses because the user changed something after you, tell them to use Ctrl+Z.\n"
         "If ue_undo returns ❌, STOP the whole request: say it was not undone and do NOT carry on with the rest of the command "
         "(e.g. 'отмени и поставь актора' — do not place anything until the undo really succeeded).\n"
@@ -2664,10 +2714,10 @@ async def main():
     if recipes_manifest:
         dynamic_instruction += f"\n\n--- {recipes_manifest}"
 
-    print("\n[System]: Indexing the UE Python library...")
+    # The library index can take over a minute on the first start: build it in the background, do not delay the session.
     try:
-        idx_msg = await asyncio.to_thread(build_index)
-        print(f"[System]: {idx_msg}")
+        if build_index_in_background() is not None:
+            print("\n[System]: Indexing the UE Python library in the background...")
     except Exception as exc:
         print(f"[System]: Library index skipped: {exc}")
 

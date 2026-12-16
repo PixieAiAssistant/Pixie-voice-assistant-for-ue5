@@ -30,10 +30,13 @@ PIXIE_BUSY = "pixie:active"   # prefix of the transient lock owners while Pixie'
 
 DEDUP_TOOLS = {
     "open_app", "open_url", "type_text", "execute_terminal_command", "manage_file", "window_control",
-    "ue_spawn_actor", "ue_add_brush", "ue_duplicate_actor", "ue_delete_actor", "ue_undo", "ue_set_property",
+    "ue_spawn_actor", "ue_add_brush", "ue_duplicate_actor", "ue_delete_actor", "ue_set_property",
     "ue_teleport_actor", "ue_attach_actor", "ue_bp_graph_edit", "ue_material_edit", "ue_input", "ue_bp_template",
     "claude_delegate", "ue_load_level", "ue_play", "ue_save_level",
 }
+# Stateful tools: the same arguments twice in a row are two real actions ("undo" + "undo again" = two steps back),
+# so they are never skipped by the time window. Only a re-send of a call that is STILL running is merged.
+INFLIGHT_ONLY_TOOLS = {"ue_undo"}
 DEDUP_WINDOW = 6.0
 UE_DOWN_WINDOW = 12.0   # after "Unreal is not reachable", further UE calls answer at once instead of retrying
 _UE_DOWN_MARKERS = ("ue5 not found", "unreal editor is not running", "connection refused", "connection reset",
@@ -86,8 +89,10 @@ class ToolRouter:
         if not hit or time.monotonic() - hit[0] >= DEDUP_WINDOW:
             return None
         if hit[1].lstrip().startswith("✅"):
-            return ("✅ Already done a second ago: repeated call skipped, nothing was run a second time. "
-                    "Do not repeat the action and do not say the answer again. Previous result: " + hit[1][:300])
+            # Not a ✅: the model must not count a skipped duplicate as one more done step.
+            return ("⚠️ DUPLICATE SKIPPED, NOTHING WAS CHANGED by this call: the identical call already ran a second ago "
+                    "and was not run a second time. That earlier single run is the only effect; do not report it twice "
+                    "and do not repeat the action. Earlier result: " + hit[1][:300])
         if hit[1].lstrip().startswith(("❌", "⛔")):
             return ("❌ This exact call failed a few seconds ago, so it was NOT run again. Do not retry it unchanged: "
                     "tell the user once what went wrong, or change the arguments. Previous result: " + hit[1][:300])
@@ -181,13 +186,13 @@ class ToolRouter:
         dup = self._duplicate(owner, name, args)
         if dup is not None:
             return dup
-        key = self._key(owner, name, args) if name in DEDUP_TOOLS else None
+        key = self._key(owner, name, args) if (name in DEDUP_TOOLS or name in INFLIGHT_ONLY_TOOLS) else None
         running = self._inflight.get(key) if key else None
         if running is not None:
             # The Live model re-sent a call that is still running (typical after a reconnect): wait for it.
             previous = await asyncio.shield(running)
-            return ("✅ This exact call was already running; it was not started twice. Do not repeat the action "
-                    "or the answer. Its result: " + str(previous)[:300])
+            return ("⚠️ DUPLICATE MERGED: this exact call was already running and was not started twice (nothing extra "
+                    "was changed). Do not repeat the action or the answer. The single run's result: " + str(previous)[:300])
         down = self._ue_unreachable(name)
         if down is not None:
             return down

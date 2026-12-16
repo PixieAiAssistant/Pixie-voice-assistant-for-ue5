@@ -70,7 +70,8 @@ class RouterTest(unittest.TestCase):
     def test_dedup(self):
         run(self.r.dispatch("open_app", {"name": "a"}))
         res = run(self.r.dispatch("open_app", {"name": "a"}))
-        self.assertIn("Already done", res)
+        self.assertIn("DUPLICATE SKIPPED", res)
+        self.assertFalse(res.startswith("✅"), "a skipped duplicate is not reported as a new success")
         self.assertIn("✅", run(self.r.dispatch("open_app", {"name": "b"})))
         # A failed call repeated unchanged is not run again (the Live model loops on errors), but says why.
         attempts = []
@@ -83,6 +84,14 @@ class RouterTest(unittest.TestCase):
         self.assertEqual(run(self.r.dispatch("ue_delete_actor", {"n": 2})), "❌ nope", "other arguments do run")
         # Dedup is per owner: Claude may repeat what Pixie just did.
         self.assertEqual(run(self.r.dispatch("open_app", {"name": "a"}, owner="claude:1")), "✅ opened")
+
+    def test_undo_twice_runs_twice(self):  # field test BUG-F1: "undo" + "undo again" within 6 s
+        undos = []
+        self.r.register("ue_undo", lambda a: undos.append(1) or f"✅ Undid step {len(undos)}")
+        first = run(self.r.dispatch("ue_undo", {"action": "undo"}))
+        second = run(self.r.dispatch("ue_undo", {"action": "undo"}))
+        self.assertEqual(len(undos), 2)
+        self.assertEqual((first, second), ("✅ Undid step 1", "✅ Undid step 2"))
 
     def test_blocked_for_pixie(self):
         self.locks.acquire("claude:7", ["ue:level"], "Fix the doors")
