@@ -304,6 +304,11 @@ def tool_resources(name: str, args: dict | None) -> list[str]:
     if name in _ASSET_TOOLS:
         res = [asset_key(str(args.get(k))) for k in _ASSET_TOOLS[name] if str(args.get(k) or "").strip()]
         return res or [EDITOR]
+    if name == "ue_set_material":
+        target = str(args.get("target") or args.get("identifier") or "").strip()
+        if not target:
+            return []
+        return [asset_key(target)] if target.startswith("/") else [LEVEL]
     if name == "ue_run_console":
         cmd = str(args.get("command") or "").lower()
         return [BUILD] if "livecoding" in cmd else []

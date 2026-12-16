@@ -325,6 +325,24 @@ def _load_index() -> dict | None:
         return None
 
 
+def _public_id(path_text: str) -> str:
+    """A short id for search results instead of an absolute C:\\agent gemini\\... path (the model was seeing and
+    repeating local folders). Relative to the app folder or the engine root; the file name as a last resort."""
+    p = Path(path_text)
+    try:
+        return p.resolve().relative_to(Path(_BASE_DIR).resolve()).as_posix()
+    except Exception:
+        pass
+    try:
+        cfg = _load_config()
+        engine_root = str(cfg.get("engine_root") or "")
+        if engine_root:
+            return p.resolve().relative_to(Path(engine_root).resolve()).as_posix()
+    except Exception:
+        pass
+    return p.name
+
+
 def search_library(query: str, limit: int = 6) -> str:
     if not query.strip():
         return "❌ Give a search query (for example: camera, blueprint, sequencer)."
@@ -341,7 +359,7 @@ def search_library(query: str, limit: int = 6) -> str:
     if not results:
         return f"❌ Nothing found for '{query}'. Try: camera, asset, blueprint, subobject, toolset."
     compact = [{
-        "id": r["path"],
+        "id": _public_id(r["path"]),
         "title": r["title"],
         "source": r["source"],
         "summary": r.get("summary", "")[:120],
@@ -365,9 +383,11 @@ def load_snippet(script_id: str, max_chars: int | None = None) -> str:
         if data is None:
             return _STILL_BUILDING
         match = None
-        want = script_id.lower()
+        want = script_id.lower().replace("\\", "/")
         for entry in data.get("entries", []):
-            if want in entry["path"].lower() or want == entry["title"].lower():
+            entry_norm = entry["path"].lower().replace("\\", "/")
+            if (want in entry_norm or want == entry["title"].lower() or entry_norm.endswith("/" + want)
+                    or entry_norm.endswith(want)):
                 match = Path(entry["path"])
                 break
         if match and match.exists():

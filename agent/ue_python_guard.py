@@ -199,20 +199,62 @@ def __members(cls):
 
 q = (query or "").strip()
 result = {"query": q}
+
+def __find_class(token):
+    raw = str(token or "").replace("unreal.", "").strip()
+    if not raw:
+        return None
+    for cand in (raw, raw[:1].upper() + raw[1:]):
+        cls = getattr(unreal, cand, None)
+        if isinstance(cls, type):
+            return cls
+    low = raw.replace("_", "").replace(" ", "").lower()
+    for name in dir(unreal):
+        if name.startswith("_"):
+            continue
+        if name.lower() == low:
+            obj = getattr(unreal, name, None)
+            if isinstance(obj, type):
+                return obj
+    return None
+
+def __class_members(cls, words):
+    hits = []
+    for name in __members(cls):
+        low = name.lower().replace("_", " ")
+        if all(w in low for w in words):
+            hits.append(name)
+    hits.sort(key=len)
+    return hits
+
+_cls = None
+_member_text = ""
 if "." in q:
-    cls_name, member = q.split(".", 1)
-    cls = getattr(unreal, cls_name.replace("unreal.", "").strip(), None)
-    if cls is None:
+    cls_name, _member_text = q.split(".", 1)
+    _cls = __find_class(cls_name)
+    if _cls is None:
         names = [n for n in dir(unreal) if cls_name.lower() in n.lower()][:15]
         result["error"] = "class %s not found. Similar: %s" % (cls_name, ", ".join(names) or "-")
-    else:
-        m = member.strip().lower()
-        hits = [n for n in __members(cls) if m in n.lower()] if m else __members(cls)
-        result["class"] = cls.__name__
-        result["class_doc"] = __doc(cls, 160)
-        result["members"] = [{"name": n, "doc": __doc(getattr(cls, n, None))} for n in hits[:int(limit)]]
-        result["total_members"] = len(hits)
 else:
+    parts = q.replace("_", " ").split()
+    if len(parts) >= 2:
+        # "SkeletalMeshComponent set_material" / "EditorAssetLibrary delete_asset": a Class + method query
+        _cls = __find_class(parts[0])
+        if _cls is not None:
+            _member_text = " ".join(parts[1:])
+
+if _cls is not None:
+    m = _member_text.strip().lower()
+    words = [w for w in m.replace("_", " ").split() if w]
+    all_hits = __class_members(_cls, words) if words else __members(_cls)
+    result["class"] = _cls.__name__
+    result["class_doc"] = __doc(_cls, 160)
+    result["members"] = [{"name": n, "doc": __doc(getattr(_cls, n, None))} for n in all_hits[:int(limit)]]
+    result["total_members"] = len(all_hits)
+    if words and not all_hits:
+        result["note"] = ("No member matches '%s' on %s. Members: %s" % (
+            m, _cls.__name__, ", ".join(__members(_cls)[:25])))
+elif "." not in q:
     words = [w for w in q.lower().replace("_", " ").split() if w]
     def score(name):
         low = name.lower()

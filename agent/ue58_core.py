@@ -54,6 +54,9 @@ def _serialize(value):
         return [round(value.x, 3), round(value.y, 3), round(value.z, 3)]
     if isinstance(value, unreal.Rotator):
         return [round(value.pitch, 3), round(value.yaw, 3), round(value.roll, 3)]
+    _color_cls = getattr(unreal, "Color", None)
+    if _color_cls is not None and isinstance(value, _color_cls):
+        return [int(value.r), int(value.g), int(value.b), int(value.a)]
     if hasattr(value, "get_name"):
         try:
             return value.get_name()
@@ -268,11 +271,144 @@ def _pixie_ambiguous(identifier):
         return []
     return hits if len(hits) > 1 else []
 
+def _pixie_ambiguous_details(identifier):
+    """Actors behind an ambiguous name with the details needed to choose: label, name, class, location."""
+    actor_part, _ = _split_actor_identifier(identifier or "")
+    ident = actor_part.lower().strip()
+    if not ident or ident in ("selection", "selected", "выделенный", "выделение", "выделенное"):
+        return []
+    exact, hits = [], []
+    for actor in _eas().get_all_level_actors():
+        name = actor.get_name().lower()
+        try:
+            raw_label = _safe_label(actor)
+            label = raw_label.lower()
+        except Exception:
+            raw_label, label = "", ""
+        if ident == name or ident == label:
+            exact.append(actor)
+        if ident in name or ident in label:
+            hits.append(actor)
+    chosen = exact if len(exact) > 1 else (hits if not exact and len(hits) > 1 else [])
+    rows = []
+    for actor in chosen[:30]:
+        try:
+            loc = actor.get_actor_location()
+            pos = [round(loc.x, 1), round(loc.y, 1), round(loc.z, 1)]
+        except Exception:
+            pos = None
+        rows.append({
+            "label": _safe_label(actor) or actor.get_name(),
+            "name": actor.get_name(),
+            "class": actor.get_class().get_name() if actor.get_class() else "",
+            "location": pos,
+        })
+    return rows
+
+
 def _pixie_ambiguous_error(identifier, hits):
-    shown = ", ".join(hits[:12]) + (" …" if len(hits) > 12 else "")
+    details = []
+    try:
+        details = _pixie_ambiguous_details(identifier)
+    except Exception:
+        details = []
+    if details:
+        parts = []
+        for d in details[:6]:
+            where = ""
+            if d.get("location"):
+                where = " at %.0f, %.0f, %.0f" % tuple(d["location"])
+            parts.append(f"{d['label']} [{d['class'] or 'actor'}{where}]")
+        shown = "; ".join(parts) + (" …" if len(details) > 6 else "")
+    else:
+        shown = ", ".join(hits[:12]) + (" …" if len(hits) > 12 else "")
     return {"error": f"'{identifier}' matches {len(hits)} actors ({shown}), so nothing was done. Ask the user which one "
-                     "(or use the exact label); for several at once, call the tool once per exact label.",
-            "candidates": hits[:30]}
+                     "or pick by the details above; for several at once, call the tool once per exact name/label "
+                     "(duplicate labels can be made unique with ue_set_actor_label).",
+            "candidates": hits[:30], "candidates_detail": details}
+
+
+def _pixie_not_found(identifier, kind="Actor"):
+    """Error payload for a missing actor plus the closest real names, so the model can recover after undo/rename."""
+    import difflib
+    pool = []
+    try:
+        for actor in _eas().get_all_level_actors():
+            label = _safe_label(actor) or actor.get_name()
+            pool.append(str(label))
+            if actor.get_name() not in pool:
+                pool.append(str(actor.get_name()))
+    except Exception:
+        pass
+    wanted = str(identifier or "").strip()
+    close = []
+    if wanted and pool:
+        close = difflib.get_close_matches(wanted, pool, n=6, cutoff=0.45)
+        low = wanted.lower()
+        for name in pool:
+            if name and (low in name.lower() or name.lower() in low) and name not in close:
+                close.append(name)
+        close = close[:8]
+    res = {"error": PIXIE_PIE_ERROR if _pixie_in_pie() else f"{kind} not found", "identifier": identifier}
+    if pool:
+        res["available"] = pool[:10]
+    if close:
+        res["similar"] = close
+        res["hint"] = ("No actor has this exact name/label (it may have been renamed or its label reverted by undo). "
+                       "Use an exact name from 'similar'/'available' or ue_list_actors; call the tool once per actor.")
+    else:
+        res["hint"] = ("No close names on this level. Real labels here: " + ", ".join(pool[:8]) + "."
+                       if pool else "No actors on this level.")
+    return res
+
+
+def _pixie_template_character_mesh():
+    """(skeletal_mesh_asset, anim_class) of the project's default character, for new Character Blueprints.
+    Without a mesh a fresh Character Blueprint is invisible in the level, which made 'create a hero' pointless."""
+    candidates = []
+    try:
+        world = _get_editor_world()
+        ws = world.get_world_settings() if world else None
+        gm = ws.get_editor_property("default_game_mode") if ws else None
+        if gm:
+            gm_cdo = unreal.get_default_object(gm)
+            pawn_cls = gm_cdo.get_editor_property("default_pawn_class")
+            if pawn_cls is not None:
+                pawn_cdo = unreal.get_default_object(pawn_cls)
+                if pawn_cdo is not None:
+                    candidates.append(pawn_cdo)
+    except Exception:
+        pass
+    if not candidates:
+        try:
+            reg = unreal.AssetRegistryHelpers.get_asset_registry()
+            for data in reg.get_assets(unreal.ARFilter(package_paths=["/Game"], recursive_paths=True)):
+                if str(data.asset_name).lower() in ("bp_thirdpersoncharacter", "bp_firstpersoncharacter"):
+                    asset = _pixie_load(str(data.package_name) + "." + str(data.asset_name))
+                    cdo = _get_blueprint_cdo(asset) if asset else None
+                    if cdo is not None:
+                        candidates.append(cdo)
+                    break
+        except Exception:
+            pass
+    for cdo in candidates:
+        try:
+            comps = list(cdo.get_components_by_class(unreal.SkeletalMeshComponent))
+            if not comps:
+                continue
+            comp = comps[0]
+            mesh = comp.get_editor_property("skeletal_mesh_asset")
+            if mesh is None:
+                continue
+            anim = None
+            try:
+                anim = comp.get_editor_property("anim_class")
+            except Exception:
+                anim = None
+            return mesh, anim
+        except Exception:
+            continue
+    return None, None
 
 def _get_blueprint_for_actor(actor):
     try:
@@ -362,18 +498,52 @@ def _find_component(owner, component_name="", component_class=None):
             return comp, display
     return None, None
 
+def _pixie_special_prop(obj, prop):
+    """ActorLabel/FolderPath are methods, not UPROPERTYs: reading them as a property always failed with an
+    <error: ...> string that littered every ue_get_actor_info reply. Returns (handled, value)."""
+    key = _normalize_prop_name(str(prop or "").strip()).lower()
+    _actor_cls = getattr(unreal, "Actor", None)
+    _is_actor = _actor_cls is not None and isinstance(obj, _actor_cls)
+    if key in ("actor_label", "actorlabel", "label"):
+        return True, _serialize(_safe_label(obj)) if _is_actor else None
+    if key in ("folder_path", "folderpath"):
+        if _is_actor:
+            for attr in ("get_folder_path",):
+                fn = getattr(obj, attr, None)
+                if fn is not None:
+                    try:
+                        return True, _serialize(fn())
+                    except Exception:
+                        pass
+            try:
+                return True, _serialize(obj.get_editor_property("folder_path"))
+            except Exception:
+                return True, ""
+        return True, None
+    return False, None
+
 def _toolset_get_properties(obj, properties):
     """Returns a dict (parsed from ToolsetLibrary JSON string)."""
+    result = {}
+    remaining = []
+    for prop in properties:
+        handled, value = _pixie_special_prop(obj, prop)
+        if handled:
+            result[prop] = value
+        else:
+            remaining.append(prop)
+    if not remaining:
+        return result
     if hasattr(unreal, "ToolsetLibrary"):
         try:
-            raw = unreal.ToolsetLibrary.get_object_properties(obj, [_normalize_prop_name(p) for p in properties])
-            if isinstance(raw, str):
-                return json.loads(raw)
-            return raw if isinstance(raw, dict) else {}
+            raw = unreal.ToolsetLibrary.get_object_properties(obj, [_normalize_prop_name(p) for p in remaining])
+            data = json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
+            if isinstance(data, dict) and data:
+                data.update(result)
+                return data
         except Exception:
             pass
-    result = {}
-    for prop in properties:
+    for prop in remaining:
         snaked = _normalize_prop_name(prop)
         try:
             result[prop] = _serialize(obj.get_editor_property(snaked))
@@ -381,18 +551,49 @@ def _toolset_get_properties(obj, properties):
             result[prop] = f"<error: {exc}>"
     return result
 
+def _pixie_struct_kind(obj, prop):
+    """Name of the typed struct a property holds (Color, Vector, Rotator, LinearColor) or None."""
+    try:
+        name = _resolve_prop_name(obj, prop)
+        current = obj.get_editor_property(name)
+    except Exception:
+        return None
+    for cls_name in ("Color", "Vector", "Rotator", "LinearColor"):
+        cls = getattr(unreal, cls_name, None)
+        if cls is not None and isinstance(current, cls):
+            return cls_name
+    return None
+
 def _toolset_set_properties(obj, values_json):
+    data = _parse_value(values_json)
+    handled = set()
+    if isinstance(data, dict):
+        # unreal.ToolsetLibrary.set_object_properties returns success but silently zeroes FColor
+        # (LightColor [255, 200, 100] came back as [0, 0, 0]) and has no type info for structs.
+        # Typed struct values go through _apply_property, which converts by type and verifies by reading back.
+        special = [k for k in data if _pixie_struct_kind(obj, k) is not None]
+        if special:
+            obj.modify()
+            for key in special:
+                val = data[key]
+                _apply_property(obj, key, json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else str(val))
+                handled.add(key)
+            rest = {k: v for k, v in data.items() if k not in handled}
+            if not rest:
+                return True
+            values_json = json.dumps(rest, ensure_ascii=False)
     if hasattr(unreal, "ToolsetLibrary"):
         try:
             obj.modify()
             return unreal.ToolsetLibrary.set_object_properties(obj, values_json)
         except Exception:
             pass
-    data = _parse_value(values_json)
     if not isinstance(data, dict):
         return False
     obj.modify()
     for key, val in data.items():
+        if key in handled:
+            continue
         snaked = _normalize_prop_name(key)
         _apply_property(obj, snaked, json.dumps(val) if isinstance(val, (dict, list)) else str(val))
     return True
@@ -416,7 +617,76 @@ def _resolve_prop_name(obj, prop):
     names = [n for n in dir(obj) if not n.startswith("_")]
     close = difflib.get_close_matches(snake, names, 6, 0.5)
     hint = (" Similar: " + ", ".join(close)) if close else ""
+    if "material" in snake:
+        hint += (" Material slots are not a plain property: use ue_set_material(target=..., material_path=..., "
+                 "component_name=optional) for an actor or a Blueprint component.")
     raise Exception(f"{obj.get_class().get_name()}: no property '{prop}'.{hint}")
+
+def _pixie_color_from_raw(value):
+    """[r, g, b(, a)] 0..255 (or 0..1 normalized) -> unreal.Color (FColor); None when it is not a colour."""
+    if not isinstance(value, (list, tuple)) or len(value) < 3:
+        return None
+    try:
+        nums = [float(v) for v in value[:4]]
+    except (TypeError, ValueError):
+        return None
+    if max(nums[:3]) <= 1.0 and max(nums[:3]) > 0.0:
+        nums = [v * 255.0 for v in nums]
+    rgb = [max(0, min(255, int(round(v)))) for v in nums[:3]]
+    alpha = max(0, min(255, int(round(nums[3])))) if len(nums) > 3 else 255
+    return unreal.Color(r=rgb[0], g=rgb[1], b=rgb[2], a=alpha)
+
+
+def _pixie_verify_struct(prop, want, got):
+    """Raises when UE kept something other than what was asked (silent corruption used to report ✅)."""
+    color_cls = getattr(unreal, "Color", None)
+    vector_cls = getattr(unreal, "Vector", None)
+    rotator_cls = getattr(unreal, "Rotator", None)
+    linear_cls = getattr(unreal, "LinearColor", None)
+    if color_cls is not None and isinstance(want, color_cls) and isinstance(got, color_cls):
+        if [int(want.r), int(want.g), int(want.b)] != [int(got.r), int(got.g), int(got.b)]:
+            raise RuntimeError(f"{prop}: Unreal kept [{got.r},{got.g},{got.b}] instead of [{want.r},{want.g},{want.b}]")
+    elif vector_cls is not None and isinstance(want, vector_cls) and isinstance(got, vector_cls):
+        if any(abs(a - b) > 0.01 for a, b in ((want.x, got.x), (want.y, got.y), (want.z, got.z))):
+            raise RuntimeError(f"{prop}: Unreal kept [{got.x:.2f},{got.y:.2f},{got.z:.2f}] instead of the requested value")
+    elif rotator_cls is not None and isinstance(want, rotator_cls) and isinstance(got, rotator_cls):
+        if any(abs(a - b) > 0.01 for a, b in ((want.pitch, got.pitch), (want.yaw, got.yaw), (want.roll, got.roll))):
+            raise RuntimeError(f"{prop}: Unreal kept pitch={got.pitch:.2f} yaw={got.yaw:.2f} roll={got.roll:.2f} instead of the requested rotation")
+    elif linear_cls is not None and isinstance(want, linear_cls) and isinstance(got, linear_cls):
+        if any(abs(a - b) > 0.005 for a, b in ((want.r, got.r), (want.g, got.g), (want.b, got.b), (want.a, got.a))):
+            raise RuntimeError(f"{prop}: Unreal kept [{got.r:.3f},{got.g:.3f},{got.b:.3f}] instead of the requested colour")
+
+
+def _pixie_asset_for_property(raw, current):
+    """'/Game/.../Asset' string for an object/class property (mesh, anim class...) -> the loaded object; else None."""
+    text = str(raw or "").strip()
+    if not text.startswith("/"):
+        return None
+    try:
+        asset = _pixie_load(text)
+    except Exception:
+        return None
+    if asset is None:
+        return None
+    obj_cls = getattr(unreal, "Object", None)
+    class_cls = getattr(unreal, "Class", None)
+    if isinstance(asset, unreal.Blueprint):
+        try:
+            asset = asset.generated_class()
+        except Exception:
+            pass
+    if current is None:
+        return asset
+    try:
+        if class_cls is not None and isinstance(current, class_cls):
+            return asset if isinstance(asset, class_cls) else None
+        if obj_cls is not None and isinstance(current, obj_cls):
+            if class_cls is not None and isinstance(asset, class_cls):
+                return asset
+            return asset if isinstance(asset, type(current)) else None
+    except Exception:
+        return None
+    return None
 
 def _apply_property(obj, prop, raw_value):
     prop = _resolve_prop_name(obj, prop)
@@ -426,19 +696,55 @@ def _apply_property(obj, prop, raw_value):
         current = obj.get_editor_property(prop)
     except Exception:
         current = None
-    if isinstance(current, unreal.Vector):
-        vals = _parse_value(raw_value)
+    color_cls = getattr(unreal, "Color", None)
+    linear_cls = getattr(unreal, "LinearColor", None)
+    if color_cls is not None and isinstance(current, color_cls):
+        vals = value
+        if isinstance(vals, dict):
+            low = {str(k).lower(): v for k, v in vals.items()}
+            if all(k in low for k in ("r", "g", "b")):
+                vals = [low["r"], low["g"], low["b"], low.get("a", 255)]
+        elif isinstance(vals, str):
+            named = re.findall(r"([rgba])\\s*[=:]\\s*(-?[0-9.]+)", vals.lower())
+            if named:
+                data = {k: float(v) for k, v in named}
+                if all(k in data for k in ("r", "g", "b")):
+                    vals = [data["r"], data["g"], data["b"], data.get("a", 255)]
+        colored = _pixie_color_from_raw(vals)
+        if colored is None:
+            raise Exception(f"{prop} is a colour (FColor): give [r, g, b] 0-255, e.g. [255, 200, 100] for warm light; got {raw_value!r}")
+        value = colored
+    elif isinstance(current, unreal.Vector):
+        vals = _pixie_vec3(raw_value, "vector")
+        if vals is None:
+            raise Exception(f"{prop} expects [x, y, z], got {raw_value!r}")
         value = unreal.Vector(float(vals[0]), float(vals[1]), float(vals[2]))
     elif isinstance(current, unreal.Rotator):
-        vals = _parse_value(raw_value)
+        vals = _pixie_vec3(raw_value, "rotator")
+        if vals is None:
+            raise Exception(f"{prop} expects [pitch, yaw, roll], got {raw_value!r}")
         # Positionally unreal.Rotator is (roll, pitch, yaw); Pixie writes [pitch, yaw, roll] everywhere.
         value = unreal.Rotator(pitch=float(vals[0]), yaw=float(vals[1]), roll=float(vals[2]))
-    elif isinstance(current, unreal.LinearColor) and isinstance(value, (list, tuple)) and len(value) >= 3:
+    elif linear_cls is not None and isinstance(current, linear_cls) and isinstance(value, (list, tuple)) and len(value) >= 3:
         alpha = float(value[3]) if len(value) > 3 else 1.0
         value = unreal.LinearColor(float(value[0]), float(value[1]), float(value[2]), alpha)
+    else:
+        coerced = _pixie_asset_for_property(value, current)
+        if coerced is not None:
+            value = coerced
     obj.modify()
-    obj.set_editor_property(prop, value)
-    return obj.get_editor_property(prop)
+    try:
+        obj.set_editor_property(prop, value)
+    except TypeError as exc:
+        if "material" in prop.lower():
+            raise Exception(f"{prop}: {exc}. Material slots are not a plain property: use ue_set_material("
+                            "target=..., material_path=..., component_name=optional) instead.")
+        raise
+    actual = obj.get_editor_property(prop)
+    _pixie_verify_struct(prop, value, actual)
+    return actual
+
+
 
 def _component_snapshot(comp, display=None):
     row = {

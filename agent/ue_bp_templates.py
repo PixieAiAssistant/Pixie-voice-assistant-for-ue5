@@ -28,6 +28,7 @@ class Plan:
     ops: list[dict] = field(default_factory=list)
     graph: str = "EventGraph"
     needs_component: str = ""                    # template needs this existing component (checked first)
+    applied: dict = field(default_factory=dict)  # the values actually used (echoed in the reply)
 
 
 def _num(args: dict, key: str, default: float) -> float:
@@ -41,6 +42,99 @@ def _num(args: dict, key: str, default: float) -> float:
 def _str(args: dict, key: str, default: str = "") -> str:
     value = args.get(key, default)
     return default if value is None else str(value).strip() or default
+
+
+# Every template lists its real params plus the aliases models naturally invent ("message" for text,
+# "rotation_speed" for the rotator). Unknown params are refused BEFORE anything is touched: silently falling back
+# to defaults printed "Hello from Pixie!" when the user asked for «Я на месте!».
+_PARAM_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
+    "fall_damage": {
+        "min_height_m": ("min_height_m", "min_height", "height_m", "height", "высота", "высота_м"),
+        "damage_per_meter": ("damage_per_meter", "damage", "per_meter", "damage_per_m", "урон"),
+        "damage_mode": ("damage_mode", "mode", "режим"),
+        "health_variable": ("health_variable", "health_var", "health", "переменная_здоровья"),
+        "max_health": ("max_health", "max_hp", "hp", "здоровье"),
+        "print_debug": ("print_debug", "debug", "print", "печать"),
+    },
+    "health_system": {
+        "max_health": ("max_health", "max_hp", "hp", "health", "здоровье"),
+        "destroy_on_death": ("destroy_on_death", "destroy", "уничтожить"),
+    },
+    "damage_zone": {
+        "damage": ("damage", "damage_amount", "урон"),
+        "component_name": ("component_name", "component", "name", "имя"),
+        "box_extent": ("box_extent", "extent", "size", "размер"),
+    },
+    "rotator": {
+        "speed_deg_per_sec": ("speed_deg_per_sec", "speed", "degrees_per_sec", "deg_per_sec", "rotation_speed",
+                              "angular_speed", "скорость", "скорость_вращения"),
+        "axis": ("axis", "ось"),
+    },
+    "key_toggle_visibility": {
+        "key": ("key", "input_key", "клавиша", "кнопка"),
+        "component_name": ("component_name", "component", "target", "имя"),
+    },
+    "print_message": {
+        "text": ("text", "message", "msg", "string", "text_to_print", "сообщение", "текст"),
+    },
+}
+_AXIS_NAMES = ("roll", "pitch", "yaw")   # [x, y, z] vector -> UE rotation axis (Z is up = yaw)
+
+
+def _pkey(name: Any) -> str:
+    text = str(name or "").strip().lower().replace("-", "_").replace(" ", "_")
+    return text.replace("ё", "е")
+
+
+def _normalize_rotator_speed(params: dict) -> dict:
+    """rotation_speed may be a number (deg/s), [x, y, z]/[pitch, yaw, roll] vector or {axis: deg}."""
+    speed = params.get("speed_deg_per_sec")
+    axis = str(params.get("axis") or "").strip().lower()
+    if isinstance(speed, dict):
+        low = {str(k).lower(): v for k, v in speed.items()}
+        if "axis" in low:
+            axis = axis or str(low["axis"]).lower()
+        for name in ("yaw", "pitch", "roll"):
+            if name in low:
+                try:
+                    params["speed_deg_per_sec"] = float(low[name])
+                except (TypeError, ValueError):
+                    pass
+                axis = axis or name
+                break
+    elif isinstance(speed, (list, tuple)) and len(speed) == 3:
+        try:
+            comps = [float(v) for v in speed]
+        except (TypeError, ValueError):
+            comps = []
+        if comps:
+            idx = max(range(3), key=lambda i: abs(comps[i]))
+            params["speed_deg_per_sec"] = abs(comps[idx])
+            axis = axis or _AXIS_NAMES[idx]
+    if axis in ("pitch", "yaw", "roll"):
+        params["axis"] = axis
+    return params
+
+
+def _normalize_params(template: str, params: dict) -> tuple[dict, list[str], dict]:
+    """(canonical params, unknown keys, {given: canonical} for aliases actually used)."""
+    aliases = _PARAM_ALIASES.get(template, {})
+    lookup = {}
+    for canonical, names in aliases.items():
+        for alias in names:
+            lookup[_pkey(alias)] = canonical
+    out, unknown, renamed = {}, [], {}
+    for key, value in params.items():
+        canonical = lookup.get(_pkey(key))
+        if canonical is None:
+            unknown.append(str(key))
+            continue
+        out[canonical] = value
+        if _pkey(key) != _pkey(canonical):
+            renamed[str(key)] = canonical
+    if template == "rotator":
+        out = _normalize_rotator_speed(out)
+    return out, unknown, renamed
 
 
 def _var(name, vtype="float", default=None, category="Pixie", editable=True) -> dict:
@@ -129,6 +223,7 @@ def fall_damage(args: dict) -> Plan:
     if str(args.get("print_debug", True)).strip().lower() not in ("false", "0", "no", "off"):
         ops += [add("pr", "call_function", (1600, 600), function="KismetSystemLibrary.PrintString",
                     pins={"InString": "Fall damage!"}), link(last, "pr.execute")]
+    plan.applied = {"min_height_m": min_m, "damage_per_meter": per_m, "damage_mode": mode}
     plan.ops = ops
     return plan
 
@@ -159,6 +254,7 @@ def health_system(args: dict) -> Plan:
     ]
     if destroy:
         ops += [add("ds", "call_function", (1420, 0), function="Actor.K2_DestroyActor"), link("pr.then", "ds.execute")]
+    plan.applied = {"max_health": max_hp, "destroy_on_death": destroy}
     plan.ops = ops
     return plan
 
@@ -183,6 +279,7 @@ def damage_zone(args: dict) -> Plan:
         add("apply", "call_function", (360, 0), function="GameplayStatics.ApplyDamage", pins={"BaseDamage": damage}),
         link("ov.then", "apply.execute"), link("ov.OtherActor", "apply.DamagedActor"), link("me.self", "apply.DamageCauser"),
     ]
+    plan.applied = {"damage": damage, "component_name": comp, "box_extent": extent}
     return plan
 
 
@@ -193,6 +290,7 @@ def rotator(args: dict) -> Plan:
     pin = {"yaw": "Yaw", "pitch": "Pitch", "roll": "Roll"}.get(axis, "Yaw")
     plan = Plan(title=f"the actor rotates around its {pin} axis at {speed:g}°/s (RotationSpeed is editable per instance)",
                 variables=[_var("RotationSpeed", "float", speed, "Rotation")])
+    plan.applied = {"speed_deg_per_sec": speed, "axis": pin.lower()}
     plan.ops = [
         add("tk", "event", (0, 0), event="Tick"),
         add("spd", "variable_get", (0, 220), variable="RotationSpeed"),
@@ -211,6 +309,7 @@ def key_toggle_visibility(args: dict) -> Plan:
     comp = _str(args, "component_name")
     plan = Plan(title=f"pressing {key} toggles the visibility of {comp or 'the light component'} (input is enabled on BeginPlay)",
                 needs_component=comp or "*light*")
+    plan.applied = {"key": key, "component_name": comp or "(light component of the Blueprint)"}
     plan.ops = [
         add("bp", "event", (0, 0), event="BeginPlay"),
         add("pc", "call_function", (0, 200), function="GameplayStatics.GetPlayerController", pins={"PlayerIndex": 0}),
@@ -228,6 +327,7 @@ def print_message(args: dict) -> Plan:
     """Prints a message on screen when the game starts (quick check that logic works)."""
     text = _str(args, "text", "Hello from Pixie!")
     plan = Plan(title=f"when the game starts it prints \"{text}\" on screen")
+    plan.applied = {"text": text}
     plan.ops = [
         add("bp", "event", (0, 0), event="BeginPlay"),
         add("pr", "call_function", (300, 0), function="KismetSystemLibrary.PrintString", pins={"InString": text}),
@@ -291,7 +391,15 @@ def ue_bp_template(args: dict, tools: Any = None) -> str:
             params = json.loads(params) if params.strip() else {}
         except json.JSONDecodeError:
             return "❌ params must be a JSON object, e.g. {\"min_height_m\": 5}."
-    plan = TEMPLATES[name][0](dict(params))
+    if not isinstance(params, dict):
+        return "❌ params must be a JSON object, e.g. {\"min_height_m\": 5}."
+    clean_params, unknown, renamed = _normalize_params(name, dict(params))
+    if unknown:
+        allowed = ", ".join(sorted(_PARAM_ALIASES.get(name, {})))
+        return (f"❌ Template '{name}' not applied (nothing was changed): unknown parameter(s) {', '.join(unknown)}. "
+                f"Allowed params: {allowed or '(none)'} — common aliases like 'message' -> text and 'rotation_speed' "
+                "are accepted. Call ue_bp_template template=list to see them.")
+    plan = TEMPLATES[name][0](clean_params)
 
     desc = tools.ue_bp_describe({"blueprint_path": bp})
     if _failed(desc):
@@ -364,6 +472,10 @@ def ue_bp_template(args: dict, tools: Any = None) -> str:
     if created_comps:
         added.append("components " + ", ".join(created_comps))
     extra = f" Added {'; '.join(added)}." if added else ""
+    if plan.applied:
+        extra += " Params used: " + ", ".join(f"{k}={v}" for k, v in plan.applied.items()) + "."
+    if renamed:
+        extra += " Understood: " + ", ".join(f"{k} -> {v}" for k, v in renamed.items()) + "."
     if warnings:
         extra += " Not set: " + "; ".join(warnings) + "."
     if "not compile" in res.lower() or "does not compile" in res.lower():

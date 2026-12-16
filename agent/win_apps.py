@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import time
 import urllib.parse
 from ctypes import wintypes
@@ -152,19 +153,83 @@ def force_foreground(hwnd) -> bool:
     return user32.GetForegroundWindow() == hwnd
 
 
+# Windows Pixie opened (query/app name -> hwnd, title). A localized UWP app has a Russian title («Калькулятор»)
+# while the model asks for 'Calculator'; remembering the window it just opened makes focus/type/close find it.
+_recent_windows: dict[str, tuple[float, int, str]] = {}
+_APP_FRAME_HOSTS = ("applicationframehost.exe", "applicationframehost")
+_WEB_MARKERS = re.compile(r"\b(web|веб|online|онлайн|site|сайт)\b", re.IGNORECASE)
+
+
+def _window_alive(hwnd) -> bool:
+    try:
+        return bool(hwnd) and bool(user32.IsWindow(hwnd)) and bool(user32.IsWindowVisible(hwnd))
+    except Exception:
+        return False
+
+
+def _remember_window(name: str, hwnd, title: str) -> None:
+    key = _norm(name)
+    if key and hwnd:
+        _recent_windows[key] = (time.time(), int(hwnd), title or "")
+
+
+def _uwp_child_pid(hwnd) -> int:
+    """UWP apps (Calculator, Notepad, Photos) live inside ApplicationFrameHost.exe; the real process is the
+    CoreWindow child. Without this, the exe of a UWP window looked like 'ApplicationFrameHost.exe'."""
+    found: list[int] = []
+    proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    def handler(child, _):
+        try:
+            if _class(child) == "Windows.UI.Core.CoreWindow":
+                pid = _pid(child)
+                if pid:
+                    found.append(pid)
+                    return False
+        except Exception:
+            pass
+        return True
+
+    try:
+        user32.EnumChildWindows(hwnd, proc(handler), 0)
+    except Exception:
+        pass
+    return found[0] if found else 0
+
+
+def window_pid(hwnd) -> int:
+    """The PID of the real app behind a window (UWP child process instead of ApplicationFrameHost)."""
+    pid = _pid(hwnd)
+    try:
+        exe = _exe(pid).lower()
+    except Exception:
+        exe = ""
+    if not exe or exe in _APP_FRAME_HOSTS:
+        child = _uwp_child_pid(hwnd)
+        if child:
+            return child
+    return pid
+
+
 def find_window(title_part: str) -> tuple[int, str] | None:
-    """Window by part of its title, or by its program name (e.g. 'notepad' → 'Безымянный — Блокнот')."""
-    needle = title_part.strip().lower()
+    """Window by part of its title, by its program/exe name, or the window Pixie opened for this app a minute ago."""
+    needle = (title_part or "").strip().lower()
     if not needle:
         return None
+    now = time.time()
+    for key in {_norm(title_part), needle}:
+        hit = _recent_windows.get(key)
+        if hit and now - hit[0] < 1800 and _window_alive(hit[1]):
+            return hit[1], _title(hit[1]) or hit[2]
     windows = top_windows()
     for hwnd, title in windows:
         if needle in title.lower():
             return hwnd, title
-    key = _norm(needle)
+    keys = _variants(title_part)
     for hwnd, title in windows:
-        exe = _norm(_exe(_pid(hwnd)).rsplit(".", 1)[0])
-        if exe and (key == exe or key in exe or exe in key):
+        pid = window_pid(hwnd)
+        exe = _norm(_exe(pid).rsplit(".", 1)[0]) if pid else ""
+        if exe and any(k == exe or k in exe or exe in k for k in keys):
             return hwnd, title
     return None
 
@@ -203,8 +268,6 @@ def _shortcut_apps() -> list[dict]:
         try:
             for item in folder.glob("*.lnk"):
                 apps.append({"name": item.stem, "target": str(item)})
-            for item in folder.glob("*.url"):
-                apps.append({"name": item.stem, "target": str(item)})
         except Exception:
             continue
     return apps
@@ -228,7 +291,10 @@ def installed_apps(refresh: bool = False) -> list[dict]:
         for item in data:
             name, app_id = item.get("Name") or "", item.get("AppID") or ""
             if name and app_id:
-                apps.append({"name": name, "app_id": app_id})
+                entry = {"name": name, "app_id": app_id}
+                if re.match(r"^[a-z][a-z0-9+.-]*://", app_id, re.IGNORECASE):
+                    entry["web"] = True   # a Start-menu website entry, not a program
+                apps.append(entry)
     except Exception as exc:
         logger.warning("Get-StartApps failed: %s", exc)
     apps.extend(_shortcut_apps())
@@ -236,18 +302,65 @@ def installed_apps(refresh: bool = False) -> list[dict]:
     return apps
 
 
-_NOISE = ("uninstall", "удал", "readme", "help", "справк", "website", "веб-сайт", "documentation", "release notes")
+_NOISE = ("uninstall", "удал", "readme", "help", "справк", "website", "web site", "веб-сайт", "documentation",
+          "release notes", "faq", "часто задаваемые")
+
+# Common ways users/models name programs (including Russian), mapped to the real installed-app names.
+_ALIASES: dict[str, tuple[str, ...]] = {
+    "проводник": ("File Explorer", "explorer"), "provodnik": ("File Explorer", "explorer"),
+    "explorer": ("File Explorer", "explorer"),
+    "настройки": ("Settings",), "параметры": ("Settings",), "nastroyki": ("Settings",),
+    "диспетчер задач": ("Task Manager",), "task manager": ("Task Manager",), "taskmgr": ("Task Manager",),
+    "командная строка": ("Command Prompt",), "cmd": ("Command Prompt",), "command prompt": ("Command Prompt",),
+    "терминал": ("Terminal",), "terminal": ("Terminal",),
+    "vs code": ("Visual Studio Code", "Visual Studio Code"), "vscode": ("Visual Studio Code",),
+    "вс код": ("Visual Studio Code",), "vs code insiders": ("Visual Studio Code Insiders",),
+    "хром": ("Google Chrome", "Chrome"), "chrome": ("Google Chrome", "Chrome"),
+    "google chrome": ("Google Chrome", "Chrome"), "гугл хром": ("Google Chrome", "Chrome"),
+    "фаерфокс": ("Mozilla Firefox", "Firefox"), "firefox": ("Mozilla Firefox", "Firefox"),
+    "телеграм": ("Telegram", "Telegram Desktop"), "telegram": ("Telegram", "Telegram Desktop"),
+    "тг": ("Telegram", "Telegram Desktop"),
+    "дискорд": ("Discord",), "discord": ("Discord",),
+    "стим": ("Steam",), "steam": ("Steam",),
+    "блокнот": ("Notepad", "Блокнот"), "notepad": ("Notepad",),
+    "калькулятор": ("Calculator", "Калькулятор"), "calculator": ("Calculator",),
+    "ножницы": ("Snipping Tool", "ScreenSketch"), "snipping tool": ("Snipping Tool", "ScreenSketch"),
+    "фотографии": ("Photos",), "photos": ("Photos",),
+    "погода": ("Weather",), "weather": ("Weather",),
+    "панель управления": ("Control Panel",), "control panel": ("Control Panel",),
+    "ворд": ("Microsoft Word", "Word"), "word": ("Microsoft Word", "Word"),
+    "эксель": ("Microsoft Excel", "Excel"), "excel": ("Microsoft Excel", "Excel"),
+    "обсидиан": ("Obsidian",), "obsidian": ("Obsidian",),
+    "фотошоп": ("Adobe Photoshop",), "photoshop": ("Adobe Photoshop",),
+}
+
+
+def _alias_targets(query: str) -> list[str]:
+    q = _norm(query)
+    out: list[str] = []
+    if not q:
+        return out
+    for key, targets in _ALIASES.items():
+        if q == _norm(key):
+            for target in targets:
+                if target not in out:
+                    out.append(target)
+    return out
 
 
 def match_apps(query: str, apps: list[dict] | None = None) -> list[tuple[float, dict]]:
     apps = installed_apps() if apps is None else apps
-    q_variants = _variants(query)
+    q_variants = set(_variants(query))
+    for target in _alias_targets(query):
+        q_variants |= _variants(target)
     noisy_query = any(n in query.lower() for n in _NOISE)
     scored = []
     for app in apps:
         name = app["name"]
         if not noisy_query and any(n in name.lower() for n in _NOISE):
             continue
+        if app.get("web") and not noisy_query:
+            continue   # a website shortcut in the Start menu is never "the installed program"
         best = 0.0
         for q in q_variants:
             for n in _variants(name):
@@ -284,7 +397,7 @@ def _launch(app: dict) -> None:
 
 def _wait_window(before: set[int], name: str, timeout: float = 12.0) -> tuple[int, str] | None:
     deadline = time.monotonic() + timeout
-    key = _norm(name)
+    keys = _variants(name)
     while time.monotonic() < deadline:
         time.sleep(0.3)
         for hwnd, title in top_windows():
@@ -293,8 +406,10 @@ def _wait_window(before: set[int], name: str, timeout: float = 12.0) -> tuple[in
         # The app was already running and just re-activated its existing window.
         fg = user32.GetForegroundWindow()
         if fg and _pid(fg) != os.getpid():
-            title, exe = _title(fg), _norm(_exe(_pid(fg)).rsplit(".", 1)[0])
-            if title and (key in _norm(title) or (exe and (exe in key or key in exe))):
+            title = _title(fg)
+            pid = window_pid(fg)
+            exe = _norm(_exe(pid).rsplit(".", 1)[0]) if pid else ""
+            if title and any(k in _norm(title) or (exe and (exe in k or k in exe)) for k in keys):
                 return fg, title
     return None
 
@@ -303,13 +418,18 @@ def open_app(name: str) -> str:
     name = (name or "").strip()
     if not name:
         return "❌ Give the program name."
+    if _WEB_MARKERS.search(name):
+        # "открой дискорд веб": this is a website request, not a desktop program (never fall back to a browser here).
+        return (f"❌ «{name}» is a web-version request, so no desktop program was launched and no browser was opened. "
+                "For a website use open_url (for example https://web.telegram.org or https://discord.com/app).")
     matches = match_apps(name)
     if not matches or matches[0][0] < 0.75:
         matches = match_apps(name, installed_apps(refresh=True))
     if not matches or matches[0][0] < 0.75:
         near = ", ".join(a["name"] for _, a in matches[:5]) or "—"
         return (f"❌ Program «{name}» was not found among installed apps (Start menu and desktop shortcuts). "
-                f"Similar: {near}. Do not open a website yourself: ask the user whether to open the web version.")
+                f"Similar: {near}. Do NOT open a website or browser yourself: tell the user the desktop program is not "
+                "installed and ASK whether to open the web version (then use open_url).")
     app = matches[0][1]
     before = {hwnd for hwnd, _ in top_windows()}
     try:
@@ -321,6 +441,8 @@ def open_app(name: str) -> str:
         return (f"✅ «{app['name']}» started, but its window has not appeared yet (the program may still be loading "
                 "or went to the tray). Call focus_window before typing.")
     hwnd, title = hit
+    _remember_window(app["name"], hwnd, title)
+    _remember_window(name, hwnd, title)
     if force_foreground(hwnd):
         return f"✅ Opened «{app['name']}», active window «{title}»: you can type right away."
     return f"✅ Opened «{app['name']}» (window «{title}»), but Windows did not let it become active."
@@ -345,3 +467,183 @@ def open_url(url: str) -> str:
     except Exception as exc:
         return f"❌ Could not open {url}: {exc}"
     return f"✅ Opened in the default browser, in a new tab: {url}"
+
+
+# ---------------------------------------------------------------------------
+# Closing apps (verified)
+# ---------------------------------------------------------------------------
+
+def _windows_matching(name: str) -> list[tuple[int, str, int, str]]:
+    """[(hwnd, title, pid, exe)] of visible windows whose title or program name matches."""
+    needle = (name or "").strip().lower()
+    if not needle:
+        return []
+    keys = _variants(name)
+    hits: list[tuple[int, str, int, str]] = []
+    seen: set[int] = set()
+    for hwnd, title in top_windows():
+        pid = window_pid(hwnd)
+        exe_stem = _exe(pid).rsplit(".", 1)[0] if pid else ""
+        exe = _norm(exe_stem)
+        if needle in title.lower() or (exe and any(k == exe or k in exe or exe in k for k in keys)):
+            if hwnd not in seen:
+                seen.add(hwnd)
+                hits.append((hwnd, title, pid, exe_stem))
+    return hits
+
+
+def _kill_pid(pid: int, exe: str = "") -> tuple[bool, str]:
+    """taskkill one PID. Only a real 'SUCCESS' counts: taskkill also exits 0 with 'No tasks running'."""
+    if not pid:
+        return False, "no process id"
+    try:
+        proc = subprocess.run(["taskkill", "/pid", str(pid), "/f"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
+        out = ((proc.stdout or "") + " " + (proc.stderr or "")).strip()
+        upper = out.upper()
+        ok = proc.returncode == 0 and "SUCCESS" in upper and "NO TASKS" not in upper
+        return ok, out[:160]
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _wait_until_gone(hwnds: list[int], timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not any(_window_alive(hwnd) for hwnd in hwnds):
+            return True
+        time.sleep(0.12)
+    return not any(_window_alive(hwnd) for hwnd in hwnds)
+
+
+def _kill_processes_by_name(name: str) -> str:
+    """Kill processes whose image name matches (English name or translit); returns their exe names."""
+    keys = _variants(name)
+    try:
+        proc = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW,
+                              timeout=10)
+        lines = (proc.stdout or "").splitlines()
+    except Exception:
+        return ""
+    killed = []
+    for line in lines:
+        parts = [p.strip().strip('"') for p in line.split('","')]
+        if len(parts) < 2:
+            continue
+        exe, raw_pid = parts[0], parts[1]
+        stem = _norm(exe.rsplit(".", 1)[0])
+        if stem and any(k == stem or (len(k) >= 4 and (k in stem or stem in k)) for k in keys):
+            pid = int(raw_pid) if raw_pid.isdigit() else 0
+            if pid == os.getpid():
+                continue
+            ok, _detail = _kill_pid(pid, exe)
+            if ok:
+                killed.append(exe)
+    return ", ".join(sorted(set(killed)))
+
+
+def close_by_name(name: str) -> str:
+    """Close a window/process by exe name, title or app name (localized UWP apps too) and verify it closed."""
+    name = (name or "").strip()
+    if not name:
+        return "❌ Give a program or window name (e.g. notepad, Calculator, Блокнот)."
+    hits = _windows_matching(name)
+    if not hits:
+        killed = _kill_processes_by_name(name)
+        if killed:
+            return f"✅ Closed the process «{killed}»"
+        return (f"❌ Window/process «{name}» was not found: nothing was closed (it may already be closed or named "
+                "differently). open_app opens programs; focus_window lists the exact window title.")
+    killed_titles: list[str] = []
+    failed: list[str] = []
+    for hwnd, title, pid, exe in hits:
+        if pid and pid == os.getpid():
+            failed.append(f"{title or exe} (Pixie itself)")
+            continue
+        ok, detail = _kill_pid(pid, exe)
+        if ok:
+            killed_titles.append(title or exe or str(pid))
+        else:
+            failed.append(f"{title or exe}: {detail}")
+    still = [title for hwnd, title, _pid_, _exe_ in hits if _window_alive(hwnd)]
+    if killed_titles and _wait_until_gone([hwnd for hwnd, *_ in hits]):
+        return f"✅ Closed «{', '.join(killed_titles)}» (verified: its window is gone)"
+    if killed_titles:
+        return (f"⚠️ Sent close to «{', '.join(killed_titles)}», but the window(s) are still open: "
+                f"{', '.join(still) or 'unknown'}. Tell the user what the result says.")
+    return f"❌ Could not close «{name}»: {'; '.join(failed) or 'Windows refused'}"
+
+
+# ---------------------------------------------------------------------------
+# Paths, console output, system facts
+# ---------------------------------------------------------------------------
+
+def resolve_file_path(path: str) -> str:
+    """Expand ~, %VARS% and forward slashes; a relative path starts in the user's profile folder, so
+    'Downloads/plan.txt' works without knowing the user name (the model used to invent C:\\Users\\username)."""
+    text = str(path or "").strip().strip('"').strip("'")
+    if not text:
+        return ""
+    text = os.path.expandvars(text)
+    text = os.path.expanduser(text)
+    text = text.replace("/", os.sep)
+    if not os.path.isabs(text):
+        text = os.path.join(os.path.expanduser("~"), text)
+    return os.path.normpath(text)
+
+
+def decode_console_output(data: bytes | str) -> str:
+    """Decode cmd/PowerShell output: UTF-8 first, then the OEM code page (cp866 on Russian Windows).
+    cmd's echo/type and PowerShell pipes write OEM bytes, which used to show up as '??????'."""
+    if data is None:
+        return ""
+    if isinstance(data, str):
+        return data
+    if not data:
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    candidates: list[str] = []
+    try:
+        oem = ctypes.windll.kernel32.GetOEMCP()
+        if oem:
+            candidates.append(f"cp{oem}")
+    except Exception:
+        pass
+    candidates += ["cp866", "cp1251", "mbcs"]
+    for enc in candidates:
+        try:
+            return data.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def windows_info() -> dict:
+    """Facts about this Windows user/system for the system prompt (paths and the real OS version: `ver` prints
+    "Windows 10" even on Windows 11, so the model answered Windows 10)."""
+    home = os.path.expanduser("~")
+    info = {
+        "user": os.environ.get("USERNAME") or os.path.basename(home),
+        "profile": home,
+        "downloads": str(Path(home) / "Downloads"),
+        "desktop": str(Path(home) / "Desktop"),
+        "documents": str(Path(home) / "Documents"),
+        "os": "",
+        "build": 0,
+    }
+    try:
+        v = sys.getwindowsversion()
+        info["build"] = int(v.build)
+        if v.major >= 10 and v.build >= 22000:
+            info["os"] = f"Windows 11 (build {v.build})"
+        elif v.major >= 10:
+            info["os"] = f"Windows 10 (build {v.build})"
+        else:
+            info["os"] = f"Windows {v.major}.{v.minor} (build {v.build})"
+    except Exception:
+        info["os"] = sys.platform
+    return info

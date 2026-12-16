@@ -187,7 +187,10 @@ actor = None if _amb else _find_actor(identifier)
 if _amb:
     _output(_pixie_ambiguous_error(identifier, _amb))
 elif not actor:
-    _output({"error": PIXIE_PIE_ERROR if _pixie_in_pie() else "Actor not found", "identifier": identifier})
+    _err = _pixie_not_found(identifier)
+    if _pixie_in_pie():
+        _err["error"] = PIXIE_PIE_ERROR
+    _output(_err)
 else:
     rows = [_component_snapshot(comp, display) for comp, display in _list_components(actor)]
     bp_path = _resolve_blueprint_path(actor)
@@ -407,7 +410,7 @@ _actor_ident, _comp_hint = _split_actor_identifier(identifier)
 _comp_name = (component_name or "").strip() or _comp_hint
 actor = _find_actor(_actor_ident)
 if not actor:
-    _output({"error": "Actor not found", "identifier": identifier})
+    _output(_pixie_not_found(identifier))
 else:
     _cls_name = (component_class or "").strip()
     cls = getattr(unreal, _cls_name, None) if _cls_name else None
@@ -529,6 +532,113 @@ def _pixie_placed_location(actor, target, placement, gap):
         _cx, _cy = _to.x + _d[0] * _reach, _to.y + _d[1] * _reach
         _cz = _to.z - _te.z + _ae.z  # stands on the same level as the target's bottom
     return unreal.Vector(_cx - _off[0], _cy - _off[1], _cz - _off[2])
+
+def _pixie_has_solid_mesh(actor):
+    # True when the actor draws a real Static/Skeletal mesh (lights, triggers and markers are not floors).
+    try:
+        comps = list(actor.get_components_by_class(unreal.MeshComponent))
+    except Exception:
+        return False
+    smc = getattr(unreal, "StaticMeshComponent", None)
+    skc = getattr(unreal, "SkeletalMeshComponent", None)
+    for comp in comps:
+        try:
+            if smc is not None and isinstance(comp, smc):
+                if comp.get_editor_property("static_mesh") is not None:
+                    return True
+            elif skc is not None and isinstance(comp, skc):
+                if comp.get_editor_property("skeletal_mesh_asset") is not None:
+                    return True
+        except Exception:
+            continue
+    return False
+
+def _pixie_support_surface(actor, x, y, below_z):
+    # Top Z of the highest solid mesh surface under (x, y) at or below below_z (the template floor top is z=0).
+    best = None
+    try:
+        all_actors = list(_eas().get_all_level_actors())
+    except Exception:
+        return None
+    self_name = ""
+    try:
+        self_name = actor.get_name()
+    except Exception:
+        pass
+    for other in all_actors:
+        try:
+            if other is actor or (self_name and other.get_name() == self_name):
+                continue
+            if not _pixie_has_solid_mesh(other):
+                continue
+            origin, extent = other.get_actor_bounds(False)
+            if extent.x <= 0 or extent.y <= 0:
+                continue
+            if not (origin.x - extent.x - 2 <= x <= origin.x + extent.x + 2
+                    and origin.y - extent.y - 2 <= y <= origin.y + extent.y + 2):
+                continue
+            top = origin.z + extent.z
+            if top <= below_z + 1.0 and (best is None or top > best):
+                best = top
+        except Exception:
+            continue
+    return best
+
+def _pixie_snap_to_surface(actor):
+    # An actor whose bounds straddle a solid surface (a cube spawned at z=0 has its bottom 50 cm under the floor)
+    # is lifted so its bottom rests ON that surface. Returns (new_location, info) or (None, None) if unchanged.
+    try:
+        origin, extent = actor.get_actor_bounds(False)
+    except Exception:
+        return None, None
+    if extent.x <= 0 or extent.y <= 0 or extent.z <= 0:
+        return None, None
+    try:
+        cur = actor.get_actor_location()
+    except Exception:
+        return None, None
+    bottom = origin.z - extent.z
+    top = origin.z + extent.z
+    surface = _pixie_support_surface(actor, origin.x, origin.y, cur.z)
+    if surface is None:
+        return None, None
+    if bottom < surface - 0.5 and top > surface + 0.5:
+        lift = surface - bottom
+        new_loc = unreal.Vector(cur.x, cur.y, cur.z + lift)
+        info = {"surface_z": round(surface, 2), "bottom_before": round(bottom, 2), "lifted_by": round(lift, 2)}
+        return new_loc, info
+    return None, None
+
+def _pixie_unique_label(actor, wanted):
+    # (label, renamed_from): keeps labels unique so a later call by label never hits an ambiguity (Floor vs Floor).
+    wanted = str(wanted or "").strip()
+    if not wanted:
+        return "", None
+    taken = set()
+    self_name = ""
+    try:
+        self_name = actor.get_name()
+    except Exception:
+        pass
+    try:
+        for other in _eas().get_all_level_actors():
+            if other is actor or (self_name and other.get_name() == self_name):
+                continue
+            try:
+                taken.add(str(_safe_label(other)).lower())
+                taken.add(str(other.get_name()).lower())
+            except Exception:
+                pass
+    except Exception:
+        return wanted, None
+    if wanted.lower() not in taken:
+        return wanted, None
+    i = 1
+    while True:
+        cand = f"{wanted} ({i})"
+        if cand.lower() not in taken:
+            return cand, wanted
+        i += 1
 """
 
 SPAWN_ACTOR_SCRIPT = r"""
@@ -603,8 +713,10 @@ else:
         _err["error"] += " Nothing was spawned."
         _output(_err)
     elif relative_to and _target is None:
-        _output({"error": f"Reference actor not found: {relative_to}. Nothing was spawned. 'selection' = the actor "
-                          "selected in the editor (select one first), or give its name/label from ue_list_actors."})
+        _err = _pixie_not_found(relative_to, "Reference actor")
+        _err["error"] += (" Nothing was spawned. 'selection' = the actor selected in the editor (select one first), or "
+                          "give its name/label from ue_list_actors.")
+        _output(_err)
     elif not actor_class:
         _output({"error": f"Class/Blueprint not found: {_class_path}. Find the exact path with ue_find_assets "
                           "(a project Blueprint is /Game/.../BP_Name), an engine class is a short name (PointLight), "
@@ -631,17 +743,22 @@ else:
                         _mc.set_skeletal_mesh_asset(mesh) if hasattr(_mc, "set_skeletal_mesh_asset") else _mc.set_editor_property("skeletal_mesh_asset", mesh)
                     else:
                         _mc.set_static_mesh(mesh)
-                if not label:
-                    try:
-                        actor.set_actor_label(mesh.get_name())
-                    except Exception:
-                        pass
-            if label:
+            _label_to_set = label.strip() if label else ""
+            if not _label_to_set and mesh is not None:
+                _label_to_set = mesh.get_name()
+            _final_label = ""
+            _label_adjusted_from = None
+            if _label_to_set:
+                _final_label, _label_adjusted_from = _pixie_unique_label(actor, _label_to_set)
                 try:
-                    actor.set_actor_label(label)
+                    actor.set_actor_label(_final_label)
                 except Exception:
                     pass
             _result = {"spawned": True}
+            if _label_adjusted_from:
+                _result["label_adjusted_from"] = _label_adjusted_from
+                _result["label_note"] = (f"a label '{_label_adjusted_from}' already existed, so the new actor is "
+                                         f"'{_final_label}' (keeps names unambiguous)")
             if _target is not None:
                 _placed = _pixie_placed_location(actor, _target, placement, float(gap))
                 if _placed is not None:
@@ -650,11 +767,34 @@ else:
                     _result["placed"] = f"{placement or 'above'} {_safe_label(_target)} (by its bounds)"
                 else:
                     _result["placement_error"] = "placement must be above, below, left, right, front or behind"
+            else:
+                _snap_loc, _snap_info = _pixie_snap_to_surface(actor)
+                if _snap_loc is not None:
+                    try:
+                        actor.modify()
+                    except Exception:
+                        pass
+                    actor.set_actor_location(_snap_loc, False, True)
+                    new_loc = _snap_loc
+                    _result["snapped_to_surface"] = _snap_info
+                    _result["floor_note"] = (f"location is the actor CENTRE: it straddled a surface, so it was lifted by "
+                                             f"{_snap_info['lifted_by']:g} cm to stand on z={_snap_info['surface_z']:g}")
             try:
                 _skel = list(actor.get_components_by_class(unreal.SkeletalMeshComponent))
                 if len(_skel) > 1 and any(c.get_editor_property("only_owner_see") for c in _skel):
                     _result["note"] = ("First-person character: in the editor its first-person and third-person bodies "
                                        "overlap (in Play it is one body). For a human/NPC figure spawn class_path=human.")
+                if _skel and all(c.get_editor_property("skeletal_mesh_asset") is None for c in _skel):
+                    _result["warning"] = ("The spawned actor has NO skeletal mesh, so it is INVISIBLE in the level. "
+                                          "Assign one first: ue_set_blueprint_property(component_name='CharacterMesh0', "
+                                          "property_name='skeletal_mesh_asset', value='/Game/.../SKM_Name'), or create the "
+                                          "Character with ue_bp_create (it gets the default character mesh automatically).")
+                elif not _skel:
+                    _static = list(actor.get_components_by_class(unreal.StaticMeshComponent))
+                    if _static and all(c.get_editor_property("static_mesh") is None for c in _static):
+                        _result["warning"] = ("The spawned actor has NO mesh, so it is INVISIBLE in the level. Pass a "
+                                              "mesh asset or a basic shape (cube/sphere/...) instead of an empty "
+                                              "StaticMeshActor/Blueprint, or set its mesh in the Blueprint first.")
             except Exception:
                 pass
             _result.update({
@@ -673,7 +813,7 @@ actor = None if _amb else _find_actor(identifier)
 if _amb:
     _output(_pixie_ambiguous_error(identifier, _amb))
 elif not actor:
-    _output({"error": "Actor not found", "identifier": identifier})
+    _output(_pixie_not_found(identifier))
 else:
     name = actor.get_name()
     label = _safe_label(actor)
@@ -692,7 +832,7 @@ actor = None if _amb else _find_actor(identifier)
 if _amb:
     _output(_pixie_ambiguous_error(identifier, _amb))
 elif not actor:
-    _output({"error": "Actor not found", "identifier": identifier})
+    _output(_pixie_not_found(identifier))
 else:
     off = _parse_value(offset) if offset else None
     off_vec = unreal.Vector(*[float(v) for v in off]) if isinstance(off, (list, tuple)) and len(off) == 3 else unreal.Vector(100.0, 0.0, 0.0)
@@ -775,7 +915,7 @@ actor = None if _amb else _find_actor(identifier)
 if _amb:
     _output(_pixie_ambiguous_error(identifier, _amb))
 elif not actor:
-    _output({"error": "Actor not found", "identifier": identifier})
+    _output(_pixie_not_found(identifier))
 else:
     old_label = _safe_label(actor)
     try:
@@ -799,9 +939,9 @@ elif _amb_parent:
     _err["error"] += " Nothing was attached."
     _output(_err)
 elif not child:
-    _output({"error": "Child actor not found", "identifier": child_identifier})
+    _output(_pixie_not_found(child_identifier, "Child actor"))
 elif not parent:
-    _output({"error": "Parent actor not found", "identifier": parent_identifier})
+    _output(_pixie_not_found(parent_identifier, "Parent actor"))
 else:
     try:
         socket = socket_name.strip() if socket_name else ""
@@ -1085,9 +1225,11 @@ elif _rel_amb:
     _err["error"] += " Nothing was moved."
     _output(_err)
 elif not actor:
-    _output({"error": "Actor not found", "identifier": identifier})
+    _output(_pixie_not_found(identifier))
 elif relative_to and _target is None:
-    _output({"error": f"Reference actor not found: {relative_to}. Nothing was moved."})
+    _err = _pixie_not_found(relative_to, "Reference actor")
+    _err["error"] += " Nothing was moved."
+    _output(_err)
 elif _target is not None and _target == actor:
     _output({"error": "The actor cannot be placed relative to itself: name the other actor."})
 else:
@@ -1110,6 +1252,13 @@ else:
         new_loc = unreal.Vector(loc[0], loc[1], loc[2])
         try:
             actor.set_actor_location(new_loc, False, True)
+            _snap_loc, _snap_info = _pixie_snap_to_surface(actor)
+            if _snap_loc is not None:
+                actor.set_actor_location(_snap_loc, False, True)
+                new_loc = _snap_loc
+                result["snapped_to_surface"] = _snap_info
+                result["floor_note"] = (f"location is the actor CENTRE: it straddled a surface, so it was lifted by "
+                                        f"{_snap_info['lifted_by']:g} cm to stand on z={_snap_info['surface_z']:g}")
             result["location"] = [new_loc.x, new_loc.y, new_loc.z]
         except Exception as exc:
             result["location_error"] = str(exc)
@@ -1261,6 +1410,11 @@ else:
         _output({"error": res.get("error", "brush_add failed"), "hints": res.get("hints", [])})
     else:
         res.pop("ok", None)
+        if str(brush_type or "").strip().lower() == "subtractive":
+            res["warning"] = ("A subtractive BSP brush only cuts other BSP/Geometry brushes. Walls and floors made with "
+                              "ue_spawn_actor (StaticMeshActors) are NOT cut: there will be no opening in them. To make a "
+                              "window/door in a mesh wall, build the wall from parts (two columns + a lintel above the "
+                              "opening) or use a mesh with a hole.")
         _output(res)
 """
 

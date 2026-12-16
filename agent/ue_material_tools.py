@@ -465,6 +465,162 @@ else:
 '''
 
 
+ASSIGN_SCRIPT = r'''
+material = _load_material(material_path)
+if material is None:
+    _output({"error": "Material not found: " + _normalize_game_path(material_path) + " (find it with ue_find_assets class_filter=Material)"})
+elif not isinstance(material, unreal.MaterialInterface):
+    _output({"error": "Not a material: " + _normalize_game_path(material_path) + " (" + material.get_class().get_name() + ")"})
+else:
+    def _slot_indices(comp, wanted):
+        names = []
+        try:
+            for n in comp.get_material_slot_names():
+                names.append(str(n))
+        except Exception:
+            names = []
+        num = 0
+        try:
+            num = int(comp.get_num_materials())
+        except Exception:
+            num = 0
+        if num <= 0 and names:
+            num = len(names)
+        wanted = str(wanted or "").strip()
+        if not wanted:
+            return list(range(num)) if num > 0 else [0]
+        try:
+            return [int(wanted)]
+        except ValueError:
+            pass
+        low = wanted.lower()
+        for i, n in enumerate(names):
+            if n.lower() == low or low in n.lower():
+                return [i]
+        return None
+
+    def _assign(comp):
+        slots = _slot_indices(comp, slot)
+        if slots is None:
+            avail = []
+            try:
+                avail = [str(n) for n in comp.get_material_slot_names()]
+            except Exception:
+                pass
+            raise ValueError("no material slot '%s'. Slots: %s" % (slot, ", ".join(avail) or "(use an index like 0)"))
+        done = []
+        for i in slots:
+            comp.set_material(int(i), material)
+            got = None
+            try:
+                got = comp.get_material(int(i))
+            except Exception:
+                got = None
+            done.append({"slot": int(i), "material": got.get_name() if got is not None else None})
+        if done and all(d["material"] is None for d in done):
+            raise ValueError("UE did not keep the material on %s (slot(s) %s)" % (
+                comp.get_name(), ", ".join(str(d["slot"]) for d in done)))
+        return done
+
+    _target = (target or "").strip()
+    if not _target:
+        _output({"error": "Give target: an actor name/label in the level or a Blueprint path /Game/.../BP_Name"})
+    elif _target.startswith("/Game") or _target.startswith("Game/"):
+        bp = _load_blueprint(_target)
+        if not bp:
+            _output({"error": "Blueprint not found: " + _normalize_game_path(_target) + " (find the path with ue_find_assets class_filter=Blueprint)"})
+        else:
+            cdo = _get_blueprint_cdo(bp)
+            comp, display = (None, None)
+            if cdo is not None:
+                if (component_name or "").strip():
+                    comp, display = _find_component(cdo, component_name)
+                if comp is None:
+                    for cls in (unreal.SkeletalMeshComponent, unreal.StaticMeshComponent):
+                        try:
+                            comps = list(cdo.get_components_by_class(cls))
+                        except Exception:
+                            comps = []
+                        if comps:
+                            comp, display = comps[0], comps[0].get_name()
+                            break
+            if comp is None:
+                _output({"error": "No mesh component found in %s%s. Add one with ue_bp_components or pass component_name." % (
+                    bp.get_name(), (" matching '%s'" % component_name) if (component_name or "").strip() else "")})
+            elif not isinstance(comp, unreal.MeshComponent):
+                _output({"error": "Component %s is %s, not a mesh component" % (display or comp.get_name(), comp.get_class().get_name())})
+            else:
+                try:
+                    comp.modify()
+                    slots = _assign(comp)
+                    _compile_and_save_blueprint(bp)
+                    _output({"blueprint": _normalize_game_path(_target), "component": display or comp.get_name(),
+                             "material": material.get_name(), "slots": slots, "saved": True})
+                except Exception as exc:
+                    _output({"error": str(exc)})
+'''
+ASSIGN_SCRIPT += r'''
+    else:
+        _amb = _pixie_ambiguous(_target)
+        if _target.lower() in ("selection", "selected", "выделенный", "выделение", "выделенное"):
+            _sel = list(_eas().get_selected_level_actors())
+            actor = _sel[0] if _sel else None
+        else:
+            actor = None if _amb else _find_actor(_target)
+        if _amb:
+            _output(_pixie_ambiguous_error(_target, _amb))
+        elif actor is None:
+            _output(_pixie_not_found(_target))
+        else:
+            comp, display = (None, None)
+            if (component_name or "").strip():
+                comp, display = _find_component(actor, component_name)
+            if comp is None:
+                best = None
+                try:
+                    comps = list(actor.get_components_by_class(unreal.MeshComponent))
+                except Exception:
+                    comps = []
+                for c in comps:
+                    try:
+                        has = False
+                        if isinstance(c, unreal.SkeletalMeshComponent):
+                            has = c.get_editor_property("skeletal_mesh_asset") is not None
+                        elif isinstance(c, unreal.StaticMeshComponent):
+                            has = c.get_editor_property("static_mesh") is not None
+                        if has:
+                            best = c
+                            break
+                        if best is None:
+                            best = c
+                    except Exception:
+                        if best is None:
+                            best = c
+                if best is not None:
+                    comp, display = best, best.get_name()
+            if comp is None:
+                try:
+                    names = [c.get_name() for c, _d in _list_components(actor)]
+                except Exception:
+                    names = []
+                _output({"error": "No mesh component on %s%s. Components: %s" % (
+                    _safe_label(actor) or actor.get_name(),
+                    (" matching '%s'" % component_name) if (component_name or "").strip() else "",
+                    ", ".join(names) or "none")})
+            elif not isinstance(comp, unreal.MeshComponent):
+                _output({"error": "Component %s is %s, not a mesh component" % (display or comp.get_name(), comp.get_class().get_name())})
+            else:
+                try:
+                    actor.modify()
+                    comp.modify()
+                    slots = _assign(comp)
+                    _output({"actor": actor.get_name(), "label": _safe_label(actor), "component": display or comp.get_name(),
+                             "material": material.get_name(), "slots": slots})
+                except Exception as exc:
+                    _output({"error": str(exc)})
+'''
+
+
 def _mrun(script: str, **kwargs: Any) -> str:
     return _run(_HELPERS + "\n" + script, **kwargs)
 
@@ -509,6 +665,19 @@ def ue_material_edit(args: dict) -> str:
     return _mrun(EDIT_SCRIPT, material_path=_s(args, "material_path"), ops_json=json.dumps(ops, ensure_ascii=False))
 
 
+@licensing.requires_pro("UE material tools")
+def ue_set_material(args: dict) -> str:
+    """Assign a material to an actor in the level or a component of a Blueprint (mesh slot)."""
+    target = _s(args, "target") or _s(args, "identifier")
+    material = _s(args, "material_path") or _s(args, "material")
+    if not target:
+        return "❌ Give target: an actor name/label in the level or a Blueprint path /Game/.../BP_Name."
+    if not material:
+        return "❌ Give material_path (/Game/.../M_Name). Find it with ue_find_assets class_filter=Material."
+    return _mrun(ASSIGN_SCRIPT, target=target, material_path=material,
+                 component_name=_s(args, "component_name"), slot=_s(args, "slot"))
+
+
 _OPS_EXAMPLE = ('[{"op":"add_node","ref":"tint","kind":"VectorParameter","props":{"parameter_name":"Tint",'
                 '"default_value":[1,0.2,0.2,1]}},{"op":"add_node","ref":"r","kind":"ScalarParameter",'
                 '"props":{"parameter_name":"Roughness","default_value":0.4}},'
@@ -519,6 +688,7 @@ HANDLERS: dict[str, Callable[[dict], str]] = {
     "ue_material_read": ue_material_read,
     "ue_material_find_nodes": ue_material_find_nodes,
     "ue_material_edit": ue_material_edit,
+    "ue_set_material": ue_set_material,
 }
 
 
@@ -570,6 +740,19 @@ def build_declarations(types: Any) -> list:
               "material_path": mat,
               "ops": S(type="STRING", description="JSON array of operations, e.g. " + _OPS_EXAMPLE),
           }, required=["material_path", "ops"])),
+        F(name="ue_set_material",
+          description=(
+              "Assign a material to a mesh in ONE call: an actor in the level (target = its name/label, or 'selection') "
+              "or a Blueprint component (target = /Game/.../BP_Name, component_name optional — the first mesh component by "
+              "default). Use this for every 'make it red / assign the material' request; never set Material/OverrideMaterials "
+              "through ue_set_property/ue_set_blueprint_property. slot: optional index or slot name (default: every slot)."
+          ),
+          parameters=S(type="OBJECT", properties={
+              "target": S(type="STRING", description="Actor name/label in the level, 'selection', or a Blueprint path /Game/.../BP_Name"),
+              "material_path": S(type="STRING", description="Material or Material Instance path /Game/.../M_Name"),
+              "component_name": S(type="STRING", description="Optional: component name (e.g. CharacterMesh0, StaticMeshComponent0)"),
+              "slot": S(type="STRING", description="Optional: material slot index or name; default all slots"),
+          }, required=["target", "material_path"])),
     ]
 
 
@@ -582,4 +765,7 @@ MATERIAL_PROMPT = """
    real alternatives in the error and resend (at most twice). Prefer Parameter nodes (ScalarParameter, VectorParameter,
    TextureSampleParameter2D) so the user can tweak values in instances later.
 5. To tweak an existing look without touching the parent, create a Material Instance and use set_param.
+6. ASSIGN a material to an actor in the level or to a Blueprint component with `ue_set_material(target=..., material_path=...,
+   component_name=optional, slot=optional)` — one call, verified by reading the material back. Never pass
+   Material/OverrideMaterials through ue_set_property / ue_set_blueprint_property (they are not plain properties).
 """

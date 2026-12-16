@@ -23,7 +23,7 @@ from typing import Any, Callable
 
 import licensing
 from resource_locks import truthy
-from ue_bridge import UNDO_TITLE, _needs_plain_run, _normalize_ue_output, _payload_error_from_text, format_failure, get_bridge
+from ue_bridge import UNDO_TITLE, _needs_plain_run, _normalize_ue_output, _payload_error_from_text, _payload_warning_from_text, format_failure, get_bridge
 from ue_tools import _prepare_script
 
 _OUTPUT_LIMIT = 20000
@@ -178,13 +178,46 @@ else:
         if bp is None:
             _output({"error": "UE could not create the Blueprint " + path})
         else:
+            _result = {"created": path, "parent": cls.get_name(), "plugin_installed": _pixie_lib() is not None}
             _compile_and_save_blueprint(bp)
+            try:
+                _char_cls = getattr(unreal, "Character", None)
+                _is_char = False
+                if _char_cls is not None:
+                    try:
+                        _is_char = bool(unreal.MathLibrary.class_is_child_of(cls, _char_cls.static_class()))
+                    except Exception:
+                        _is_char = "character" in str(cls.get_name()).lower()
+                if _is_char:
+                    _cdo = _get_blueprint_cdo(bp)
+                    _comps = list(_cdo.get_components_by_class(unreal.SkeletalMeshComponent)) if _cdo is not None else []
+                    _mc = _comps[0] if _comps else None
+                    if _mc is not None and _mc.get_editor_property("skeletal_mesh_asset") is None:
+                        _mesh, _anim = _pixie_template_character_mesh()
+                        if _mesh is not None:
+                            _mc.modify()
+                            _mc.set_editor_property("skeletal_mesh_asset", _mesh)
+                            if _anim is not None:
+                                try:
+                                    _mc.set_editor_property("anim_class", _anim)
+                                except Exception:
+                                    pass
+                            _compile_and_save_blueprint(bp)
+                            _result["mesh_assigned"] = _serialize(_mesh)
+                            _result["anim_class_assigned"] = _serialize(_anim) if _anim is not None else None
+                            _result["note"] = ("Character Blueprint got the project's default character mesh, so the "
+                                               "hero is visible in the level and ready for ue_set_material.")
+                        else:
+                            _result["warning"] = ("Character Blueprint has NO skeletal mesh: the actor will be INVISIBLE "
+                                                  "in the level until CharacterMesh0 gets a mesh and an animation blueprint.")
+            except Exception as _mesh_exc:
+                _result["mesh_warning"] = f"Could not assign the default character mesh automatically: {_mesh_exc}"
             if open_editor:
                 try:
                     unreal.get_editor_subsystem(unreal.AssetEditorSubsystem).open_editor_for_assets([bp])
                 except Exception:
                     pass
-            _output({"created": path, "parent": cls.get_name(), "plugin_installed": _pixie_lib() is not None})
+            _output(_result)
 '''
 
 DESCRIBE_FALLBACK_SCRIPT = r'''
@@ -442,6 +475,11 @@ def _run(script: str, _transact: bool = True, **kwargs: Any) -> str:
             "⚠️ UE5: the changes were applied, but the Blueprint does NOT compile. Fix the errors "
             "(with the next ue_bp_graph_edit) and do not tell the user it worked until they are gone:\n"
         )
+    else:
+        payload_warning = _payload_warning_from_text(text)
+        if payload_warning:
+            prefix = ("⚠️ UE5: the Blueprint action ran, but read this warning and tell the user what is not as "
+                      f"expected: {payload_warning[:400]}\n")
     if len(text) > _OUTPUT_LIMIT:
         text = text[:_OUTPUT_LIMIT] + "\n… (output truncated: use offset/limit or node)"
     return prefix + text
@@ -976,7 +1014,7 @@ def build_declarations(types: Any) -> list:
     return [
         F(
             name="ue_bp_create",
-            description="Create a NEW Blueprint asset. parent_class: Actor, Pawn, Character, PlayerController, GameModeBase, ActorComponent, SceneComponent or the /Game/... path of another BP. NOT for levels/maps (a path with Lvl_/Map_ or a Maps/Levels folder): a new level is ue_load_level create=true.",
+            description="Create a NEW Blueprint asset. parent_class: Actor, Pawn, Character, PlayerController, GameModeBase, ActorComponent, SceneComponent or the /Game/... path of another BP. NOT for levels/maps (a path with Lvl_/Map_ or a Maps/Levels folder): a new level is ue_load_level create=true. A Character Blueprint automatically gets the project's default character mesh (visible hero); if the reply has a 'warning' about a missing mesh, the actor will be invisible — fix its mesh before placing it.",
             parameters=S(type="OBJECT", properties={
                 "asset_path": string("/Game/Folder/BP_Name"),
                 "parent_class": string("Parent class, Actor by default"),
@@ -1130,6 +1168,10 @@ STRICT WORKFLOW for everything else — never skip a step, never act from memory
 2. Inspect: `ue_bp_describe` before ANY change. It is the only truth about components, variables, functions, graphs and event ids.
 3. Structure: `ue_bp_components` (components), `ue_bp_variables`, `ue_bp_functions` (functions, params, overrides, dispatchers),
    `ue_bp_manage` (reparent, interfaces). Component/Class Defaults property values → `ue_set_blueprint_property`.
+   To colour a mesh or assign a material to a Blueprint component use `ue_set_material` (never OverrideMaterials through a
+   property tool). A new Character Blueprint gets the project's default mesh from `ue_bp_create`; if the reply warns that
+   the mesh is missing, the actor is invisible: fix CharacterMesh0's mesh before telling the user the hero is ready.
+   Template params: use only names from `ue_bp_template template=list` (an unknown param is refused, nothing is changed).
 4. Logic (Event Graph or a function graph):
    a. `ue_bp_find_nodes` for EVERY function / event / macro you plan to place, with blueprint_path set. Copy the exact
       `function` / `event` / `macro` value it returns. A name that did not come from ue_bp_find_nodes, ue_bp_describe,

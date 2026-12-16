@@ -197,10 +197,42 @@ class UEBridge:
             )
 
         node_id = _pick_node(nodes)["node_id"]
-        remote.open_command_connection(node_id)
-        self._remote = remote
-        self._node_id = node_id
-        return remote, node_id
+        last_error: Exception | None = None
+        for attempt in range(2):
+            try:
+                remote.open_command_connection(node_id)
+                self._remote = remote
+                self._node_id = node_id
+                return remote, node_id
+            except Exception as exc:
+                last_error = exc
+                # A cold/wedged command socket sometimes refuses the handshake once (seen in a live run:
+                # "Remote party failed to attempt the command socket connection!"). Drop that session, wait
+                # briefly, rediscover the editor and try once more instead of failing the tool call.
+                try:
+                    remote.stop()
+                except Exception:
+                    pass
+                if attempt == 1:
+                    break
+                time.sleep(0.8)
+                remote = remote_execution.RemoteExecution()
+                remote.start()
+                deadline = time.time() + 5.0
+                nodes = []
+                while time.time() < deadline:
+                    nodes = remote.remote_nodes
+                    if nodes:
+                        break
+                    time.sleep(_DISCOVERY_WAIT)
+                if not nodes:
+                    break
+                node_id = _pick_node(nodes)["node_id"]
+        try:
+            remote.stop()
+        except Exception:
+            pass
+        raise RuntimeError(str(last_error) or "UE remote execution handshake failed")
 
     def disconnect(self) -> None:
         if not self._remote:
@@ -263,9 +295,14 @@ class UEBridge:
         if payload_error:
             return f"❌ UE5: {payload_error[:_OUTPUT_LIMIT]}"
 
+        prefix = "✅ UE5:\n"
+        warning = _payload_warning_from_text(text)
+        if warning:
+            prefix = ("⚠️ UE5: the action ran, but read this warning and tell the user what is not as expected: "
+                      f"{warning[:400]}\n")
         if len(text) > _OUTPUT_LIMIT:
             text = text[:_OUTPUT_LIMIT] + "\n… (output truncated)"
-        return f"✅ UE5:\n{text}"
+        return prefix + text
 
 
 _bridge = UEBridge()
@@ -299,8 +336,12 @@ def _normalize_ue_output(raw: Any) -> str:
     return str(raw).strip()
 
 
+_ERROR_DETAIL_KEYS = ("hint", "similar", "available", "note", "candidates_detail", "candidates")
+
+
 def _payload_error_from_text(text: str) -> str | None:
-    """Returns the error text if the script's JSON response has an error field."""
+    """Returns the error text if the script's JSON response has an error field — with the recovery details the
+    script added (similar/available names, ambiguity candidates, hint) appended, so the model can act on them."""
     for candidate in (text, *text.splitlines()):
         candidate = candidate.strip()
         if not candidate.startswith("{"):
@@ -310,7 +351,34 @@ def _payload_error_from_text(text: str) -> str | None:
         except (json.JSONDecodeError, TypeError):
             continue
         if isinstance(obj, dict) and obj.get("error"):
-            return str(obj["error"])
+            message = str(obj["error"])
+            details = []
+            for key in _ERROR_DETAIL_KEYS:
+                value = obj.get(key)
+                if value in (None, "", [], {}):
+                    continue
+                try:
+                    text_value = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+                except Exception:
+                    text_value = str(value)
+                details.append(f"{key}: {str(text_value)[:600]}")
+            return message + ("\n" + "\n".join(details) if details else "")
+    return None
+
+
+def _payload_warning_from_text(text: str) -> str | None:
+    """A 'warning' field in the script's JSON reply: the action ran, but something is not as expected
+    (an invisible Blueprint, a subtractive brush that cuts nothing, Play In Editor running...)."""
+    for candidate in (text, *text.splitlines()):
+        candidate = candidate.strip()
+        if not candidate.startswith("{"):
+            continue
+        try:
+            obj = json.loads(candidate)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(obj, dict) and obj.get("warning"):
+            return str(obj["warning"])
     return None
 
 
@@ -460,12 +528,19 @@ _output(_res)
 """
 
 GET_ACTOR_INFO_SCRIPT = r"""
-actor = _find_actor(identifier)
-if not actor:
-    _output({"error": PIXIE_PIE_ERROR if _pixie_in_pie() else "Actor not found", "identifier": identifier})
+_amb = _pixie_ambiguous(identifier)
+actor = None if _amb else _find_actor(identifier)
+if _amb:
+    _output(_pixie_ambiguous_error(identifier, _amb))
+elif not actor:
+    _output(_pixie_not_found(identifier))
 else:
     props = {}
     for prop in (properties or []):
+        _handled, _value = _pixie_special_prop(actor, prop)
+        if _handled:
+            props[prop] = _value
+            continue
         try:
             props[prop] = _serialize(actor.get_editor_property(_normalize_prop_name(prop)))
         except Exception as exc:
@@ -601,7 +676,7 @@ actor = None if _amb else _find_actor(_actor_ident)
 if _amb:
     _output(_pixie_ambiguous_error(_actor_ident, _amb))
 elif not actor:
-    _output({"error": "Actor not found", "identifier": identifier})
+    _output(_pixie_not_found(identifier))
 else:
     _component_class = (component_class or "").strip()
     prop = _normalize_prop_name((property_name or "").strip())
@@ -646,9 +721,13 @@ else:
                     result = result2
                     result["auto_routed"] = True
                     break
-            if not result["ok"] and not camera_only:
+                if "no property" not in str(result2.get("error", "")):
+                    result = result2   # property exists but the value failed: keep that clear error
+            if not result["ok"] and not camera_only and not result.get("error"):
                 result = _try_set(target, target_display, prop, value)
-            elif not result["ok"]:
+            elif not result["ok"] and not camera_only and "no property" in str(result.get("error", "")):
+                result = _try_set(target, target_display, prop, value)
+            elif not result["ok"] and camera_only:
                 result = {
                     "ok": False,
                     "error": "Camera property not found on the Camera/SpringArm components",
@@ -662,6 +741,8 @@ else:
                         result = result2
                         result["auto_routed"] = True
                         break
+                    if "no property" not in str(result2.get("error", "")):
+                        result = result2   # property exists on a component but the value failed: keep that error
 
         if result["ok"]:
             _output({
