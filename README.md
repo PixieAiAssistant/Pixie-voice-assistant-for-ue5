@@ -117,6 +117,13 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
+## What's new in 1.3.12
+
+* **The update banner works again:** the check no longer dies on GitHub's JSON API. Anonymous API calls are limited to 60 requests per hour per IP — behind a shared or VPN address GitHub answers 403 "rate limit exceeded", the error was swallowed silently and a freshly published release never showed up. When the API gives nothing, the newest version is now taken from the `github.com/.../releases/latest` redirect (`Location` header, no page downloaded, no API quota), so v1.3.11 is detected immediately.
+* **The banner sits under the Exit button and is fully readable:** the home screen is a scrolling column now, and the update card is its last block (a card in the column, it can no longer cover the buttons above it). The column scrolls down to the card once, when it appears. Before, the card was given 66 px instead of the 162 px it needs — the buttons were cut off — and on a shorter window it collapsed to 9 px and was invisible.
+* **Light/dark switch repaints the whole home screen:** the scroll container now recolours its background when the theme is switched on the fly.
+* **Tests:** 4 new tests for the rate-limit fallback (redirect `Location` parsing, junk URLs, injected stubs never touch the network); 308 in total.
+
 ## What's new in 1.3.11
 
 * **Second brain for heavy tasks — now with OpenRouter:** the home screen card is now called **"Second brain for heavy tasks"** and has a **Claude / OpenRouter** switcher. Claude works exactly as before (Claude Code CLI with your subscription); OpenRouter connects with one API key — paste it into the in-app page, pick any tool-capable model from the live list (DeepSeek, Qwen, Claude, GPT… with context size and price shown), and Pixie hands the heavy background work to it. The key is stored DPAPI-encrypted; the model list is filtered to models that really support tool calling, and the default suggestion is DeepSeek V4.1 Flash.
