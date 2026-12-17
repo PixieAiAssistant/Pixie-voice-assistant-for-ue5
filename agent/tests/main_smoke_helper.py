@@ -113,7 +113,8 @@ else:
     report["duplicates"] = sorted({n for n in names if names.count(n) > 1})
     report["registered"] = sorted(main.ROUTER.names())
     report["missing_handler"] = sorted(set(names) - main.ROUTER.names())
-    report["handler_without_declaration"] = sorted(main.ROUTER.names() - set(names) - {"gdd_search"})
+    report["handler_without_declaration"] = sorted(main.ROUTER.names() - set(names)
+                                                   - {"gdd_search"} - main.win_system.TOOL_NAMES)
     report["mcp_tools"] = [t["name"] for t in main.MCP_TOOLS]
     report["mcp_schema_types"] = sorted({t["inputSchema"].get("type", "?") for t in main.MCP_TOOLS})
     report["system_instruction_has_delegation"] = "claude_delegate" in main.SYSTEM_INSTRUCTION

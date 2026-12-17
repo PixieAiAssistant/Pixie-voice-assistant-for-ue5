@@ -110,6 +110,8 @@ jobs:
             --hidden-import=ue_input_tools `
             --hidden-import=gdd `
             --hidden-import=win_apps `
+            --hidden-import=win_system `
+            --hidden-import=voice_flow `
             --hidden-import=ue_versions `
             --hidden-import=audio_control `
             --hidden-import=hotkeys `

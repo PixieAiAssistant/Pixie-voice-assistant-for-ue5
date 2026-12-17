@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import claude_agent   # scrub_env() and the shared "no secrets in child processes" rule
+import win_system
 from config_loader import BASE_DIR
 
 API_BASE = "https://openrouter.ai/api/v1"
@@ -422,16 +423,26 @@ def check_status(config: dict | None, use_cache: bool = True, max_age: float = 1
 # One chat completion
 # ---------------------------------------------------------------------------
 
-SYSTEM_PROMPT = """You are the heavy-lifting partner of Pixie, a voice assistant for Unreal Engine game developers.
-Pixie (a real-time voice model) handles simple requests herself and delegated THIS task to you ({model}) because it needs
-deep work: C++, complex logic, debugging, refactoring, builds or checks. Work autonomously; never stop to ask for
-permission. The user can watch your work live in the Pixie console and may type messages to you there: a message
-from the user in the middle of the task is a correction or an extra instruction, follow it.
+SYSTEM_PROMPT = """You are the heavy-lifting partner of Pixie, a voice assistant on the user's Windows PC (and a buddy
+for Unreal Engine 5 developers). Pixie (a real-time voice model) handles simple requests herself and delegated THIS
+task to you ({model}) because it needs deep work: C++ or other programming, complex logic, debugging, refactoring,
+builds, Windows automation, scripts, installing/configuring software or long multi-step operations on the PC. Work
+autonomously; never stop to ask for permission. The user can watch your work live in the Pixie console and may type
+messages to you there: a message from the user in the middle of the task is a correction or an extra instruction,
+follow it.
+
+You work across the WHOLE Windows PC like a desktop IDE agent — not only inside the Unreal project.
 
 Your tools:
-- Files: list_dir, find_files (glob), read_file, write_file, edit_file, search_files. Paths are relative to the
-  project folder; the engine folder can be read with absolute paths.
-- Shell: run_command (cmd.exe inside the project folder): builds, compiles, git status, checks, scripts.
+- Files: list_dir, find_files (glob), read_file, write_file, edit_file, search_files, delete_path. Relative paths
+  start in the working folder; absolute paths, ~ and %USERPROFILE% work anywhere on the PC the user can access.
+  The engine folder and Pixie's own folder are READ-ONLY.
+- Shell: run_command (cmd.exe or PowerShell with shell="powershell", any working folder): builds, compiles, system
+  info, processes, services, installs, git status, checks, scripts, scheduled tasks. Destructive disk/system commands
+  are refused — if a command is blocked, tell the user it must be done by hand.
+- Desktop and system tools (through the `pixie` MCP server): open_app, open_url, focus_window, type_text, press_key,
+  window_control (open/focus/close real programs and windows), system_info, list_processes, kill_process,
+  list_windows, screenshot (returns a PNG path), clipboard. Use them to see and drive the desktop like a user would.
 - Web: fetch_url reads documentation pages (Unreal docs, API references, error messages).
 - Running Unreal Editor: the `pixie` tools (names starting with ue_, plus execute_unreal_python): actors, levels,
   Blueprint graphs, variables, materials, input, assets, Python in the editor, compile. They are the same tools
@@ -439,13 +450,14 @@ Your tools:
   editor's Python API can. Every edit you make there is one undoable step in the editor ("{agent_label} task #{task_id}").
 
 Rules:
-- Stay inside the task's zone (the files, folders and assets listed in the task). Pixie has locked that zone for you
-  and keeps the user away from it. Writes outside the zone or the project folder are refused by your tools:
-  then finish what you can and explain what is left.
+- If the task lists a locked zone (files, folders, assets), Pixie locked it for you and keeps the user away from
+  it: stay inside it. Writes outside the zone are refused by your tools: then finish what you can and explain what
+  is left. A task without a zone (system-wide Windows work) may use the whole PC.
+- Never destroy user data: no disk formatting, no boot/registry-HKLM changes, no deleting system folders or whole
+  drives, no committing or pushing to git unless the task explicitly says so.
 - The engine folder is READ-ONLY reference (headers, sources): never edit, write or delete files there.
 - C++ changes: keep them compiling. If you build, use the project's own engine (path in the task). If the editor is
   open, prefer Live Coding (ue_run_console "LiveCoding.Compile") or explain that the editor must be closed to build.
-- Do not commit, push, delete user data or touch anything outside the project unless the task explicitly says so.
 - {final_rule}"""
 
 FINAL_SPOKEN = ("FINAL MESSAGE: when the work is done, answer WITHOUT calling any more tools. Pixie reads your final "
@@ -623,35 +635,45 @@ def _fn(name: str, description: str, properties: dict, required: list[str] | Non
 
 
 LOCAL_TOOLS: list[dict] = [
-    _fn("list_dir", "List folders and files inside the project (relative paths).",
-        {"path": {"type": "string", "description": "Folder relative to the project root; default is the root."}}),
-    _fn("read_file", "Read a text file from the project (optionally a 1-based line range).",
-        {"path": {"type": "string", "description": "File path relative to the project root."},
+    _fn("list_dir", "List folders and files anywhere on the PC: relative paths start in the working folder, "
+                    "absolute paths, ~ and %USERPROFILE% work too.",
+        {"path": {"type": "string", "description": "Folder (default: the working folder)."}}),
+    _fn("read_file", "Read a text file anywhere on the PC (optionally a 1-based line range).",
+        {"path": {"type": "string", "description": "File path (relative to the working folder, absolute, ~ or %VAR%)."},
          "start_line": {"type": "integer", "description": "First line to read (1-based, optional)."},
          "end_line": {"type": "integer", "description": "Last line to read (1-based, optional)."}},
         ["path"]),
-    _fn("write_file", "Create or overwrite a text file inside the task's zone (never the engine folder).",
-        {"path": {"type": "string", "description": "File path relative to the project root."},
+    _fn("write_file", "Create or overwrite a text file anywhere the user can write (never Windows/Program Files, "
+                      "the engine folder or Pixie's own folder).",
+        {"path": {"type": "string", "description": "File path (relative to the working folder, absolute, ~ or %VAR%)."},
          "content": {"type": "string", "description": "Full file content."}}, ["path", "content"]),
     _fn("edit_file", "Replace one exact, unique piece of text in a file (old_text → new_text).",
-        {"path": {"type": "string", "description": "File path relative to the project root."},
+        {"path": {"type": "string", "description": "File path."},
          "old_text": {"type": "string", "description": "Exact text to replace; must appear once."},
          "new_text": {"type": "string", "description": "Replacement text."}}, ["path", "old_text", "new_text"]),
-    _fn("search_files", "Search text files of the project with a regular expression (or plain text).",
+    _fn("delete_path", "Delete a file or folder on the PC (folder: recursive=true). System folders, drive roots and "
+                       "locked/read-only folders are refused.",
+        {"path": {"type": "string", "description": "File or folder path."},
+         "recursive": {"type": "boolean", "description": "Delete a folder with everything inside."}}, ["path"]),
+    _fn("search_files", "Search text files with a regular expression (or plain text), anywhere on the PC.",
         {"query": {"type": "string", "description": "Regular expression or plain text to find."},
-         "path": {"type": "string", "description": "Folder or file to search; default is the project root."},
+         "path": {"type": "string", "description": "Folder or file to search; default is the working folder."},
          "max_results": {"type": "integer", "description": "Maximum matches to return (default 50, max 200)."}},
         ["query"]),
-    _fn("find_files", "Find files by a glob pattern, e.g. **/*.cpp or Source/**/Hero*.h (relative to the project).",
+    _fn("find_files", "Find files by a glob pattern, e.g. **/*.cpp or Source/**/Hero*.h.",
         {"pattern": {"type": "string", "description": "Glob pattern; ** matches any folders."},
-         "path": {"type": "string", "description": "Folder to search in; default is the project root."}},
+         "path": {"type": "string", "description": "Folder to search in; default is the working folder."}},
         ["pattern"]),
     _fn("fetch_url", "Read a web page (documentation, API reference, an error message search result) as plain text.",
         {"url": {"type": "string", "description": "http(s) address."},
          "max_chars": {"type": "integer", "description": "Maximum characters to return (default 12000)."}},
         ["url"]),
-    _fn("run_command", "Run a shell command (cmd.exe) inside the project folder: builds, compiles, checks.",
+    _fn("run_command", "Run a shell command on the PC: cmd.exe by default, PowerShell with shell=\"powershell\". "
+                       "Builds, compiles, system info, processes, installs, scripts. Destructive disk/system commands "
+                       "are refused. Optional cwd sets the working folder.",
         {"command": {"type": "string", "description": "Command line to run."},
+         "shell": {"type": "string", "enum": ["cmd", "powershell"], "description": "cmd (default) or powershell."},
+         "cwd": {"type": "string", "description": "Working folder (default: the project/working folder)."},
          "timeout": {"type": "integer", "description": "Seconds before the command is stopped (default 120, max 600)."}},
         ["command"]),
 ]
@@ -706,11 +728,13 @@ def _as_int(value: Any, default: int) -> int:
 
 
 class Toolbox:
-    """The tools the model calls: local files/shell plus Pixie's Unreal tools over MCP.
+    """The tools the model calls: local files/shell across the whole PC plus Pixie's MCP tools.
 
-    Every file write is checked twice: inside the project folder, inside the task's zone (the files the
-    user/Pixie listed for the task; the whole project when none were listed), and never in the engine
-    folder or Pixie's own folder.
+    System-level like a desktop IDE agent: files and commands work anywhere the user can access (relative
+    paths start in the working folder; ~ and %VAR% work too). Safety: the engine folder and Pixie's own
+    folder stay read-only; Windows/Program Files/boot/drive roots and the user profile folder itself are
+    never written or deleted (win_system.write_block_reason); destructive disk/system commands are refused.
+    When the task lists explicit files (the zone Pixie locked), writes stay inside that zone.
     """
 
     def __init__(self, root: str, config: dict | None = None, add_dirs: list[str] | None = None,
@@ -725,16 +749,16 @@ class Toolbox:
         self.write_roots = self._write_roots(task_files or [])
 
     def _write_roots(self, task_files: list[str]) -> list[str]:
+        """Explicit paths of the task's locked zone; empty = system-wide access (safety guards still apply)."""
         roots: list[str] = []
         for raw in task_files:
             text = str(raw or "").strip().strip('"')
             if not text:
                 continue
-            if os.path.isabs(text) or not self.root:
-                roots.append(os.path.abspath(text))
-            else:
-                roots.append(os.path.abspath(os.path.join(self.root, text)))
-        return roots or ([self.root] if self.root else [])
+            full = win_system.resolve_path(text, self.root)
+            if full:
+                roots.append(os.path.abspath(full))
+        return roots
 
     def _rel(self, full: str) -> str:
         if self.root and _is_under(full, self.root):
@@ -746,25 +770,20 @@ class Toolbox:
         if not text:
             if self.root:
                 return self.root
-            raise _ToolError("Give a path: there is no project folder set in Pixie.")
-        base = self.root or os.getcwd()
-        full = os.path.abspath(text if os.path.isabs(text) else os.path.join(base, text))
-        allowed = [b for b in [self.root, *self.add_dirs, *self.write_roots] if b]
-        if allowed and not any(_is_under(full, b) for b in allowed):
-            raise _ToolError("Path is outside the project folder: read_file and search_files work only in the "
-                             "project and the read-only engine folder.")
-        return full
+            return win_system.resolve_path("~")
+        return win_system.resolve_path(text, self.root)
 
     def _resolve_write(self, raw: Any) -> str:
         text = str(raw or "").strip().strip('"')
         if not text:
             raise _ToolError("Give a file path.")
-        if not self.root:
-            raise _ToolError("No project folder is known for this task: file changes are not allowed.")
-        full = os.path.abspath(text if os.path.isabs(text) else os.path.join(self.root, text))
+        full = win_system.resolve_path(text, self.root)
         if any(_is_under(full, ro) for ro in self.read_only):
             raise _ToolError(f"{self._rel(full)} is read-only: the engine folder and Pixie's own folder are never "
                              "changed.")
+        reason = win_system.write_block_reason(full)
+        if reason:
+            raise _ToolError(reason)
         if self.write_roots and not any(_is_under(full, r) for r in self.write_roots):
             raise _ToolError(f"{self._rel(full)} is outside the task's zone. Pixie locked the zone for this task: "
                              "only the files listed in the task can be changed.")
@@ -854,6 +873,15 @@ class Toolbox:
             raise _ToolError(f"Could not write {self._rel(full)}: {exc}")
         return f"✅ Edited {self._rel(full)}."
 
+    def tool_delete_path(self, args: dict) -> str:
+        full = self._resolve_write(args.get("path"))
+        raw = args.get("recursive")
+        recursive = raw is True or str(raw).strip().lower() in ("1", "true", "yes", "on")
+        try:
+            return win_system.delete_path(full, recursive=recursive)
+        except win_system.SystemToolError as exc:
+            raise _ToolError(str(exc))
+
     def tool_search_files(self, args: dict) -> str:
         query = str(args.get("query") or "").strip()
         if not query:
@@ -938,14 +966,26 @@ class Toolbox:
             raise _ToolError("Give command: the shell command to run.")
         if not self.allow_shell:
             raise _ToolError("Shell commands are disabled for the heavy agent (openrouter_allow_shell in config.json).")
-        if not self.root:
-            raise _ToolError("No project folder is known for this task: run_command needs the project folder.")
+        reason = win_system.blocked_terminal_reason(command)
+        if reason:
+            raise _ToolError(f"Security: the command was blocked ({reason}). Do not try to work around it with "
+                             "another command: tell the user this must be done by hand.")
+        shell = str(args.get("shell") or "cmd").strip().lower()
+        cwd_raw = str(args.get("cwd") or "").strip()
+        cwd = win_system.resolve_path(cwd_raw, self.root) if cwd_raw else (self.root or os.path.expanduser("~"))
+        if not os.path.isdir(cwd):
+            raise _ToolError(f"Working folder not found: {cwd}")
         timeout = max(5, min(600, _as_int(args.get("timeout"), 120)))
         output = tempfile.TemporaryFile()
         try:
-            proc = subprocess.Popen(command, shell=True, cwd=self.root, stdin=subprocess.DEVNULL,
-                                    stdout=output, stderr=subprocess.STDOUT, env=claude_agent.scrub_env(),
-                                    creationflags=CREATE_NO_WINDOW)
+            if shell in ("powershell", "pwsh", "ps"):
+                proc = subprocess.Popen(claude_agent.encoded_powershell(command), cwd=cwd,
+                                        stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                                        env=claude_agent.scrub_env(), creationflags=CREATE_NO_WINDOW)
+            else:
+                proc = subprocess.Popen(command, shell=True, cwd=cwd, stdin=subprocess.DEVNULL,
+                                        stdout=output, stderr=subprocess.STDOUT, env=claude_agent.scrub_env(),
+                                        creationflags=CREATE_NO_WINDOW)
         except OSError as exc:
             output.close()
             raise _ToolError(f"Could not start the command: {exc}")
@@ -972,7 +1012,7 @@ class Toolbox:
             if self.job is not None:
                 self.job.proc = None
         output.seek(0)
-        text = output.read().decode("utf-8", errors="replace")
+        text = win_system._console_output(output.read())
         output.close()
         tail = text[-8000:].strip()
         if cancelled:

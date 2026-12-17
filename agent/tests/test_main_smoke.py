@@ -38,9 +38,13 @@ class MainSmokeTest(unittest.TestCase):
         self.assertIn("ue_bp_graph_edit", mcp)
         self.assertIn("execute_unreal_python", mcp)
         self.assertIn("ue_bp_template", mcp)
-        for forbidden in ("claude_delegate", "background_tasks", "execute_terminal_command", "ue_undo", "open_app",
-                          "type_text", "manage_file"):
-            self.assertNotIn(forbidden, mcp, "Claude must not drive Windows, undo or delegate through Pixie")
+        # System-level Windows reach for the second brain: desktop control and whole-PC system tools.
+        for expected in ("open_app", "open_url", "focus_window", "type_text", "press_key", "window_control",
+                         "system_info", "list_processes", "kill_process", "list_windows", "screenshot", "clipboard"):
+            self.assertIn(expected, mcp, "the second brain works across the whole Windows PC")
+        for forbidden in ("claude_delegate", "background_tasks", "execute_terminal_command", "ue_undo",
+                          "manage_file"):
+            self.assertNotIn(forbidden, mcp, "undo, delegation and raw file/terminal control stay Pixie's own")
         self.assertEqual(self.report["mcp_schema_types"], ["object"])
 
     def test_prompt_and_defaults(self):

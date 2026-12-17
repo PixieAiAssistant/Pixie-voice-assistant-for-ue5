@@ -609,9 +609,11 @@ def project_dir(config: dict | None = None) -> str:
 
 
 CONSOLE_MCP_FILE = "pixie_mcp_console.json"
-INTERACTIVE_HINT = ("You are running inside Pixie, a voice assistant for Unreal Engine. The running Unreal Editor is "
-                    "reachable through the `pixie` MCP tools (ue_*, ue_bp_*, execute_unreal_python): actors, levels, "
-                    "Blueprints, materials, input, assets, editor Python. Every edit there is one undoable step.")
+INTERACTIVE_HINT = ("You are running inside Pixie, a voice assistant on Windows. Work across the whole PC like a "
+                    "desktop IDE agent: files, PowerShell/cmd, installed apps, windows, processes and screenshots. "
+                    "The running Unreal Editor is reachable through the `pixie` MCP tools (ue_*, ue_bp_*, "
+                    "execute_unreal_python): actors, levels, Blueprints, materials, input, assets, editor Python. "
+                    "Every edit there is one undoable step.")
 
 
 def console_mcp_path() -> Path:
@@ -663,7 +665,7 @@ def open_claude_window(config: dict | None = None, cwd: str | None = None, popen
     if mcp_path is None:
         candidate = console_mcp_path()
         mcp_path = str(candidate) if candidate.is_file() else ""
-    folder = cwd or project_dir(config)
+    folder = cwd or project_dir(config) or os.path.expanduser("~")
     try:
         popen(interactive_command(cli, mcp_path, resume), cwd=folder or None, env=child_env(config),
               creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
@@ -676,25 +678,35 @@ def open_claude_window(config: dict | None = None, cwd: str | None = None, popen
 # Packaging a task
 # ---------------------------------------------------------------------------
 
-SYSTEM_APPEND = """You are the heavy-lifting partner of Pixie, a voice assistant for Unreal Engine game developers.
-Pixie (a real-time voice model) handles simple requests herself and delegated THIS task to you because it needs
-deep work: C++, complex logic, debugging, refactoring, builds or checks. Work autonomously; never stop to ask for
-permission. The user can watch your work live in the Pixie console and may type messages to you there: a message
-from the user in the middle of the task is a correction or an extra instruction, follow it.
+SYSTEM_APPEND = """You are the heavy-lifting partner of Pixie, a voice assistant on the user's Windows PC (and a buddy for
+Unreal Engine 5 developers). Pixie (a real-time voice model) handles simple requests herself and delegated THIS task
+to you because it needs deep work: C++ or other programming, complex logic, debugging, refactoring, builds, Windows
+automation, scripts, installing/configuring software or long multi-step operations on the PC. Work autonomously; never
+stop to ask for permission. The user can watch your work live in the Pixie console and may type messages to you there:
+a message from the user in the middle of the task is a correction or an extra instruction, follow it.
 
-Rules:
-- Stay inside the task's zone (the files, folders and assets listed in the task). Pixie has locked that zone for you
-  and keeps the user away from it. If you must touch something outside the zone, the Pixie tools will refuse:
-  then finish what you can and explain what is left.
+You work across the WHOLE Windows PC like a desktop IDE agent — not only inside the Unreal project:
+- Files: read, create and edit files anywhere the user can (absolute paths like D:\\Work\\notes.txt, ~, %USERPROFILE%,
+  or relative to the working folder). The engine folder and Pixie's own folder are READ-ONLY reference.
+- Shell: Bash/PowerShell tools run cmd/PowerShell commands (system info, processes, services, registry, installs,
+  scripts, builds). Prefer them for command-line work; write text files with the file tools, not cmd echo.
+- Desktop and system tools through the `pixie` MCP server: open_app, open_url, focus_window, type_text, press_key,
+  window_control (open/focus/close real programs and windows), system_info, list_processes, kill_process,
+  list_windows, screenshot (returns a PNG path you can read), clipboard. Use them to see and drive the desktop the
+  way a user would. If a tool result says a system folder or destructive command is blocked, stop trying to work
+  around it and tell the user it must be done by hand.
+- Never destroy user data: no disk formatting, no boot/registry-HKLM changes, no deleting system folders or whole
+  drives. Do not commit or push to git unless the task explicitly says so.
+
+Unreal Engine (when the task is about the project):
 - The running Unreal Editor is reachable through the `pixie` MCP tools (ue_*, execute_unreal_python, ue_bp_*): actors,
   levels, Blueprint graphs, variables, materials, input, assets, Python in the editor, compile. They are the same tools
   Pixie herself uses: prefer them over guessing; read before you edit. execute_unreal_python can do anything the
-  editor's Python API can.
-  Every edit you make there is one undoable step in the editor ("Claude task #N").
+  editor's Python API can. Every edit you make there is one undoable step in the editor ("Claude task #N").
 - C++ changes: keep them compiling. If you build, use the project's own engine (path in the task). If the editor is
   open, prefer Live Coding (ue_run_console "LiveCoding.Compile") or explain that the editor must be closed to build.
-- The engine folder is READ-ONLY reference (headers, sources): never edit, write or delete files there.
-- Do not commit, push, delete user data or touch anything outside the project unless the task explicitly says so.
+- If the task lists a locked zone (files/folders/assets), Pixie locked it for this task and keeps the user away
+  from it: stay inside it. If a tool refuses a path outside the zone, finish what you can and explain what is left.
 - {final_rule}"""
 
 FINAL_SPOKEN = ("FINAL MESSAGE: Pixie reads it out loud. Write it in {language}, plain spoken words, at most 6 short "
@@ -722,7 +734,10 @@ def build_prompt(task: str, context: dict[str, Any]) -> str:
     if context.get("acceptance"):
         lines += ["DONE WHEN:", str(context["acceptance"]).strip(), ""]
     lines.append("PROJECT CONTEXT:")
-    for label, key in (("Unreal project", "project_file"), ("Project folder", "project_dir"),
+    for label, key in (("Windows", "windows_os"), ("Windows user", "windows_user"),
+                       ("User profile folder", "profile_dir"), ("Desktop", "desktop_dir"),
+                       ("Downloads", "downloads_dir"), ("Documents", "documents_dir"),
+                       ("Unreal project", "project_file"), ("Project folder", "project_dir"),
                        ("Unreal Engine version", "ue_version"), ("Engine folder", "engine_dir"),
                        ("Open level", "level"), ("Selected in the editor", "selection"),
                        ("PixieBridge plugin", "plugin")):
@@ -752,11 +767,15 @@ def default_zone(kind: str, project_dir: str) -> list[str]:
         return [rl.EDITOR]
     if kind in ("analysis", "review", "read"):
         return []
+    # System-level Windows work: no Unreal zone is locked (explicit `files` still lock the named paths).
+    if kind in ("windows", "system", "os", "script", "scripting", "powershell", "install", "maintenance"):
+        return []
     return [rl.EDITOR] + ([rl.file_key(base)] if base else [])
 
 
 def build_command(cli: str, config: dict, mcp_config_path: str | None, system_file: str,
-                  add_dirs: list[str] | None = None, resume: str = "", stream_input: bool = False) -> list[str]:
+                  add_dirs: list[str] | None = None, resume: str = "", stream_input: bool = False,
+                  open_dirs: list[str] | None = None) -> list[str]:
     cmd = [cli, "-p", "--output-format", "stream-json", "--verbose",
            "--permission-mode", str(config.get("claude_permission_mode") or "acceptEdits"),
            "--append-system-prompt-file", system_file]
@@ -785,7 +804,36 @@ def build_command(cli: str, config: dict, mcp_config_path: str | None, system_fi
     for folder in add_dirs or []:
         if folder and os.path.isdir(folder):
             cmd += ["--add-dir", folder]
+    # Extra folders Claude may also EDIT (the whole PC: the user profile and the fixed drives), so system-level
+    # tasks are not confined to the project folder.
+    for folder in open_dirs or []:
+        if folder and os.path.isdir(folder):
+            cmd += ["--add-dir", folder]
     return cmd
+
+
+def system_open_dirs(config: dict | None = None) -> list[str]:
+    """Folders the heavy agent may work in outside the project: the user profile and the fixed drives.
+
+    Config `claude_system_access` (default true) turns this off for users who want the second brain confined
+    to the project folder."""
+    raw = (config or {}).get("claude_system_access", True)
+    if raw is False:
+        return []
+    if isinstance(raw, str) and raw.strip().lower() in ("0", "false", "no", "off"):
+        return []
+    dirs: list[str] = []
+    home = os.path.expanduser("~")
+    if home and os.path.isdir(home):
+        dirs.append(home)
+    try:
+        import win_system
+        for drive in win_system.fixed_drives():
+            if os.path.isdir(drive) and drive not in dirs:
+                dirs.append(drive)
+    except Exception:
+        pass
+    return dirs
 
 
 def _rule_path(folder: str) -> str:
@@ -944,7 +992,8 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
         with open(system_file, "w", encoding="utf-8") as f:
             f.write(system_text(language, job.id, bool(config.get("_direct"))))
         mcp_path = write_mcp_config(tmp, mcp["url"], mcp["token"]) if mcp else None
-        cmd = build_command(cli, config, mcp_path, system_file, add_dirs, resume=resume, stream_input=stream_input)
+        cmd = build_command(cli, config, mcp_path, system_file, add_dirs, resume=resume, stream_input=stream_input,
+                            open_dirs=system_open_dirs(config))
         env = child_env(config, {"PIXIE_TASK_ID": job.id})
         if getattr(job, "cancel_requested", False):
             return False, "cancelled by the user"

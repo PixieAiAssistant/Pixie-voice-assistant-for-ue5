@@ -113,8 +113,15 @@ DEFAULTS: dict[str, Any] = {
     "show_control_panel": True,
     "panel_pos": None,
     "mic_mute_hotkey": "ctrl+alt+m",
+    "ptt_hotkey": "ctrl+shift+space",   # push-to-talk: hold to talk, release to stop
+    "mic_mode": "free",                 # free (always listening) | toggle (mic on/off key) | ptt (push-to-talk)
     "panel_hotkey": "ctrl+alt+p",
     "undo_hotkey": "ctrl+alt+z",  # undo Pixie's last command in Unreal
+    # Voice interaction: Pixie waits for the end of the user's phrase instead of talking over it.
+    "vad_silence_ms": 1150,             # how long a pause ends the user's turn (server VAD)
+    "vad_prefix_ms": 300,               # speech needed before the server commits the start of a turn
+    "vad_end_sensitivity": "low",       # low = the server ends the user's speech less often
+    "voice_hold_ms": 450,               # local hold of a reply while the microphone still hears the user
     "telemetry": False,  # reserved: telemetry is not implemented yet and sends nothing
     "onboarding_complete": False,
     # The second, "heavy" agent: Claude Code CLI or an OpenRouter model (claude_agent.py / openrouter_agent.py).

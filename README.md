@@ -36,7 +36,7 @@ You say *"put a point light above the table and make it warmer"*, and Pixie does
 | 🛡 **Guard rails** | Names are checked against the engine and close matches are suggested for typos. Graph edits are atomic, so a batch either applies in full or not at all. Dangerous Python and shell commands are blocked. |
 | 🖥 **Windows helper** | Opens installed apps and websites, switches windows, types text into the right window, presses shortcuts, manages files, runs safe terminal commands. |
 | 📄 **Knows your game** | Attach your design document (PDF, TXT or Markdown). Pixie reads it and searches it when needed. |
-| 🤝 **Second brain for heavy tasks** (optional) | Connect **Claude Code** (your Claude Pro/Max subscription) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more, pay per use) and hand off C++, refactoring, debugging and builds. It works in the background while you keep talking to Pixie. |
+| 🤝 **Second brain for heavy tasks** (optional) | Connect **Claude Code** (your Claude Pro/Max subscription) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more, pay per use) and hand off C++, refactoring, debugging, builds and complex Windows work. It works across the whole Windows PC like a desktop IDE agent — files, PowerShell, programs, windows, processes — not only in Unreal, while you keep talking to Pixie. |
 | 🌍 **8 languages** | English, Русский, Українська, Español, 中文, हिन्दी, Français, Deutsch. |
 
 ## The floating panel
@@ -52,17 +52,21 @@ A small always-on-top panel shows what Pixie is doing without getting in your wa
 * **Recent actions:** click the dot to see the history.
 * Mic mute, speaker volume and output device controls.
 * **Second brain button** (the sparkle) with its own status lamp: violet while a heavy task works, green when ready, red if the last task failed. Click it to open the second-brain window.
-* Global hotkeys: **Ctrl+Alt+M** mutes the mic, **Ctrl+Alt+P** shows or hides the panel, **Ctrl+Alt+B** opens the second-brain window. You can change them from the panel's right-click menu.
+* Global hotkeys: **Ctrl+Alt+M** mutes the mic, **Ctrl+Alt+P** shows or hides the panel, **Ctrl+Alt+B** opens the second-brain window. You can change them from the panel's right-click menu, and **Settings → Voice input** picks how the microphone works: free talk, a mic on/off key, or push-to-talk (рация, **Ctrl+Shift+Space** by default — hold to talk, release to stop).
 
 ## The second brain
 
-Heavy work — C++, debugging, refactoring, builds — goes to a heavy model while you keep talking to Pixie:
+Heavy work — C++, debugging, refactoring, builds, complex Windows tasks — goes to a heavy model while you keep talking to Pixie:
 **Claude Code** (your Claude Pro/Max subscription) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more).
-Both reach the running editor through Pixie's own tools, with the same undo history.
+Both reach the running editor through Pixie's own tools, with the same undo history, and Pixie hands over work that is
+beyond her own quick tools even when it is about Windows itself: PowerShell scripts, installing or configuring software,
+bulk file work, programs, windows, processes and screenshots across the whole PC. System folders and whole drives stay
+protected.
 
 The sparkle button on the panel (or **Ctrl+Alt+B**) opens its window: every session with the model's thinking, each
 tool call and its result, cost and time. Type into it while a task runs and the model reads it at its next step; a
-finished task continues as a chat; **New chat** gives the model a task of your own.
+finished task continues as a chat; **New chat** gives the model a task of your own; **✕** on a session deletes it and
+**Clear** tidies up every finished session.
 
 <p align="center">
   <img src="docs/images/second-brain.png" width="760" alt="The second-brain window" />
@@ -134,14 +138,13 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
-## What's new in 1.5.3
+## What's new in 1.6.0
 
-* **Drop-down lists open again:** in 1.5.2 the UE version picker and the lists in Settings closed the moment they opened (Windows handed the focus back to the window when the mouse button went up). They now close on a click outside, Esc, moving the window or switching to another app.
-* **The home window fits its content:** no empty band under Exit; it grows when the update banner appears, and a size you set by hand stays. The second-brain card no longer has an empty gap while Claude is being checked.
-* **Starting Pixie shows only the loading card:** a rounded card in the middle of the screen (it can be dragged) instead of a whole window with the card inside; the home window comes back when Pixie is ready.
-* **Light theme:** the Pixie capsule is indigo. The theme button shows a crisp drawn sun / moon instead of blurry font glyphs.
-* **Crisp status dots:** the dot in the Pixie capsule, the second-brain lamp (Claude and OpenRouter) and the wizard's dot are drawn smoothly, with a halo, a rim and a highlight.
-* **Emoji in lists:** personalities like "🎮 Witty Gamer Buddy" show a sharp colour icon level with the text, in the field and in the open list.
+* **The second brain works across the whole Windows PC:** it is a system-level agent now, not only an Unreal one. Both brains can work with files anywhere the user can write, run cmd/PowerShell commands, see processes and windows, take screenshots, use the clipboard, open apps/websites, focus windows, type and press keys (the desktop tools are published on Pixie's MCP endpoint). System folders, Program Files, drive roots and the user profile folder itself stay protected.
+* **Pixie knows her limits — Windows included:** simple requests she does herself; PowerShell scripts, installs and setup, bulk file work, multi-step or programming tasks on the PC are handed to the second brain (`claude_delegate`, kinds `windows` / `system`) even when they have nothing to do with Unreal.
+* **Pixie stops talking over you:** the server VAD waits for a longer pause (1.15 s, low end sensitivity) before it ends your turn, and a local hold keeps the first words of a reply back while the microphone still hears your voice — a half-finished phrase is no longer interrupted.
+* **Delete sessions in the second-brain window:** every session row has a **✕** (a running one asks first and is stopped); **Clear** removes every finished session.
+* **Voice input card in Settings:** choose **Free talk / Mic on-off / Push-to-talk** with one switch, and set the push-to-talk hotkey there (default **Ctrl+Shift+Space**, hold to talk, release to stop). The mode is also in the panel menu; all texts are in the 8 languages.
 
 Older releases: [CHANGELOG.md](CHANGELOG.md).
 
@@ -165,7 +168,8 @@ Older releases: [CHANGELOG.md](CHANGELOG.md).
 | Blueprints, materials, input | `agent/ue_blueprint_tools.py`, `agent/ue_material_tools.py`, `agent/ue_input_tools.py` |
 | Blueprint templates | `agent/ue_bp_templates.py` |
 | Second brain (Claude Code / OpenRouter) and background tasks | `agent/claude_agent.py`, `agent/claude_setup.py`, `agent/openrouter_agent.py`, `agent/openrouter_setup.py`, `agent/claude_tools.py`, `agent/job_manager.py`, `agent/resource_locks.py` |
-| Windows helper | `agent/win_apps.py` |
+| Windows helper | `agent/win_apps.py`, `agent/win_system.py` |
+| Voice flow (VAD tuning, reply hold) | `agent/voice_flow.py` |
 | Undo and action history | `agent/action_journal.py`, `agent/ue_undo.py` |
 | Safety | `agent/ue_python_guard.py` |
 | Panel and app UI | `agent/control_pill.py`, `agent/brain_console.py`, `agent/app_shell.py`, `agent/onboarding.py`, `agent/ui_theme.py` |

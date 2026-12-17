@@ -521,6 +521,8 @@ class Pill:
         m.add_separator()
         m.add_command(label=_t("pill_hotkey_mute", hotkey=hotkeys.pretty(keys["mute"])),
                       command=lambda: self._capture_hotkey("mic_mute_hotkey"))
+        m.add_command(label=_t("pill_hotkey_ptt", hotkey=hotkeys.pretty(keys.get("ptt", audio_control.DEFAULT_PTT_HOTKEY))),
+                      command=lambda: self._capture_hotkey("ptt_hotkey"))
         m.add_command(label=_t("pill_hotkey_panel", hotkey=hotkeys.pretty(keys["panel"])),
                       command=lambda: self._capture_hotkey("panel_hotkey"))
         m.add_command(label=_t("pill_hotkey_undo", hotkey=hotkeys.pretty(keys["undo"])),

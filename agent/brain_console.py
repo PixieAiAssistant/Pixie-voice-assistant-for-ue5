@@ -412,6 +412,8 @@ class BrainConsole:
         self._dots = 0                       # tool-call markers ("●") drawn so far: recoloured by their result
         self._last_assistant = ""
         self._fonts: dict = {}
+        self._pending: list = []             # callbacks from worker threads, run in the Tk thread by _poll
+        self._pending_lock = threading.Lock()
         self._build()
         self._geometry()
         _dark_title_bar(self.win)
@@ -467,8 +469,15 @@ class BrainConsole:
         self.provider_lbl.pack(fill="x", padx=px(16), pady=(0, px(14)))
         self.new_btn = self._side_button(self.side, "＋  " + _t("brain_new_chat"), self._new_chat, primary=True)
         self.new_btn.pack(fill="x", padx=px(12), pady=(0, px(14)))
-        tk.Label(self.side, text=_t("brain_sessions").upper(), bg=SIDEBAR, fg=TEXT_FAINT,
-                 font=(self.f_small[0], 8, "bold"), anchor="w").pack(fill="x", padx=px(18), pady=(0, px(6)))
+        sess_head = tk.Frame(self.side, bg=SIDEBAR)
+        sess_head.pack(fill="x", padx=px(18), pady=(0, px(6)))
+        tk.Label(sess_head, text=_t("brain_sessions").upper(), bg=SIDEBAR, fg=TEXT_FAINT,
+                 font=(self.f_small[0], 8, "bold"), anchor="w").pack(side="left")
+        self.clear_btn = tk.Label(sess_head, text=_t("brain_clear_finished"), bg=SIDEBAR, fg=TEXT_FAINT,
+                                  font=(self.f_small[0], 8, "bold"), cursor="hand2")
+        self.clear_btn.bind("<Enter>", lambda _e: self.clear_btn.configure(fg=TEXT_DIM))
+        self.clear_btn.bind("<Leave>", lambda _e: self.clear_btn.configure(fg=TEXT_FAINT))
+        self.clear_btn.bind("<Button-1>", lambda _e: self._clear_finished())
         self.list_frame = tk.Frame(self.side, bg=SIDEBAR)
         self.list_frame.pack(fill="both", expand=True, padx=px(8))
         foot = tk.Frame(self.side, bg=SIDEBAR)
@@ -815,8 +824,23 @@ class BrainConsole:
         return None
 
     # ------------------------------------------------------------------ loop
+    def _post(self, callback) -> None:
+        """Thread-safe: a worker thread hands work to the Tk thread (run by _poll)."""
+        with self._pending_lock:
+            self._pending.append(callback)
+
+    def _run_pending(self) -> None:
+        with self._pending_lock:
+            callbacks, self._pending = self._pending, []
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception as exc:
+                logger.debug("brain console pending: %s", exc)
+
     def _poll(self):
         try:
+            self._run_pending()
             if self.win.winfo_viewable():
                 self._refresh()
         except tk.TclError:
@@ -942,6 +966,12 @@ class BrainConsole:
         for child in self.list_frame.winfo_children():
             child.destroy()
         px = self.px
+        # "Clear" appears only when there is something finished to tidy up.
+        if any(not j.active for j in jobs):
+            if not self.clear_btn.winfo_ismapped():
+                self.clear_btn.pack(side="right")
+        elif self.clear_btn.winfo_ismapped():
+            self.clear_btn.pack_forget()
         if not jobs:
             tk.Label(self.list_frame, text=_t("brain_no_sessions"), bg=SIDEBAR, fg=TEXT_FAINT, font=self.f_small,
                      anchor="w", justify="left", wraplength=max(px(80), self.side_w - px(40))).pack(
@@ -960,9 +990,13 @@ class BrainConsole:
             else:
                 dot = tk.Label(row, text="●", fg=color, bg=bg, font=self.f_small)
             dot.pack(side="left", padx=(px(10), px(8)))
+            # The ✕ deletes the session (a running one asks first and is stopped).
+            delete_btn = tk.Label(row, text="✕", bg=bg, fg=TEXT_FAINT, font=self.f_small, padx=px(6),
+                                  cursor="hand2")
+            delete_btn.pack(side="right", padx=(0, px(4)), pady=px(6))
             texts = tk.Frame(row, bg=bg)
             texts.pack(side="left", fill="x", expand=True, pady=px(6))
-            title = self._fit(job.title, self.f_body, max(px(60), self.side_w - px(54)))
+            title = self._fit(job.title, self.f_body, max(px(60), self.side_w - px(84)))
             t1 = tk.Label(texts, text=title, bg=bg, fg=TEXT if selected else "#cfcfd6", font=self.f_body, anchor="w")
             t1.pack(fill="x")
             who = "Claude" if job.kind == "claude" else "OpenRouter"
@@ -971,8 +1005,9 @@ class BrainConsole:
             t2 = tk.Label(texts, text=sub, bg=bg, fg=TEXT_FAINT, font=self.f_small, anchor="w")
             t2.pack(fill="x")
             widgets = (row, dot, texts, t1, t2)
+            all_bg = widgets + (delete_btn,)
 
-            def paint(new_bg, ws=widgets, dot=dot, d=d, color=color):
+            def paint(new_bg, ws=all_bg, dot=dot, d=d, color=color):
                 for x in ws:
                     x.configure(bg=new_bg)
                 img = self._dot(d, color, new_bg)
@@ -984,6 +1019,10 @@ class BrainConsole:
                 if not selected:
                     wdg.bind("<Enter>", lambda _e, p=paint: p(SURFACE))
                     wdg.bind("<Leave>", lambda _e, p=paint: p(SIDEBAR))
+            delete_btn.bind("<Button-1>", lambda _e, j=job: self._delete_session(j))
+            delete_btn.bind("<Enter>", lambda _e, p=paint, b=delete_btn: (p(SURFACE), b.configure(fg=RED)))
+            delete_btn.bind("<Leave>", lambda _e, p=paint, b=delete_btn: (
+                p(SURFACE_HI if selected else SIDEBAR), b.configure(fg=TEXT_FAINT)))
 
     def _fit(self, text: str, font, px: int) -> str:
         """Ellipsize by real pixel width (titles of any script fit the sidebar)."""
@@ -1123,6 +1162,59 @@ class BrainConsole:
         self.text.delete("1.0", "end")
         self._refresh()
 
+    def _delete_session(self, job):
+        """The ✕ on a session row: delete it (a running session asks first and is stopped)."""
+        if job.active:
+            try:
+                from tkinter import messagebox
+                if not messagebox.askyesno(_t("brain_delete_title"), _t("brain_delete_active", title=job.title),
+                                           parent=self.win):
+                    return
+            except Exception:
+                pass
+
+        def work():
+            try:
+                import claude_tools
+                ok, info = claude_tools.console_delete(job.id)
+            except Exception as exc:
+                ok, info = False, str(exc)
+            self._post(lambda: self._deleted(job.id, ok, info))
+
+        threading.Thread(target=work, name="pixie-brain-delete", daemon=True).start()
+
+    def _deleted(self, job_id, ok: bool, info: str):
+        if self.selected == job_id:
+            self.selected = None
+            self.rendered, self.rendered_version = 0, -1
+            self.text.delete("1.0", "end")
+        if not ok:
+            self._flash(str(info).lstrip("❌ ").split(". ")[0][:140])
+        self.list_sig = None
+        self._refresh()
+
+    def _clear_finished(self):
+        """Deletes every finished session; running or queued ones stay."""
+
+        def work():
+            try:
+                import claude_tools
+                ok, info, removed = claude_tools.console_clear_finished()
+            except Exception as exc:
+                ok, info, removed = False, str(exc), 0
+            self._post(lambda: self._cleared(ok, info, removed))
+
+        threading.Thread(target=work, name="pixie-brain-clear", daemon=True).start()
+
+    def _cleared(self, ok: bool, info: str, removed: int):
+        if not ok:
+            self._flash(str(info).lstrip("❌ ").split(". ")[0][:140])
+        self.selected = None
+        self.rendered, self.rendered_version = 0, -1
+        self.text.delete("1.0", "end")
+        self.list_sig = None
+        self._refresh()
+
     def _new_chat(self):
         self.select(None)
         self.input.focus_set()
@@ -1154,7 +1246,7 @@ class BrainConsole:
                 ok, info, job = claude_tools.console_send(text, job_id)
             except Exception as exc:
                 ok, info, job = False, str(exc), None
-            self.win.after(0, lambda: self._sent(ok, info, job, text))
+            self._post(lambda: self._sent(ok, info, job, text))
 
         threading.Thread(target=work, name="pixie-brain-send", daemon=True).start()
 

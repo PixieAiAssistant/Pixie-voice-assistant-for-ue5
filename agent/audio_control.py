@@ -26,9 +26,23 @@ except Exception:  # pragma: no cover - Python 3.13+
 _LOCK = threading.Lock()
 
 DEFAULT_MUTE_HOTKEY = "ctrl+alt+m"
+DEFAULT_PTT_HOTKEY = "ctrl+shift+space"  # push-to-talk: hold to talk
 DEFAULT_PANEL_HOTKEY = "ctrl+alt+p"
 DEFAULT_UNDO_HOTKEY = "ctrl+alt+z"
 DEFAULT_BRAIN_HOTKEY = "ctrl+alt+b"     # the second-brain window (brain_console.py)
+
+# How the microphone is activated (the Voice input card in Settings):
+#   free   — always listening (hands-free); the mic button / hotkey mutes it
+#   toggle — the mic starts off; the mic button / hotkey switches it on and off
+#   ptt    — push-to-talk (рация): listening only while the PTT hotkey is held down
+MIC_MODES = ("free", "toggle", "ptt")
+DEFAULT_MIC_MODE = "free"
+_MODE_TTL = 0.4             # seconds a read of mic_mode from config.json is cached
+
+
+def normalize_mic_mode(value) -> str:
+    mode = str(value or "").strip().lower()
+    return mode if mode in MIC_MODES else DEFAULT_MIC_MODE
 
 
 def _clamp_volume(value) -> int:
@@ -39,10 +53,14 @@ def _clamp_volume(value) -> int:
 
 
 _cfg = load_config()
+_initial_mode = normalize_mic_mode(_cfg.get("mic_mode"))
 _state = {
     "volume": _clamp_volume(_cfg.get("pixie_volume", 60)),   # 0..100 %
     "output_muted": False,                                    # quick "speaker off" on the panel
-    "mic_muted": False,                                       # always on at startup
+    "mic_muted": _initial_mode == "toggle" or _initial_mode == "ptt",   # effective "not listening"
+    "manual_muted": _initial_mode == "toggle",                # the user's own mute switch
+    "mic_mode": _initial_mode,
+    "ptt_held": False,                                        # push-to-talk key is held down right now
     "connected": False,
     "mic_level": 0.0,                                         # 0..1 for the panel animation
     "speaking_until": 0.0,                                    # until when Pixie's voice is playing
@@ -50,15 +68,76 @@ _state = {
     "changed": time.monotonic(),
 }
 del _cfg
+_mode_cache = {"at": 0.0, "mode": _initial_mode}
 
 
 def _touch() -> None:
     _state["changed"] = time.monotonic()
 
 
-def snapshot() -> dict:
+def _effective_muted_locked(mode: str) -> bool:
+    """True when the microphone is not listening right now (for the panel, the lamp and the input loop)."""
+    if mode == "ptt":
+        return not (_state["ptt_held"] and not _state["manual_muted"])
+    return bool(_state["manual_muted"])
+
+
+def _sync_muted_locked() -> None:
+    _state["mic_muted"] = _effective_muted_locked(_state["mic_mode"])
+
+
+def _apply_mode_locked(mode: str, force: bool = False) -> None:
+    """Switches the microphone mode: toggle starts with the mic off (the key turns it on), free/ptt unmuted."""
+    if mode == _state["mic_mode"] and not force:
+        return
+    _state["mic_mode"] = mode
+    _state["ptt_held"] = False
+    _state["manual_muted"] = mode == "toggle"
+    _sync_muted_locked()
+    _touch()
+
+
+def voice_mode(refresh: bool = False) -> str:
+    """Current microphone mode (free | toggle | ptt), re-read from config.json at most every 0.4 s.
+
+    The Settings window runs in the dashboard process and writes config.json; reading it back here lets a
+    running Pixie switch mode without a restart.
+    """
+    now = time.monotonic()
+    if not refresh and now - _mode_cache["at"] < _MODE_TTL:
+        with _LOCK:
+            return _state["mic_mode"]
+    try:
+        mode = normalize_mic_mode(load_config().get("mic_mode"))
+    except Exception:
+        with _LOCK:
+            return _state["mic_mode"]
     with _LOCK:
-        return dict(_state)
+        _mode_cache.update(at=now, mode=mode)
+        _apply_mode_locked(mode)
+        return _state["mic_mode"]
+
+
+def set_voice_mode(mode: str) -> str:
+    """Switches the mode right away (tests, the panel) and stores it in config.json."""
+    mode = normalize_mic_mode(mode)
+    with _LOCK:
+        _apply_mode_locked(mode, force=True)
+        _mode_cache.update(at=time.monotonic(), mode=mode)
+    try:
+        update_config(mic_mode=mode)
+    except Exception:
+        pass
+    return mode
+
+
+def snapshot() -> dict:
+    mode = voice_mode()
+    with _LOCK:
+        snap = dict(_state)
+        snap["mic_mode"] = mode
+        snap["mic_muted"] = _effective_muted_locked(mode)
+        return snap
 
 
 # ---------------- volume ----------------
@@ -123,21 +202,53 @@ def apply_volume(pcm16: bytes) -> bytes:
 
 # ---------------- microphone ----------------
 
+def listening() -> bool:
+    """Is the microphone being sent to Pixie right now? (mode-aware: free / toggle / push-to-talk)"""
+    return not mic_muted()
+
+
 def mic_muted() -> bool:
-    return _state["mic_muted"]
+    """Effective state: True when the microphone is not listening right now (for the panel and the lamp)."""
+    mode = voice_mode()
+    with _LOCK:
+        return _effective_muted_locked(mode)
 
 
 def set_mic_muted(muted: bool) -> bool:
+    """The user's mute switch (the panel button, the mic hotkey, the voice command)."""
+    mode = voice_mode()
     with _LOCK:
-        _state["mic_muted"] = bool(muted)
+        _state["manual_muted"] = bool(muted)
         if muted:
             _state["mic_level"] = 0.0
+        _sync_muted_locked()
         _touch()
-    return _state["mic_muted"]
+        return _effective_muted_locked(mode)
 
 
 def toggle_mic() -> bool:
-    return set_mic_muted(not _state["mic_muted"])
+    with _LOCK:
+        muted = not _state["manual_muted"]
+    return set_mic_muted(muted)
+
+
+def ptt_held() -> bool:
+    return bool(_state["ptt_held"])
+
+
+def set_ptt_held(held: bool) -> bool:
+    """Push-to-talk key state (called by the hotkey listener on key down / key up)."""
+    mode = voice_mode()
+    with _LOCK:
+        held = bool(held)
+        if held == _state["ptt_held"]:
+            return _effective_muted_locked(mode)
+        _state["ptt_held"] = held
+        if held:
+            _state["manual_muted"] = False     # holding the key always talks
+        _sync_muted_locked()
+        _touch()
+        return _effective_muted_locked(mode)
 
 
 def report_mic_level(rms: float) -> None:
@@ -178,6 +289,7 @@ def hotkeys() -> dict:
     cfg = load_config()
     return {
         "mute": str(cfg.get("mic_mute_hotkey") or DEFAULT_MUTE_HOTKEY),
+        "ptt": str(cfg.get("ptt_hotkey") or DEFAULT_PTT_HOTKEY),
         "panel": str(cfg.get("panel_hotkey") or DEFAULT_PANEL_HOTKEY),
         "undo": str(cfg.get("undo_hotkey") or DEFAULT_UNDO_HOTKEY),
         "brain": str(cfg.get("brain_hotkey") or DEFAULT_BRAIN_HOTKEY),

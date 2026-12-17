@@ -248,7 +248,8 @@ class JobManager:
             job.proc = None
             job.add_event("result", job.result, state=job.state)
             self.locks.release(job.owner)
-            self._queue_report(job)
+            if not job.meta.get("_deleted"):
+                self._queue_report(job)
             self._cond.notify_all()
         self._emit(job)
         self._schedule()
@@ -315,6 +316,38 @@ class JobManager:
         self._emit(job)
         self._schedule()
         return job
+
+    def delete(self, job_id) -> str:
+        """Deletes a job from the list (a running one is stopped first, its locks are released).
+
+        Used by the second-brain window to tidy up its sessions. The result of a deleted job is never
+        announced: the user asked for it to disappear.
+        """
+        try:
+            jid = int(str(job_id).strip().lstrip("#"))
+        except (TypeError, ValueError):
+            return f"❌ No background task #{job_id}."
+        with self._lock:
+            job = self._jobs.get(jid)
+            if job is None:
+                return f"❌ No background task #{jid}."
+            was_active = job.active
+        if was_active:
+            self.cancel(jid)
+        with self._lock:
+            job = self._jobs.pop(jid, None)
+            if job is None:
+                return f"❌ No background task #{jid}."
+            job.meta["_deleted"] = True
+            job.cancel_requested = True
+            if job.state in ACTIVE_STATES:
+                job.state = "cancelled"
+                job.finished = job.finished or time.time()
+            self.locks.release(job.owner)
+            self._cond.notify_all()
+        self._emit(job)
+        self._schedule()
+        return f"✅ Session #{jid} deleted."
 
     def get(self, job_id) -> Job | None:
         try:

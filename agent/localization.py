@@ -2992,6 +2992,9 @@ _BRAIN: dict[str, dict[str, str]] = {
     "en": {
         "brain_window_title": "Pixie — Second brain", "brain_title": "Second brain", "brain_new_chat": "New chat",
         "brain_sessions": "Sessions", "brain_open_cli": "Open in Claude Code",
+        "brain_delete_title": "Delete this session?",
+        "brain_delete_active": "«{title}» is still working. Stop it and delete the session?",
+        "brain_clear_finished": "Clear",
         "brain_hotkey_hint": "{hotkey} shows or hides this window.", "brain_resize_tip": "Drag to resize, click to collapse", "brain_stop": "Stop",
         "brain_empty_title": "What should we build?",
         "brain_empty_sub_ready": "{who} works in your project and in the open Unreal Editor. Tasks Pixie hands over appear on the left — open one to watch it live and steer it.",
@@ -3014,6 +3017,9 @@ _BRAIN: dict[str, dict[str, str]] = {
     "ru": {
         "brain_window_title": "Pixie — Второй мозг", "brain_title": "Второй мозг", "brain_new_chat": "Новый чат",
         "brain_sessions": "Сессии", "brain_open_cli": "Открыть в Claude Code",
+        "brain_delete_title": "Удалить сессию?",
+        "brain_delete_active": "«{title}» ещё работает. Остановить и удалить сессию?",
+        "brain_clear_finished": "Очистить",
         "brain_hotkey_hint": "{hotkey} — показать или скрыть это окно.", "brain_resize_tip": "Перетащите, чтобы изменить ширину, или нажмите, чтобы свернуть", "brain_stop": "Остановить",
         "brain_empty_title": "Что будем делать?",
         "brain_empty_sub_ready": "{who} работает в вашем проекте и в открытом Unreal Editor. Задачи, которые передаёт Pixie, появляются слева — откройте любую, чтобы следить за ней вживую и поправлять.",
@@ -3036,6 +3042,9 @@ _BRAIN: dict[str, dict[str, str]] = {
     "uk": {
         "brain_window_title": "Pixie — Другий мозок", "brain_title": "Другий мозок", "brain_new_chat": "Новий чат",
         "brain_sessions": "Сесії", "brain_open_cli": "Відкрити в Claude Code",
+        "brain_delete_title": "Видалити сесію?",
+        "brain_delete_active": "«{title}» ще працює. Зупинити й видалити сесію?",
+        "brain_clear_finished": "Очистити",
         "brain_hotkey_hint": "{hotkey} — показати або сховати це вікно.", "brain_resize_tip": "Перетягніть, щоб змінити ширину, або натисніть, щоб згорнути", "brain_stop": "Зупинити",
         "brain_empty_title": "Що будемо робити?",
         "brain_empty_sub_ready": "{who} працює у вашому проєкті та у відкритому Unreal Editor. Завдання, які передає Pixie, з'являються ліворуч — відкрийте будь-яке, щоб стежити наживо й виправляти.",
@@ -3058,6 +3067,9 @@ _BRAIN: dict[str, dict[str, str]] = {
     "es": {
         "brain_window_title": "Pixie — Segundo cerebro", "brain_title": "Segundo cerebro", "brain_new_chat": "Nuevo chat",
         "brain_sessions": "Sesiones", "brain_open_cli": "Abrir en Claude Code",
+        "brain_delete_title": "¿Eliminar esta sesión?",
+        "brain_delete_active": "«{title}» sigue trabajando. ¿Detenerla y eliminar la sesión?",
+        "brain_clear_finished": "Limpiar",
         "brain_hotkey_hint": "{hotkey} muestra u oculta esta ventana.", "brain_resize_tip": "Arrastra para cambiar el ancho o haz clic para contraer", "brain_stop": "Detener",
         "brain_empty_title": "¿Qué construimos?",
         "brain_empty_sub_ready": "{who} trabaja en tu proyecto y en el Unreal Editor abierto. Las tareas que Pixie delega aparecen a la izquierda: abre una para verla en vivo y corregirla.",
@@ -3080,6 +3092,9 @@ _BRAIN: dict[str, dict[str, str]] = {
     "zh": {
         "brain_window_title": "Pixie — 第二大脑", "brain_title": "第二大脑", "brain_new_chat": "新对话",
         "brain_sessions": "会话", "brain_open_cli": "在 Claude Code 中打开",
+        "brain_delete_title": "删除该会话？",
+        "brain_delete_active": "「{title}」仍在运行。是否停止并删除该会话？",
+        "brain_clear_finished": "清除",
         "brain_hotkey_hint": "{hotkey} 显示或隐藏此窗口。", "brain_resize_tip": "拖动可调整宽度，单击可折叠", "brain_stop": "停止",
         "brain_empty_title": "我们要做什么？",
         "brain_empty_sub_ready": "{who} 在你的项目和打开的 Unreal Editor 中工作。Pixie 交出的任务显示在左侧——打开任意一个即可实时查看并纠正。",
@@ -3102,6 +3117,9 @@ _BRAIN: dict[str, dict[str, str]] = {
     "hi": {
         "brain_window_title": "Pixie — दूसरा दिमाग", "brain_title": "दूसरा दिमाग", "brain_new_chat": "नई चैट",
         "brain_sessions": "सत्र", "brain_open_cli": "Claude Code में खोलें",
+        "brain_delete_title": "यह सत्र हटाएँ?",
+        "brain_delete_active": "«{title}» अभी काम कर रहा है। रोककर सत्र हटाएँ?",
+        "brain_clear_finished": "साफ़ करें",
         "brain_hotkey_hint": "{hotkey} यह विंडो दिखाता या छिपाता है।", "brain_resize_tip": "चौड़ाई बदलने के लिए खींचें, छिपाने के लिए क्लिक करें", "brain_stop": "रोकें",
         "brain_empty_title": "क्या बनाएँ?",
         "brain_empty_sub_ready": "{who} आपके प्रोजेक्ट और खुले Unreal Editor में काम करता है। Pixie द्वारा सौंपे गए कार्य बाईं ओर दिखते हैं — किसी को खोलकर लाइव देखें और सुधारें।",
@@ -3124,6 +3142,9 @@ _BRAIN: dict[str, dict[str, str]] = {
     "fr": {
         "brain_window_title": "Pixie — Second cerveau", "brain_title": "Second cerveau", "brain_new_chat": "Nouvelle discussion",
         "brain_sessions": "Sessions", "brain_open_cli": "Ouvrir dans Claude Code",
+        "brain_delete_title": "Supprimer cette session ?",
+        "brain_delete_active": "« {title} » travaille encore. L'arrêter et supprimer la session ?",
+        "brain_clear_finished": "Effacer",
         "brain_hotkey_hint": "{hotkey} affiche ou masque cette fenêtre.", "brain_resize_tip": "Faites glisser pour redimensionner, cliquez pour replier", "brain_stop": "Arrêter",
         "brain_empty_title": "Que construit-on ?",
         "brain_empty_sub_ready": "{who} travaille dans votre projet et dans l'Unreal Editor ouvert. Les tâches confiées par Pixie s'affichent à gauche : ouvrez-en une pour la suivre en direct et la corriger.",
@@ -3146,6 +3167,9 @@ _BRAIN: dict[str, dict[str, str]] = {
     "de": {
         "brain_window_title": "Pixie — Zweites Gehirn", "brain_title": "Zweites Gehirn", "brain_new_chat": "Neuer Chat",
         "brain_sessions": "Sitzungen", "brain_open_cli": "In Claude Code öffnen",
+        "brain_delete_title": "Diese Sitzung löschen?",
+        "brain_delete_active": "«{title}» arbeitet noch. Stoppen und die Sitzung löschen?",
+        "brain_clear_finished": "Leeren",
         "brain_hotkey_hint": "{hotkey} blendet dieses Fenster ein oder aus.", "brain_resize_tip": "Ziehen zum Ändern der Breite, klicken zum Einklappen", "brain_stop": "Stoppen",
         "brain_empty_title": "Was bauen wir?",
         "brain_empty_sub_ready": "{who} arbeitet in deinem Projekt und im geöffneten Unreal Editor. Aufgaben, die Pixie übergibt, erscheinen links – öffne eine, um sie live zu verfolgen und zu korrigieren.",
@@ -3201,3 +3225,147 @@ _DESIGN: dict[str, dict[str, str]] = {
 for _lang_code, _texts in _DESIGN.items():
     UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
 del _lang_code, _texts
+
+
+# Voice input card in Settings: free talk / mic on-off button / push-to-talk + its hotkey.
+_VOICE_INPUT: dict[str, dict[str, str]] = {
+    "en": {
+        "voice_input_section": "Voice input",
+        "voice_mode_free": "Free talk", "voice_mode_toggle": "Mic on/off", "voice_mode_ptt": "Push-to-talk",
+        "voice_mode_free_hint": "The microphone is always on — just speak. The mic button and its hotkey mute it.",
+        "voice_mode_toggle_hint": "The microphone starts off. Press the mic button or its hotkey to switch it on; "
+                                  "press again to switch it off.",
+        "voice_mode_ptt_hint": "Hold the push-to-talk shortcut to talk; release it to stop. The microphone is off "
+                               "while the shortcut is not held.",
+        "voice_ptt_hotkey_label": "Push-to-talk hotkey",
+        "voice_ptt_hotkey_hint": "Click the shortcut to change it. Hold this combination to talk in Push-to-talk mode.",
+        "voice_ptt_capture_title": "Push-to-talk hotkey",
+        "voice_ptt_press_keys": "Press the new shortcut\n(Ctrl / Alt / Shift + key) · Esc to cancel",
+        "voice_ptt_bad_keys": "Use Ctrl, Alt or Shift with a letter, digit or F-key\nEsc to cancel",
+        "voice_ptt_saved": "Saved: {hotkey}",
+        "pill_hotkey_ptt": "Push-to-talk hotkey: {hotkey}…",
+    },
+    "ru": {
+        "voice_input_section": "Голосовой ввод",
+        "voice_mode_free": "Свободная речь", "voice_mode_toggle": "Кнопка вкл/выкл", "voice_mode_ptt": "Режим рации",
+        "voice_mode_free_hint": "Микрофон всегда включён — просто говорите. Кнопка микрофона и её клавиша выключают звук.",
+        "voice_mode_toggle_hint": "Микрофон изначально выключен. Нажмите кнопку микрофона или её клавишу, чтобы "
+                                  "включить, и ещё раз — чтобы выключить.",
+        "voice_mode_ptt_hint": "Удерживайте клавишу рации, чтобы говорить; отпустите — чтобы остановиться. Пока "
+                               "клавиша не зажата, микрофон выключен.",
+        "voice_ptt_hotkey_label": "Клавиша рации",
+        "voice_ptt_hotkey_hint": "Нажмите на сочетание, чтобы изменить его. Удерживайте это сочетание для разговора в "
+                                 "режиме рации.",
+        "voice_ptt_capture_title": "Клавиша рации",
+        "voice_ptt_press_keys": "Нажмите новое сочетание\n(Ctrl / Alt / Shift + клавиша) · Esc — отмена",
+        "voice_ptt_bad_keys": "Нужен Ctrl, Alt или Shift + буква, цифра или F-клавиша\nEsc — отмена",
+        "voice_ptt_saved": "Сохранено: {hotkey}",
+        "pill_hotkey_ptt": "Клавиша рации: {hotkey}…",
+    },
+    "uk": {
+        "voice_input_section": "Голосовий ввід",
+        "voice_mode_free": "Вільна мова", "voice_mode_toggle": "Кнопка вкл/викл", "voice_mode_ptt": "Режим рації",
+        "voice_mode_free_hint": "Мікрофон завжди ввімкнений — просто говоріть. Кнопка мікрофона та її клавіша вимикають звук.",
+        "voice_mode_toggle_hint": "Мікрофон спочатку вимкнений. Натисніть кнопку мікрофона або її клавішу, щоб "
+                                  "увімкнути, і ще раз — щоб вимкнути.",
+        "voice_mode_ptt_hint": "Утримуйте клавішу рації, щоб говорити; відпустіть — щоб зупинитися. Поки клавіша не "
+                               "затиснута, мікрофон вимкнений.",
+        "voice_ptt_hotkey_label": "Клавіша рації",
+        "voice_ptt_hotkey_hint": "Натисніть на сполучення, щоб змінити його. Утримуйте це сполучення для розмови в "
+                                 "режимі рації.",
+        "voice_ptt_capture_title": "Клавіша рації",
+        "voice_ptt_press_keys": "Натисніть нове сполучення\n(Ctrl / Alt / Shift + клавіша) · Esc — скасувати",
+        "voice_ptt_bad_keys": "Потрібен Ctrl, Alt або Shift + літера, цифра чи F-клавіша\nEsc — скасувати",
+        "voice_ptt_saved": "Збережено: {hotkey}",
+        "pill_hotkey_ptt": "Клавіша рації: {hotkey}…",
+    },
+
+    "es": {
+        "voice_input_section": "Entrada de voz",
+        "voice_mode_free": "Habla libre", "voice_mode_toggle": "Botón enc./apag.", "voice_mode_ptt": "Pulsar y hablar",
+        "voice_mode_free_hint": "El micrófono siempre está activo: solo habla. El botón del micro y su atajo lo silencian.",
+        "voice_mode_toggle_hint": "El micrófono empieza apagado. Pulsa el botón del micro o su atajo para encenderlo; "
+                                  "pulsa otra vez para apagarlo.",
+        "voice_mode_ptt_hint": "Mantén pulsado el atajo de pulsar y hablar para hablar; suéltalo para parar. El "
+                               "micrófono está apagado mientras no se mantiene el atajo.",
+        "voice_ptt_hotkey_label": "Atajo de pulsar y hablar",
+        "voice_ptt_hotkey_hint": "Haz clic en el atajo para cambiarlo. Mantén esta combinación para hablar en el modo "
+                                 "Pulsar y hablar.",
+        "voice_ptt_capture_title": "Atajo de pulsar y hablar",
+        "voice_ptt_press_keys": "Pulsa el nuevo atajo\n(Ctrl / Alt / Shift + tecla) · Esc para cancelar",
+        "voice_ptt_bad_keys": "Usa Ctrl, Alt o Shift con una letra, número o tecla F\nEsc para cancelar",
+        "voice_ptt_saved": "Guardado: {hotkey}",
+        "pill_hotkey_ptt": "Atajo de pulsar y hablar: {hotkey}…",
+    },
+    "zh": {
+        "voice_input_section": "语音输入",
+        "voice_mode_free": "自由对话", "voice_mode_toggle": "开关麦克风", "voice_mode_ptt": "按键说话",
+        "voice_mode_free_hint": "麦克风始终开启——直接说话即可。麦克风按钮及其快捷键可将其静音。",
+        "voice_mode_toggle_hint": "麦克风初始为关闭状态。按麦克风按钮或其快捷键开启，再按一次关闭。",
+        "voice_mode_ptt_hint": "按住按键说话快捷键即可发言，松开即停止。未按住时麦克风保持关闭。",
+        "voice_ptt_hotkey_label": "按键说话快捷键",
+        "voice_ptt_hotkey_hint": "点击快捷键可更改。在按键说话模式下按住此组合键讲话。",
+        "voice_ptt_capture_title": "按键说话快捷键",
+        "voice_ptt_press_keys": "请按下新的快捷键\n(Ctrl / Alt / Shift + 键) · Esc 取消",
+        "voice_ptt_bad_keys": "请使用 Ctrl、Alt 或 Shift 加字母、数字或 F 键\nEsc 取消",
+        "voice_ptt_saved": "已保存：{hotkey}",
+        "pill_hotkey_ptt": "按键说话快捷键：{hotkey}…",
+    },
+    "hi": {
+        "voice_input_section": "वॉइस इनपुट",
+        "voice_mode_free": "मुक्त बातचीत", "voice_mode_toggle": "माइक बटन", "voice_mode_ptt": "पुश-टू-टॉक",
+        "voice_mode_free_hint": "माइक्रोफ़ोन हमेशा चालू रहता है — बस बोलें। माइक बटन और उसका शॉर्टकट इसे म्यूट करते हैं।",
+        "voice_mode_toggle_hint": "माइक्रोफ़ोन शुरू में बंद रहता है। चालू करने के लिए माइक बटन या उसका शॉर्टकट दबाएँ; "
+                                  "बंद करने के लिए फिर दबाएँ।",
+        "voice_mode_ptt_hint": "बोलने के लिए पुश-टू-टॉक शॉर्टकट दबाए रखें; रोकने के लिए छोड़ दें। शॉर्टकट दबे बिना "
+                               "माइक्रोफ़ोन बंद रहता है।",
+        "voice_ptt_hotkey_label": "पुश-टू-टॉक शॉर्टकट",
+        "voice_ptt_hotkey_hint": "बदलने के लिए शॉर्टकट पर क्लिक करें। पुश-टू-टॉक मोड में बोलने के लिए यह संयोजन दबाए रखें।",
+        "voice_ptt_capture_title": "पुश-टू-टॉक शॉर्टकट",
+        "voice_ptt_press_keys": "नया शॉर्टकट दबाएँ\n(Ctrl / Alt / Shift + कुंजी) · रद्द करने के लिए Esc",
+        "voice_ptt_bad_keys": "Ctrl, Alt या Shift के साथ अक्षर, अंक या F-कुंजी चुनें\nरद्द करने के लिए Esc",
+        "voice_ptt_saved": "सहेजा गया: {hotkey}",
+        "pill_hotkey_ptt": "पुश-टू-टॉक शॉर्टकट: {hotkey}…",
+    },
+
+    "fr": {
+        "voice_input_section": "Entrée vocale",
+        "voice_mode_free": "Micro libre", "voice_mode_toggle": "Bouton micro", "voice_mode_ptt": "Push-to-talk",
+        "voice_mode_free_hint": "Le micro est toujours actif : parlez simplement. Le bouton du micro et son raccourci "
+                                "le coupent.",
+        "voice_mode_toggle_hint": "Le micro démarre coupé. Appuyez sur le bouton du micro ou son raccourci pour "
+                                  "l'activer ; appuyez encore pour le couper.",
+        "voice_mode_ptt_hint": "Maintenez le raccourci push-to-talk pour parler ; relâchez-le pour arrêter. Le micro "
+                               "est coupé tant que le raccourci n'est pas maintenu.",
+        "voice_ptt_hotkey_label": "Raccourci push-to-talk",
+        "voice_ptt_hotkey_hint": "Cliquez sur le raccourci pour le changer. Maintenez cette combinaison pour parler "
+                                 "en mode push-to-talk.",
+        "voice_ptt_capture_title": "Raccourci push-to-talk",
+        "voice_ptt_press_keys": "Appuyez sur le nouveau raccourci\n(Ctrl / Alt / Maj + touche) · Échap pour annuler",
+        "voice_ptt_bad_keys": "Utilisez Ctrl, Alt ou Maj avec une lettre, un chiffre ou une touche F\nÉchap pour annuler",
+        "voice_ptt_saved": "Enregistré : {hotkey}",
+        "pill_hotkey_ptt": "Raccourci push-to-talk : {hotkey}…",
+    },
+    "de": {
+        "voice_input_section": "Spracheingabe",
+        "voice_mode_free": "Freies Reden", "voice_mode_toggle": "Ein-/Aus-Taste", "voice_mode_ptt": "Push-to-Talk",
+        "voice_mode_free_hint": "Das Mikrofon ist immer an – sprich einfach. Die Mikrofon-Taste und ihr Kürzel schalten "
+                                "es stumm.",
+        "voice_mode_toggle_hint": "Das Mikrofon startet ausgeschaltet. Drücke die Mikrofon-Taste oder ihr Kürzel, um "
+                                  "es einzuschalten, und noch einmal, um es auszuschalten.",
+        "voice_mode_ptt_hint": "Halte das Push-to-Talk-Kürzel gedrückt, um zu sprechen; lasse es los, um zu stoppen. "
+                               "Das Mikrofon ist aus, solange das Kürzel nicht gedrückt ist.",
+        "voice_ptt_hotkey_label": "Push-to-Talk-Kürzel",
+        "voice_ptt_hotkey_hint": "Klicke auf das Kürzel, um es zu ändern. Halte diese Kombination gedrückt, um im "
+                                 "Push-to-Talk-Modus zu sprechen.",
+        "voice_ptt_capture_title": "Push-to-Talk-Kürzel",
+        "voice_ptt_press_keys": "Neues Tastenkürzel drücken\n(Strg / Alt / Umschalt + Taste) · Esc bricht ab",
+        "voice_ptt_bad_keys": "Strg, Alt oder Umschalt mit Buchstabe, Ziffer oder F-Taste verwenden\nEsc bricht ab",
+        "voice_ptt_saved": "Gespeichert: {hotkey}",
+        "pill_hotkey_ptt": "Push-to-Talk-Kürzel: {hotkey}…",
+    },
+}
+for _lang_code, _texts in _VOICE_INPUT.items():
+    UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
+del _lang_code, _texts
+

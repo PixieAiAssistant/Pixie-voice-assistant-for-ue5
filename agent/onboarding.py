@@ -689,6 +689,7 @@ class QuickSettingsWindow(ctk.CTk):
         from audio_utils import get_audio_device_list as _gadl
         self._get_audio_device_list = _gadl
         self._build_field_audio(self._island(scroll))
+        self._build_field_voice_input(self._island(scroll))
 
         theme.button(nav, L("close_btn"), "ghost", width=110, command=self._on_close).pack(side="left")
         theme.button(nav, L("save_btn"), "primary", width=140, command=self._save).pack(side="right")
@@ -1124,6 +1125,179 @@ class QuickSettingsWindow(ctk.CTk):
         index_map[display] = saved
         return display
 
+    # --- Voice input (free talk / mic on-off button / push-to-talk) ---
+
+    @staticmethod
+    def _pretty_hotkey(combo: str) -> str:
+        try:
+            import hotkeys as hk
+            return hk.pretty(combo)
+        except Exception:
+            return str(combo or "").upper()
+
+    def _fit_control_width(self, widget, parent, minimum: int = 260, maximum: int = 520, pad: int = 32) -> None:
+        """Keeps a control inside its card whatever the window width: the segmented labels never get clipped."""
+        state = {"width": 0}
+
+        def on_resize(_event=None):
+            try:
+                scale = float(widget._get_widget_scaling() or 1.0)
+                width = int(int(parent.winfo_width()) / scale) - pad
+                width = max(minimum, min(maximum, width))
+            except Exception:
+                return
+            if abs(width - state["width"]) >= 2:
+                state["width"] = width
+                try:
+                    widget.configure(width=width)
+                except Exception:
+                    pass
+
+        parent.bind("<Configure>", on_resize, "+")
+        widget.after(60, on_resize)
+
+    def _build_field_voice_input(self, master):
+        """One card: how the microphone is activated (free talk / on-off button / push-to-talk) + its hotkey."""
+        from audio_control import DEFAULT_MIC_MODE, DEFAULT_PTT_HOTKEY, MIC_MODES, normalize_mic_mode
+
+        L = self._t
+        self._section_label(master, L("voice_input_section"), first=True)
+        order = ("free", "toggle", "ptt")
+        self._voice_mode_labels = {mode: L("voice_mode_" + mode) for mode in order}
+        self._voice_mode_descs = {mode: L("voice_mode_" + mode + "_hint") for mode in order}
+        self._voice_mode = normalize_mic_mode(self.data.get("mic_mode", DEFAULT_MIC_MODE))
+        if self._voice_mode not in MIC_MODES:
+            self._voice_mode = DEFAULT_MIC_MODE
+        self.voice_mode_switch = theme.segmented(
+            master, values=[self._voice_mode_labels[mode] for mode in order],
+            command=self._pick_voice_mode,
+        )
+        self.voice_mode_switch.pack(anchor="w")
+        self._fit_control_width(self.voice_mode_switch, master)
+        self.voice_mode_hint = theme.autowrap(ctk.CTkLabel(
+            master, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
+        ))
+        self.voice_mode_hint.pack(anchor="w", fill="x", pady=(6, 0))
+
+        # Push-to-talk hotkey (shown only for the Push-to-talk mode)
+        self.ptt_row = ctk.CTkFrame(master, fg_color="transparent")
+        ctk.CTkLabel(self.ptt_row, text=L("voice_ptt_hotkey_label"), font=theme.FONT_LABEL,
+                     text_color=theme.COLOR_TEXT).pack(anchor="w")
+        ptt_line = ctk.CTkFrame(self.ptt_row, fg_color="transparent")
+        ptt_line.pack(anchor="w", fill="x", pady=(6, 0))
+        self._ptt_hotkey = str(self.data.get("ptt_hotkey") or DEFAULT_PTT_HOTKEY)
+        self.ptt_btn = theme.button(ptt_line, self._pretty_hotkey(self._ptt_hotkey), "secondary", width=200,
+                                    command=self._capture_ptt_hotkey)
+        self.ptt_btn.pack(side="left")
+        theme.autowrap(ctk.CTkLabel(
+            self.ptt_row, text=L("voice_ptt_hotkey_hint"), font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
+            justify="left", anchor="w",
+        )).pack(anchor="w", fill="x", pady=(6, 0))
+        self._ptt_shown = False
+        self._refresh_voice_mode()
+
+    def _pick_voice_mode(self, label: str):
+        for mode, text in self._voice_mode_labels.items():
+            if text == label:
+                self._voice_mode = mode
+                break
+        self._refresh_voice_mode()
+
+    def _refresh_voice_mode(self):
+        self.voice_mode_switch.set(self._voice_mode_labels.get(self._voice_mode, self._voice_mode_labels["free"]))
+        self.voice_mode_hint.configure(text=self._voice_mode_descs.get(self._voice_mode, ""))
+        if self._voice_mode == "ptt":
+            if not self._ptt_shown:
+                self.ptt_row.pack(anchor="w", fill="x", pady=(12, 0))
+                self._ptt_shown = True
+        elif self._ptt_shown:
+            self.ptt_row.pack_forget()
+            self._ptt_shown = False
+
+    def _capture_ptt_hotkey(self):
+        """Pop-up that records the push-to-talk shortcut (Esc cancels)."""
+        L = self._t
+        win = ctk.CTkToplevel(self)
+        win.title(L("voice_ptt_capture_title"))
+        win.configure(fg_color=theme.COLOR_BG)
+        win.resizable(False, False)
+        win.transient(self)
+        theme.set_window_icon(win)
+        body = ctk.CTkFrame(win, fg_color=theme.COLOR_CARD, corner_radius=theme.RADIUS, border_width=1,
+                            border_color=theme.COLOR_BORDER)
+        body.pack(fill="both", expand=True, padx=16, pady=16)
+        msg = theme.autowrap(ctk.CTkLabel(body, text=L("voice_ptt_press_keys"), font=theme.FONT_BODY,
+                                          text_color=theme.COLOR_TEXT, justify="center"))
+        msg.pack(padx=20, pady=22)
+        theme.center_window(win, 380, 150)
+        win.grab_set()
+        win.focus_force()
+
+        mod_syms = {"Control_L", "Control_R", "Shift_L", "Shift_R", "Alt_L", "Alt_R", "Win_L", "Win_R",
+                    "Meta_L", "Meta_R", "Super_L", "Super_R"}
+
+        def close(_e=None):
+            try:
+                win.grab_release()
+            except Exception:
+                pass
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        def on_key(e):
+            if e.keysym == "Escape":
+                close()
+                return "break"
+            if e.keysym in mod_syms:
+                return "break"
+            parts = []
+            if e.state & 0x4:
+                parts.append("ctrl")
+            if e.state & 0x20000 or e.state & 0x8:
+                parts.append("alt")
+            if e.state & 0x1:
+                parts.append("shift")
+            key = str(e.keysym or "").lower()
+            if len(key) == 1 and key.isascii() and key.isalnum():
+                pass
+            elif key.startswith("f") and key[1:].isdigit() and key[1:]:
+                pass
+            else:
+                # Any layout (Cyrillic, AZERTY…): take the physical key by its virtual-key code.
+                vk = int(getattr(e, "keycode", 0) or 0)
+                if 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A:
+                    key = chr(vk).lower()
+                elif 0x70 <= vk <= 0x87:
+                    key = f"f{vk - 0x6F}"
+                else:
+                    key = {"space": "space", "pause": "pause", "insert": "insert", "home": "home", "end": "end",
+                           "prior": "pageup", "next": "pagedown", "delete": "delete", "backspace": "backspace",
+                           "tab": "tab", "return": "enter", "minus": "-", "equal": "=", "bracketleft": "[",
+                           "bracketright": "]", "semicolon": ";", "apostrophe": "'", "comma": ",",
+                           "period": ".", "slash": "/", "backslash": "\\\\", "grave": "`"}.get(key, "")
+            combo = "+".join(parts + [key]) if key else ""
+            valid = bool(combo)
+            if valid:
+                try:
+                    import hotkeys as hk
+                    valid = bool(hk.parse(combo))
+                except Exception:
+                    valid = False
+            if not combo or not valid:
+                msg.configure(text=L("voice_ptt_bad_keys"), text_color=theme.COLOR_DANGER)
+                return "break"
+            self._ptt_hotkey = combo
+            pretty = self._pretty_hotkey(combo)
+            self.ptt_btn.configure(text=pretty)
+            msg.configure(text=L("voice_ptt_saved", hotkey=pretty), text_color=theme.COLOR_SUCCESS)
+            win.after(800, close)
+            return "break"
+
+        win.bind("<KeyPress>", on_key)
+        win.protocol("WM_DELETE_WINDOW", close)
+
     # --- Saving ---
 
     def _collect(self) -> dict:
@@ -1143,6 +1317,9 @@ class QuickSettingsWindow(ctk.CTk):
         # Audio settings
         self.data["audio_input_device"] = self._audio_index_map.get(self.audio_input_var.get(), None)
         self.data["audio_output_device"] = self._audio_spk_map.get(self.audio_output_var.get(), None)
+        # Voice input: how the microphone is activated + the push-to-talk hotkey
+        self.data["mic_mode"] = self._voice_mode
+        self.data["ptt_hotkey"] = self._ptt_hotkey
         self.data["onboarding_complete"] = True
         return self.data
 

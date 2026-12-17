@@ -1,13 +1,16 @@
 """hotkeys.py: Pixie's global hotkeys (they work on top of UE and any other window).
 
   * mic_mute_hotkey (Ctrl+Alt+M by default): turn the microphone off/on;
+  * ptt_hotkey      (Ctrl+Shift+Space by default): push-to-talk — hold to talk, release to stop
+    (push-to-talk mode in Settings: the microphone listens only while this shortcut is held down);
   * panel_hotkey    (Ctrl+Alt+P by default): show/hide the floating panel;
   * undo_hotkey     (Ctrl+Alt+Z by default): undo Pixie's last action;
   * brain_hotkey    (Ctrl+Alt+B by default): show/hide the second-brain window.
 
-WinAPI RegisterHotKey in a separate thread with its own message queue: no
-third-party libraries and no hooking of the whole keyboard. The shortcuts are changed in the panel menu
-(right click), which then calls reload().
+WinAPI RegisterHotKey in a separate thread with its own message queue for the tap-style shortcuts: no
+third-party libraries and no hooking of the whole keyboard. Push-to-talk needs the key-up edge, which
+RegisterHotKey does not report, so it is polled with GetAsyncKeyState in a second small thread (25 ms).
+The shortcuts are changed in the panel menu (right click) or in Settings, which then call reload().
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import threading
+import time
 from ctypes import wintypes
 
 import audio_control
@@ -40,8 +44,11 @@ for _i in range(1, 25):
 
 _ACTIONS = {1: "mute", 2: "panel", 3: "undo", 4: "brain"}
 _thread: threading.Thread | None = None
+_ptt_thread: threading.Thread | None = None
+_ptt_stop = threading.Event()
 _thread_id = 0
 _status: dict[str, str] = {}   # action -> "" (ok) or an error text (taken by another application)
+PTT_POLL_SEC = 0.025
 
 
 def parse(combo: str) -> tuple[int, int] | None:
@@ -64,9 +71,27 @@ def parse(combo: str) -> tuple[int, int] | None:
     return mods, vk
 
 
+_PRETTY_NAMES = {
+    "ctrl": "Ctrl", "control": "Ctrl", "alt": "Alt", "shift": "Shift", "win": "Win", "cmd": "Win",
+    "space": "Space", "enter": "Enter", "tab": "Tab", "esc": "Esc", "escape": "Esc", "backspace": "Backspace",
+    "insert": "Insert", "delete": "Delete", "home": "Home", "end": "End", "pageup": "PgUp", "pagedown": "PgDn",
+    "up": "Up", "down": "Down", "left": "Left", "right": "Right", "pause": "Pause", "scrolllock": "ScrollLock",
+}
+
+
 def pretty(combo: str) -> str:
-    names = {"ctrl": "Ctrl", "control": "Ctrl", "alt": "Alt", "shift": "Shift", "win": "Win", "cmd": "Win"}
-    return "+".join(names.get(p.strip().lower(), p.strip().upper()) for p in str(combo).split("+") if p.strip())
+    """'ctrl+shift+space' -> 'Ctrl+Shift+Space' (for the panel, Settings and the second-brain window)."""
+    parts = []
+    for part in str(combo).split("+"):
+        key = part.strip()
+        if not key:
+            continue
+        low = key.lower()
+        if low in _PRETTY_NAMES:
+            parts.append(_PRETTY_NAMES[low])
+        else:
+            parts.append(key.upper())
+    return "+".join(parts)
 
 
 def status() -> dict[str, str]:
@@ -127,15 +152,87 @@ def _loop() -> None:
         user32.UnregisterHotKey(None, hk_id)
 
 
+# ---------------------------------------------------------------------------
+# Push-to-talk (hold to talk): the mode needs the key-up edge, so it is polled
+# ---------------------------------------------------------------------------
+
+# Virtual keys of the modifier bits used by parse(): ctrl, alt, shift, win.
+_MOD_VKS = (
+    (MOD_CONTROL, (0x11,)),        # VK_CONTROL
+    (MOD_ALT, (0x12,)),            # VK_MENU
+    (MOD_SHIFT, (0x10,)),          # VK_SHIFT
+    (MOD_WIN, (0x5B, 0x5C)),       # VK_LWIN, VK_RWIN
+)
+
+
+def ptt_is_down(combo: str, is_down) -> bool:
+    """Is the push-to-talk shortcut held down right now?
+
+    `is_down(vk) -> bool` is injected (GetAsyncKeyState in production, a fake in tests). The trigger key and
+    every modifier named in the shortcut must be down.
+    """
+    parsed = parse(combo)
+    if not parsed:
+        return False
+    mods, vk = parsed
+    for bit, vks in _MOD_VKS:
+        if mods & bit and not any(is_down(code) for code in vks):
+            return False
+    return bool(is_down(vk))
+
+
+def _async_key_down(vk: int) -> bool:
+    try:
+        return bool(ctypes.windll.user32.GetAsyncKeyState(int(vk)) & 0x8000)
+    except Exception:
+        return False
+
+
+def _ptt_loop() -> None:
+    combo, combo_at = "", 0.0
+    warned = ""
+    while not _ptt_stop.wait(PTT_POLL_SEC):
+        try:
+            if audio_control.voice_mode() != "ptt":
+                audio_control.set_ptt_held(False)
+                _ptt_stop.wait(0.2)      # no push-to-talk now: check again a few times a second
+                continue
+            now = time.monotonic()
+            if now - combo_at > 1.0:       # pick up a hotkey changed in Settings / the panel menu
+                combo = str(audio_control.hotkeys().get("ptt") or "")
+                combo_at = now
+            if not parse(combo):
+                if warned != combo:
+                    warned = combo
+                    _status["ptt"] = f"invalid hotkey '{combo}'"
+                    logger.warning("Hotkey ptt: invalid combination %r", combo)
+                audio_control.set_ptt_held(False)
+                continue
+            if warned:
+                warned = ""
+                _status["ptt"] = ""
+            audio_control.set_ptt_held(ptt_is_down(combo, _async_key_down))
+        except Exception as exc:
+            logger.debug("Push-to-talk listener: %s", exc)
+
+
 def start() -> None:
-    global _thread
-    if _thread is not None and _thread.is_alive():
-        return
-    _thread = threading.Thread(target=_loop, name="pixie-hotkeys", daemon=True)
-    _thread.start()
+    global _thread, _ptt_thread
+    if _thread is None or not _thread.is_alive():
+        _thread = threading.Thread(target=_loop, name="pixie-hotkeys", daemon=True)
+        _thread.start()
+    if _ptt_thread is None or not _ptt_thread.is_alive():
+        _ptt_stop.clear()
+        _ptt_thread = threading.Thread(target=_ptt_loop, name="pixie-ptt", daemon=True)
+        _ptt_thread.start()
+
+
+def stop() -> None:
+    """Stops the push-to-talk listener (tests, shutdown)."""
+    _ptt_stop.set()
 
 
 def reload() -> None:
-    """Re-read the shortcuts from config.json (after a change in the panel menu)."""
+    """Re-read the shortcuts from config.json (after a change in the panel menu or in Settings)."""
     if _thread_id:
         ctypes.windll.user32.PostThreadMessageW(_thread_id, WM_APP_RELOAD, 0, 0)

@@ -22,27 +22,40 @@ CARD_TITLE_EN = "Second brain for heavy tasks"
 PROVIDERS = ("claude", "openrouter")
 
 DELEGATION_PROMPT = """
-🤝 SECOND BRAIN FOR HEAVY TASKS (tool `claude_delegate`, status in `background_tasks`):
+🤝 SECOND BRAIN FOR HEAVY TASKS — INCLUDING WINDOWS WORK (tool `claude_delegate`, status in `background_tasks`):
 The user can connect a second brain on the Pixie home screen: Claude Code CLI (their Claude subscription) or
-OpenRouter (any tool-capable model: DeepSeek, Qwen, Claude, GPT … paid per use). Either way it is a strong coding
-agent that works in the background while you keep talking to the user.
-DO IT YOURSELF (never delegate): Windows actions, anything one or a few ue_* calls can do, Blueprint logic you can build
-with ue_bp_template or a couple of ue_bp_graph_edit batches, materials, input, level edits, questions and explanations.
-DELEGATE to the second brain: C++ (new classes, components, edits, compile errors), debugging crashes/log errors,
-refactoring, multi-file or project-wide changes, builds and checks, big Blueprint systems that need many graphs, or a
-Blueprint task that already failed twice for you. If the user explicitly asks for Claude, OpenRouter or a specific model
-(e.g. DeepSeek), delegate with that `provider`.
-ASK FIRST: the second brain changes project files on its own. Unless the user explicitly asked for it in this request,
-first say in ONE short sentence what you would hand over and ask if that is OK; call claude_delegate only after a yes.
+OpenRouter (any tool-capable model: DeepSeek, Qwen, Claude, GPT … paid per use). Either way it is a strong agent
+that works in the background while you keep talking. It works across the WHOLE Windows PC like a desktop IDE agent:
+files anywhere on the PC, cmd/PowerShell, installed programs, windows, typing/pressing keys, processes and
+screenshots — and the Unreal Editor and project too.
+KNOW YOUR LIMITS — judge yourself honestly: do simple things YOURSELF (one or a few quick calls): open an app or a
+website, type some text, press keys, switch/focus/close a window, read or write a small file, a single short terminal
+command, one or a few ue_* calls, a template or a small Blueprint edit, materials, input, level edits, questions.
+DELEGATE to the second brain as soon as the request is beyond that:
+- Windows/system work: PowerShell or cmd scripts, installing, updating or configuring software, environment setup,
+  services, scheduled tasks, registry (HKCU), drivers, .bat/.ps1 files, bulk file operations (rename/move/clean many
+  files), searching logs or files across disks, long multi-step system maintenance, anything needing programming or
+  debugging on the PC — even if it has nothing to do with Unreal. Even when the second brain is not connected, do not
+  pretend it cannot be done on Windows: offer to connect it.
+- Project work: C++ (new classes, components, edits, compile errors), debugging crashes/log errors, refactoring,
+  multi-file or project-wide changes, builds and checks, big Blueprint systems that need many graphs, or any task
+  that already failed twice for you.
+If the user explicitly asks for Claude, OpenRouter or a specific model (e.g. DeepSeek), delegate with that `provider`.
+ASK FIRST: the second brain changes files on its own. Unless the user explicitly asked for it in this request, first
+say in ONE short sentence what you would hand over and ask if that is OK; call claude_delegate only after a yes.
 (A "no" means: do it yourself or explain what is possible.)
 How to delegate well:
 - `provider`: claude | openrouter | auto. `auto` (or leaving it out) uses whichever brain the user selected on the
   Pixie home screen. Use `openrouter` when the user asks for DeepSeek/OpenRouter, or when Claude is not connected but
   OpenRouter is.
-- `task`: a complete, self-contained brief IN ENGLISH: goal, exact files/classes/assets (real paths from your tools),
-  constraints, and what "done" means. The second brain cannot see this conversation — include everything it needs.
-- `files` / `assets`: the zone it may change (folders are fine, e.g. Source/MyGame). Pixie locks it, so you cannot
-  edit it either while the task runs. `kind`: cpp | blueprint | debug | refactor | build | analysis.
+- `task`: a complete, self-contained brief IN ENGLISH: goal, exact files/classes/assets or Windows paths (from your
+  tools and the WINDOWS SYSTEM section), constraints, and what "done" means. The second brain cannot see this
+  conversation — include everything it needs.
+- `files` / `assets`: the zone it may change (folders are fine, e.g. Source/MyGame or C:\\Users\\<user>\\Documents\\Proj).
+  Pixie locks it, so you cannot edit it either while the task runs. For a system-wide task with no single zone leave
+  `files` empty.
+- `kind`: cpp | blueprint | debug | refactor | build | analysis | windows | system (windows/system = whole-PC work:
+  PowerShell, installs, bulk files, programs; no Unreal zone is locked).
 - After ✅: tell the user in one sentence that it is on it in the background and they can keep working with you.
   Do NOT wait, do NOT poll background_tasks in a loop. When it finishes you get a [Background task …] message:
   then tell the user the result in 1-2 sentences (what changed, what to do next, e.g. restart the editor).
@@ -138,7 +151,14 @@ def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[]
         return started
     job, status = started
     title = job.title
-    zone_text = ", ".join(job.meta.get("zone_pretty") or []) or "nothing (read-only analysis)"
+    kind = str(args.get("kind") or "cpp").strip().lower()
+    if job.meta.get("zone_pretty"):
+        zone_text = ", ".join(job.meta["zone_pretty"])
+    elif kind in ("windows", "system", "os", "script", "scripting", "powershell", "install", "maintenance"):
+        zone_text = ("none (whole-PC task: files anywhere the user can write, cmd/PowerShell, programs and windows; "
+                     "system folders stay protected)")
+    else:
+        zone_text = "nothing (read-only analysis)"
     if provider == "openrouter":
         model = status.model
         max_cost = float(config.get("openrouter_max_cost_usd") or 0)
@@ -177,7 +197,8 @@ def _make_work(provider: str, status, run_cfg: dict, ctx: dict, mcp, runner, fir
                resume: str = "", history: list | None = None) -> Callable[[Job], tuple[bool, str]]:
     """The job body for one run of a conversation. Messages typed in the console after the model already
     finished its answer (job.inbox) are sent as a follow-up in the same run, so nothing typed is ever lost."""
-    project_dir = str(ctx.get("project_dir") or "")
+    # The project folder when there is one; otherwise the user profile (system-level Windows tasks).
+    project_dir = str(ctx.get("project_dir") or ctx.get("profile_dir") or "")
     extra_dirs = [d for d in (ctx.get("engine_dir"),) if d]
 
     def work(job: Job) -> tuple[bool, str]:
@@ -321,6 +342,36 @@ def console_send(text: str, job_id: int | None = None, provider: str | None = No
     return True, "started", started[0]
 
 
+def console_delete(job_id) -> tuple[bool, str]:
+    """Delete one session from the second-brain window (a running one is stopped first).
+
+    Returns (ok, message). Used by brain_console.py for the ✕ button on a session row.
+    """
+    if not _console:
+        return False, "Pixie is still starting: the console is not connected yet."
+    jobs: JobManager = _console["jobs"]
+    job = jobs.get(job_id)
+    if job is None:
+        return False, f"❌ No such session: #{job_id}."
+    if job.kind not in PROVIDERS:
+        return False, f"❌ Session #{job_id} is not a second-brain session."
+    message = jobs.delete(job.id)
+    return message.startswith("✅"), message
+
+
+def console_clear_finished() -> tuple[bool, str, int]:
+    """Delete every finished second-brain session (running and queued ones stay). Returns (ok, text, count)."""
+    if not _console:
+        return False, "Pixie is still starting: the console is not connected yet.", 0
+    jobs: JobManager = _console["jobs"]
+    removed = 0
+    for job in list(heavy_jobs(jobs)):
+        if not job.active:
+            if str(jobs.delete(job.id)).startswith("✅"):
+                removed += 1
+    return True, f"✅ Removed {removed} finished session(s).", removed
+
+
 def heavy_state(config: dict | None = None) -> str:
     """The second-brain lamp on the floating panel: working | ready | failed | off."""
     jobs_list = heavy_jobs()
@@ -388,15 +439,19 @@ def build_declarations(types: Any) -> list:
             name="claude_delegate",
             description=(
                 "Hand a HEAVY task to the user's second brain: Claude Code (their Claude subscription) or an OpenRouter "
-                "model. Runs in the background; you keep talking. Pixie locks the given zone for the task. Returns at "
-                "once; the result arrives later as a [Background task …] message."
+                "model. It works across the whole Windows PC like a desktop IDE agent (files, cmd/PowerShell, programs, "
+                "windows, processes, screenshots) and in the Unreal project. Runs in the background; you keep talking. "
+                "Pixie locks the given zone for the task. Returns at once; the result arrives later as a "
+                "[Background task …] message."
             ),
             parameters=S(type="OBJECT", properties={
-                "task": S(type="STRING", description="Complete self-contained brief in English: goal, exact files/assets, constraints"),
-                "done_when": S(type="STRING", description="How to check the task is done (e.g. 'compiles, BP_Hero takes fall damage')"),
-                "files": S(type="STRING", description="Files/folders the second brain may change, comma-separated (relative to the project or absolute)"),
+                "task": S(type="STRING", description="Complete self-contained brief in English: goal, exact files/assets or Windows paths, constraints"),
+                "done_when": S(type="STRING", description="How to check the task is done (e.g. 'compiles, BP_Hero takes fall damage, report file exists')"),
+                "files": S(type="STRING", description="Files/folders the second brain may change, comma-separated (relative to the project or absolute Windows paths like C:\\Users\\me\\Documents\\Proj). Empty for a system-wide task"),
                 "assets": S(type="STRING", description="UE assets/folders the second brain may change: /Game/... comma-separated"),
-                "kind": S(type="STRING", format="enum", enum=["cpp", "blueprint", "debug", "refactor", "build", "analysis"]),
+                "kind": S(type="STRING", format="enum", enum=["cpp", "blueprint", "debug", "refactor", "build", "analysis",
+                                                                 "windows", "system"],
+                          description="windows/system = whole-PC Windows work (PowerShell scripts, installs, bulk files, programs); no Unreal zone is locked"),
                 "provider": S(type="STRING", format="enum", enum=["auto", "claude", "openrouter"],
                               description="auto = the brain selected on the Pixie home screen; openrouter for DeepSeek/OpenRouter requests; claude for Claude Code"),
                 "title": S(type="STRING", description="3-6 word title for the panel and announcements"),
