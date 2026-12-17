@@ -30,7 +30,10 @@ from config_loader import BASE_DIR, load_config, update_config
 from localization import _ as _loc, personality_label, project_label
 
 PRICING_URL = licensing.PRO_PURCHASE_URL  # single purchase URL: the website's pricing section
-WINDOW_SIZE = "468x760"
+WINDOW_W, WINDOW_H = 468, 760
+WINDOW_SIZE = f"{WINDOW_W}x{WINDOW_H}"
+HOME_PAD = {"padx": 22, "pady": (18, 14)}   # the home column's margins (the same after a setup page closes)
+HERO_NAME_MAX = 18                          # a longer assistant name is shortened with "…" in the hero
 PLUGIN_RETRY_MS = 5000      # plugin files locked by a running editor: try again by itself
 PLUGIN_BUILD_POLL_MS = 4000  # PixieBridge being built on this PC for the selected version: check again
 
@@ -125,32 +128,8 @@ def _kill_all_pixie_agents() -> bool:
     return killed_any
 
 
-class _ScrollArea(ctk.CTkScrollableFrame):
-    """Scrollable container for the home cards.
-
-    CustomTkinter registers a CTkScrollableFrame for light/dark switches but never repaints its
-    canvas, so the area around the cards would keep the old theme's colour. This subclass
-    recolours it (the frame is transparent: the canvas shows the window background).
-    """
-
-    def _set_appearance_mode(self, mode_string: str):
-        super()._set_appearance_mode(mode_string)
-        try:
-            bg = self._apply_appearance_mode(self._parent_frame.cget("bg_color"))
-            tkinter.Frame.configure(self, bg=bg)      # the cards' own frame, under the canvas
-            self._parent_canvas.configure(bg=bg)
-        except Exception:
-            pass
-
-    def scroll_to_bottom(self) -> None:
-        """Brings the last block of the column into view (the update banner lives under Exit)."""
-        try:
-            self.update_idletasks()
-            bbox = self._parent_canvas.bbox("all")
-            if bbox and bbox[3] > self._parent_canvas.winfo_height():
-                self._parent_canvas.yview_moveto(1.0)
-        except Exception:
-            pass
+# The home column: a transparent scrollable area that follows live theme switches (moved to ui_theme).
+_ScrollArea = theme.ScrollArea
 
 
 class Dashboard(ctk.CTk):
@@ -159,7 +138,7 @@ class Dashboard(ctk.CTk):
         self.action = "exit"
         self.data = load_config()
         self._lang = self.data.get("language", "en")
-        theme.apply_theme(self.data.get("theme", "light"))
+        theme.apply_theme(self.data.get("theme", "system"))
 
         # --- Update banner (new Pixie release and/or PixieBridge plugin) ---
         self._app_version = str(app_version or "")
@@ -186,10 +165,13 @@ class Dashboard(ctk.CTk):
         self._loading_wall_start = 0.0
 
         self.title(_loc("window_title", self._lang, name=self.data.get("assistant_name", "Pixie")))
-        self.geometry(WINDOW_SIZE)
-        self.minsize(420, 600)
+        self.minsize(420, 560)
+        theme.center_window(self, WINDOW_W, WINDOW_H)
+        theme.set_window_icon(self)
         self.configure(fg_color=theme.COLOR_BG)
         self.protocol("WM_DELETE_WINDOW", self._on_exit)
+        # Esc leaves a connection page (Claude / OpenRouter) back to the home screen.
+        theme.bind_shortcut(self, "<Escape>", self._on_escape)
 
         self._build_ui()
         self._refresh_agent_state()
@@ -214,10 +196,8 @@ class Dashboard(ctk.CTk):
         # The home column scrolls: a connection page (Claude or OpenRouter) replaces it, and a short window
         # scrolls it instead of cutting a group off.
         self._setup_page = None
-        self._home = _ScrollArea(self, fg_color="transparent",
-                                 scrollbar_button_color=theme.COLOR_BG,
-                                 scrollbar_button_hover_color=theme.COLOR_CONTROL_HOVER)
-        self._home.pack(fill="both", expand=True, padx=22, pady=(18, 14))
+        self._home = _ScrollArea(self)
+        self._home.pack(fill="both", expand=True, **HOME_PAD)
         outer = self._home
         name = self.data.get("assistant_name", "Pixie")
         pro_status = licensing.get_license_status()
@@ -236,30 +216,39 @@ class Dashboard(ctk.CTk):
                                           text_color=theme.COLOR_TEXT, font=("Segoe UI Symbol", 13),
                                           command=self._toggle_theme)
         self.theme_switch.pack(side="right")
+        theme.Tooltip(self.theme_switch, lambda: _loc(
+            "theme_tip_to_light" if theme.effective_theme() == "dark" else "theme_tip_to_dark", self._lang))
 
         # --- The hero: a big copy of the floating panel. Status dot, name, state, Start/Stop ---
-        hero = ctk.CTkFrame(outer, height=76, corner_radius=38, fg_color=theme.COLOR_HERO,
+        # Its height follows the content: a long state line ("Pixie is running — press Stop…" in Russian or
+        # French) wraps to a second/third line instead of being cut off at a fixed 76 px. The button's
+        # vertical margins keep the capsule at least 76 px tall.
+        hero = ctk.CTkFrame(outer, corner_radius=38, fg_color=theme.COLOR_HERO,
                             border_width=1, border_color=theme.COLOR_HERO_BORDER)
         hero.pack(fill="x")
-        hero.pack_propagate(False)
+        self._hero = hero
         self.orb = theme.StatusOrb(hero, size=34, bg_pair=theme.COLOR_HERO)
         self.orb.pack(side="left", padx=(20, 10))
-        titles = ctk.CTkFrame(hero, fg_color="transparent")
-        titles.pack(side="left", fill="x", expand=True)
-        ctk.CTkLabel(titles, text=name, font=(theme._UI_SEMI, 17), text_color="#f2f2f5", anchor="w",
-                     height=22).pack(anchor="w")
-        self.subtitle_label = ctk.CTkLabel(titles, text=_loc("subtitle_ready", self._lang), font=theme.FONT_SMALL,
-                                           text_color="#9a9aa2", anchor="w", justify="left", height=18)
-        self.subtitle_label.pack(anchor="w")
+        # The button is packed BEFORE the titles: pack squeezes the last-packed widget first, so a long
+        # title used to push the Start button off the capsule's right edge.
         self.start_stop_btn = theme.button(hero, _loc("start_btn", self._lang), "light", height=40, width=128,
                                            command=self._on_start_stop)
-        self.start_stop_btn.pack(side="right", padx=(8, 18))
+        self.start_stop_btn.pack(side="right", padx=(8, 18), pady=18)
+        titles = ctk.CTkFrame(hero, fg_color="transparent")
+        titles.pack(side="left", fill="x", expand=True, pady=10)
+        shown_name = name if len(name) <= HERO_NAME_MAX else name[:HERO_NAME_MAX - 1].rstrip() + "…"
+        ctk.CTkLabel(titles, text=shown_name, font=(theme._UI_SEMI, 17), text_color="#f2f2f5", anchor="w",
+                     height=22).pack(anchor="w", fill="x")
+        self.subtitle_label = theme.autowrap(ctk.CTkLabel(
+            titles, text=_loc("subtitle_ready", self._lang), font=theme.FONT_SMALL,
+            text_color="#9a9aa2", anchor="w", justify="left"), minimum=90)
+        self.subtitle_label.pack(anchor="w", fill="x")
 
         details = _loc("details_line", self._lang,
                        voice=self.data.get('voice_name', 'Aoede'),
                        personality=personality_label(self.data.get("personality", ""), self._lang),
                        project=project_label(self.data.get("project_type", ""), self._lang),
-                       ).replace("\n", "   ·   ")
+                       )   # two lines (voice · personality / project): one long line broke mid-phrase
         theme.autowrap(ctk.CTkLabel(outer, text=details, font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_FAINT,
                                     justify="center")).pack(fill="x", pady=(10, 6))
 
@@ -281,10 +270,10 @@ class Dashboard(ctk.CTk):
         theme.button(outer, _loc("exit_btn", self._lang), "ghost", height=28, font=theme.FONT_SMALL, width=90,
                      command=self._on_exit).pack(pady=(8, 0))
 
-        # --- Update banner slot: the lowest block of the home screen, under the Exit button ---
-        # It is a normal group in the home column (the column scrolls, so it never covers a group).
-        # Packed only while there is something to offer (see _show_update_banner), so with
-        # everything current it takes no space.
+        # --- Update banner slot: right under the top bar, above the hero ---
+        # It used to be the lowest block (under Exit) and the column scrolled down to it on launch, which
+        # hid the Start button. Packed only while there is something to offer (see _show_update_banner),
+        # so with everything current it takes no space.
         self._update_slot = ctk.CTkFrame(outer, fg_color="transparent")
         self._refresh_theme_buttons()
 
@@ -467,7 +456,7 @@ class Dashboard(ctk.CTk):
                 self._update_slot.pack_forget()     # everything is current: no banner at all
             return
         if not self._update_slot.winfo_manager():
-            self._update_slot.pack(fill="x", pady=(10, 0))
+            self._update_slot.pack(fill="x", pady=(0, 12), before=self._hero)
         card = theme.card(self._update_slot)
         card.pack(fill="x")
         self._update_banner = card
@@ -475,16 +464,17 @@ class Dashboard(ctk.CTk):
         row = ctk.CTkFrame(card, fg_color="transparent")
         row.pack(fill="x", padx=16, pady=(12, 2))
         theme.section_title(row, view["title"]).pack(side="left")
-        ctk.CTkLabel(card, text=view["desc"], font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
-                     justify="left", anchor="w", wraplength=460).pack(fill="x", padx=16, pady=(4, 10))
+        # The banner is ~390 px wide: a fixed wraplength of 460 ran the text past the card's right edge.
+        theme.autowrap(ctk.CTkLabel(card, text=view["desc"], font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
+                                    justify="left", anchor="w"), pad=32).pack(fill="x", padx=16, pady=(4, 10))
 
         buttons = ctk.CTkFrame(card, fg_color="transparent")
         buttons.pack(fill="x", padx=16, pady=(0, 14))
         self._update_buttons = buttons
-        self._update_status_label = ctk.CTkLabel(
+        self._update_status_label = theme.autowrap(ctk.CTkLabel(
             card, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_DANGER,
-            justify="left", anchor="w", wraplength=460,
-        )
+            justify="left", anchor="w",
+        ), pad=32)
         if self._app_updating:
             self._render_update_progress()
         else:
@@ -492,16 +482,12 @@ class Dashboard(ctk.CTk):
         self._reveal_update_banner()
 
     def _reveal_update_banner(self):
-        """Scrolls the home column down to the banner once, when it first appears.
-
-        The banner is the last block (under the Exit button) and the column is taller than the
-        window, so without this the notice would sit just below the visible part of the page.
-        """
+        """Brings the banner into view once, when it first appears (it sits at the top of the column)."""
         if self._update_revealed:
             return
         self._update_revealed = True
         try:
-            self.after_idle(self._home.scroll_to_bottom)
+            self.after_idle(self._home.scroll_to_top)
         except Exception:
             pass
 
@@ -535,9 +521,9 @@ class Dashboard(ctk.CTk):
         buttons = self._update_buttons
         for child in list(buttons.winfo_children()):
             child.destroy()
-        self._update_progress_label = ctk.CTkLabel(
+        self._update_progress_label = theme.autowrap(ctk.CTkLabel(
             buttons, text="", font=theme.FONT_SMALL, text_color=theme.ACCENT_2,
-            justify="left", anchor="w", wraplength=460)
+            justify="left", anchor="w"))
         self._update_progress_label.pack(fill="x", pady=(0, 6))
         self._update_progress = ctk.CTkProgressBar(buttons, height=6, corner_radius=3)
         self._update_progress.pack(fill="x", pady=(0, 8))
@@ -911,7 +897,7 @@ class Dashboard(ctk.CTk):
     def _close_setup(self):
         self._close_setup_page()
         self.data = load_config()      # the page saved a new key/provider/model: pick it up
-        self._home.pack(fill="both", expand=True, padx=26, pady=22)
+        self._home.pack(fill="both", expand=True, **HOME_PAD)
         self._refresh_heavy(use_cache=False)
 
     def _on_theme_pick(self, new_theme: str):
@@ -920,12 +906,16 @@ class Dashboard(ctk.CTk):
         self._refresh_theme_buttons()
 
     def _toggle_theme(self):
-        self._on_theme_pick("light" if self.data.get("theme", "light") == "dark" else "dark")
+        # 'system' resolves to what Windows shows: the button always flips what is on screen.
+        self._on_theme_pick("light" if theme.effective_theme() == "dark" else "dark")
+
+    def _on_escape(self):
+        if self._setup_page is not None:
+            self._close_setup()
 
     def _refresh_theme_buttons(self):
         """The theme button shows the theme it switches TO (a moon in light mode, a sun in dark mode)."""
-        selected = self.data.get("theme", "light")
-        self.theme_switch.configure(text="☀" if selected == "dark" else "☾")
+        self.theme_switch.configure(text="☀" if theme.effective_theme() == "dark" else "☾")
         for orb in (getattr(self, "orb", None), getattr(self, "heavy_lamp", None)):
             if orb is not None:
                 orb.set_state(orb._state)   # repaint the dot background for the theme
@@ -1039,15 +1029,15 @@ class Dashboard(ctk.CTk):
         self._spinner = theme.LoadingSpinner(box, size=110)
         self._spinner.configure(bg=theme.current_color(theme.COLOR_CARD))
         self._spinner._bg = theme.current_color(theme.COLOR_CARD)
-        self._spinner.pack(padx=60, pady=(34, 18))
+        self._spinner.pack(padx=40, pady=(34, 18))
         self._spinner.start()
         ctk.CTkLabel(
             box, text=_loc("loading_title", self._lang, name=self.data.get("assistant_name", "Pixie")),
-            font=theme.FONT_TITLE, text_color=theme.COLOR_TEXT,
+            font=theme.FONT_TITLE, text_color=theme.COLOR_TEXT, wraplength=300, justify="center",
         ).pack(padx=30)
         self._loading_step = ctk.CTkLabel(
             box, text=_loc("loading_step1", self._lang), font=theme.FONT_SUBTITLE,
-            text_color=theme.COLOR_TEXT_DIM, wraplength=420, justify="center",
+            text_color=theme.COLOR_TEXT_DIM, wraplength=300, justify="center",
         )
         self._loading_step.pack(padx=30, pady=(8, 20))
         theme.button(box, _loc("stop_btn", self._lang), "secondary", width=180, height=34,

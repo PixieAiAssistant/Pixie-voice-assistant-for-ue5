@@ -49,8 +49,10 @@ from presets import (
 )
 from localization import _ as _loc, personality_desc, personality_label, project_label, translate_reason
 
-WINDOW_SIZE = "800x620"
-SETTINGS_WINDOW_SIZE = "640x720"
+WINDOW_W, WINDOW_H = 800, 620
+SETTINGS_W, SETTINGS_H = 640, 720
+WINDOW_SIZE = f"{WINDOW_W}x{WINDOW_H}"
+SETTINGS_WINDOW_SIZE = f"{SETTINGS_W}x{SETTINGS_H}"
 
 
 # ---------------------------------------------------------------------------
@@ -65,6 +67,26 @@ def _paste_entry(master, **kwargs) -> ctk.CTkEntry:
     entry = ctk.CTkEntry(master, **kwargs)
     theme.enable_paste(entry)
     return entry
+
+
+def _language_labels() -> dict[str, str]:
+    """Shown label → language key. The flag emoji are dropped: Tk on Windows draws them as the bare
+    letters "GB", "RU"… in front of the name."""
+    return {theme.clean_label(info["label"]): key for key, info in UI_LANGUAGES.items()}
+
+
+def _language_label(key: str) -> str:
+    return theme.clean_label(UI_LANGUAGES.get(key, UI_LANGUAGES[DEFAULT_UI_LANGUAGE])["label"])
+
+
+def _theme_labels(lang: str) -> dict[str, str]:
+    """Theme key → label, in the picker's order: System, Light, Dark."""
+    return {"system": _loc("system_btn", lang), "light": _loc("light_btn", lang), "dark": _loc("dark_btn", lang)}
+
+
+def _saved_theme(data: dict) -> str:
+    value = str(data.get("theme") or "system").strip().lower()
+    return value if value in theme.THEMES else "system"
 
 
 def _lang_of(data: dict) -> str:
@@ -148,13 +170,11 @@ class LanguageStep(_StepFrame):
         ctk.CTkLabel(
             self.body, text=_loc("lang_picker_label", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
         ).pack(anchor="w")
-        self._labels = [info["label"] for info in UI_LANGUAGES.values()]
-        self._label_to_key = {info["label"]: key for key, info in UI_LANGUAGES.items()}
-        self.lang_var = ctk.StringVar(value=UI_LANGUAGES[lang]["label"])
+        self._label_to_key = _language_labels()
+        self._labels = list(self._label_to_key)
+        self.lang_var = ctk.StringVar(value=_language_label(lang))
         theme.option_menu(
-            self.body, values=self._labels, variable=self.lang_var, width=320,
-            fg_color=theme.ACCENT, button_color=theme.ACCENT_HOVER, button_hover_color=theme.ACCENT_HOVER,
-            command=self._picked,
+            self.body, values=self._labels, variable=self.lang_var, width=320, command=self._picked,
         ).pack(anchor="w", pady=(4, 18))
 
     def _picked(self, label: str) -> None:
@@ -174,10 +194,10 @@ class WelcomeStep(_StepFrame):
         ctk.CTkLabel(
             row, text=_loc("theme_picker_label", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
         ).pack(side="left", padx=(0, 16))
-        self.theme_var = ctk.StringVar(value=data.get("theme", "light"))
-        self._theme_labels = {"light": _loc("light_btn", lang), "dark": _loc("dark_btn", lang)}
+        self.theme_var = ctk.StringVar(value=_saved_theme(data))
+        self._theme_labels = _theme_labels(lang)
         self.theme_switch = theme.segmented(
-            row, values=list(self._theme_labels.values()), width=220,
+            row, values=list(self._theme_labels.values()), width=320,
             command=lambda label: self._pick(next(k for k, v in self._theme_labels.items() if v == label)),
         )
         self.theme_switch.pack(side="left")
@@ -190,7 +210,7 @@ class WelcomeStep(_StepFrame):
 
     def _refresh_buttons(self):
         """The selected theme is highlighted in the pill toggle."""
-        self.theme_switch.set(self._theme_labels.get(self.theme_var.get(), self._theme_labels["light"]))
+        self.theme_switch.set(self._theme_labels.get(self.theme_var.get(), self._theme_labels["system"]))
 
     def save(self, data: dict) -> None:
         data["theme"] = self.theme_var.get()
@@ -254,10 +274,10 @@ class ApiKeyStep(_StepFrame):
         help_url = AI_PROVIDERS[DEFAULT_PROVIDER]["key_help_url"]
         info_card = theme.card(self.body)
         info_card.pack(anchor="w", fill="x", pady=(4, 0))
-        ctk.CTkLabel(
-            info_card, text=f"ℹ  {_loc('key_help_text', lang)}", font=theme.FONT_BODY,
-            text_color=theme.COLOR_TEXT_DIM, wraplength=560, justify="left",
-        ).pack(anchor="w", padx=16, pady=(12, 4))
+        theme.autowrap(ctk.CTkLabel(
+            info_card, text=_loc('key_help_text', lang), font=theme.FONT_BODY,
+            text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
+        ), pad=32).pack(anchor="w", fill="x", padx=16, pady=(12, 4))
         ctk.CTkButton(
             info_card, text=_loc("open_ai_studio", lang), fg_color="transparent",
             text_color=theme.ACCENT_2, hover_color=theme.COLOR_CONTROL, anchor="w",
@@ -357,22 +377,23 @@ class UnrealSetupStep(_StepFrame):
         ).pack(anchor="w")
         path_row = ctk.CTkFrame(self.body, fg_color="transparent")
         path_row.pack(anchor="w", fill="x", pady=(4, 4))
-        self.path_entry = _paste_entry(path_row, width=480, corner_radius=theme.RADIUS)
-        self.path_entry.pack(side="left")
-        self.path_entry.insert(0, data.get("ue_project_path", ""))
         ctk.CTkButton(
             path_row, text=_loc("browse_btn", lang), width=90, corner_radius=theme.PILL,
             fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER,
             text_color=theme.COLOR_TEXT,
             command=self._browse_folder,
-        ).pack(side="left", padx=(8, 0))
+        ).pack(side="right", padx=(8, 0))
+        self.path_entry = _paste_entry(path_row, width=200, corner_radius=theme.RADIUS,
+                                       placeholder_text="D:/Projects/MyGame")
+        self.path_entry.pack(side="left", fill="x", expand=True)
+        self.path_entry.insert(0, data.get("ue_project_path", ""))
 
         info_card = theme.card(self.body)
         info_card.pack(anchor="w", fill="x", pady=(16, 16))
-        ctk.CTkLabel(
+        theme.autowrap(ctk.CTkLabel(
             info_card, text=_loc("ue_help_text", lang),
-            font=theme.FONT_BODY, text_color=theme.COLOR_TEXT_DIM, wraplength=600, justify="left",
-        ).pack(anchor="w", padx=16, pady=12)
+            font=theme.FONT_BODY, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
+        ), pad=32).pack(anchor="w", fill="x", padx=16, pady=12)
 
         ctk.CTkLabel(
             self.body, text=_loc("gdd_label_onboard", lang), font=theme.FONT_LABEL,
@@ -419,7 +440,7 @@ class UnrealSetupStep(_StepFrame):
             )
             self._show_gdd_confirmation()
         except OSError as exc:
-            self.gdd_label.configure(text=_loc("gdd_fail", self._lang, error=exc), text_color="#ef4444")
+            self.gdd_label.configure(text=_loc("gdd_fail", self._lang, error=exc), text_color=theme.COLOR_DANGER)
 
     def _show_gdd_confirmation(self):
         """A short-lived green confirmation banner under the Upload… button"""
@@ -456,7 +477,8 @@ class SummaryStep(_StepFrame):
         card = theme.card(self.body)
         card.pack(fill="both", expand=True)
         rows = [
-            (_loc("language_row", lang), UI_LANGUAGES[lang]["label"]),
+            (_loc("language_row", lang), _language_label(lang)),
+            (_loc("theme_label", lang), theme.clean_label(_theme_labels(lang)[_saved_theme(data)])),
             (_loc("assistant_row", lang), data.get("assistant_name", "Pixie")),
             (_loc("voice_row", lang), data.get("voice_name", "Aoede")),
             (_loc("personality_row", lang), personality_label(data.get("personality", DEFAULT_PERSONALITY), lang)),
@@ -466,13 +488,12 @@ class SummaryStep(_StepFrame):
         ]
         for label, value in rows:
             row = ctk.CTkFrame(card, fg_color="transparent")
-            row.pack(fill="x", padx=20, pady=8)
-            ctk.CTkLabel(row, text=label, font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT_DIM, width=200, anchor="w").pack(
-                side="left"
-            )
-            ctk.CTkLabel(row, text=str(value), font=theme.FONT_BODY, text_color=theme.COLOR_TEXT, anchor="w").pack(
-                side="left"
-            )
+            row.pack(fill="x", padx=20, pady=6)
+            ctk.CTkLabel(row, text=label, font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT_DIM, width=200,
+                         anchor="w", justify="left").pack(side="left", anchor="n")
+            # A long project path wrapped nowhere and ran past the card: it wraps at the card's width now.
+            theme.autowrap(ctk.CTkLabel(row, text=str(value), font=theme.FONT_BODY, text_color=theme.COLOR_TEXT,
+                                        anchor="w", justify="left"), pad=210).pack(side="left", fill="x", expand=True)
 
 
 class OnboardingWizard(ctk.CTk):
@@ -484,11 +505,12 @@ class OnboardingWizard(ctk.CTk):
         super().__init__()
         self.data = load_config()
         self.title(_loc("wizard_title", _lang_of(self.data)))
-        self.geometry(WINDOW_SIZE)
-        self.minsize(760, 580)
+        self.minsize(720, 540)
         self.resizable(True, True)
+        theme.center_window(self, WINDOW_W, WINDOW_H)
+        theme.set_window_icon(self)
 
-        theme.apply_theme(self.data.get("theme", "light"))
+        theme.apply_theme(_saved_theme(self.data))
         self.configure(fg_color=theme.COLOR_BG)
 
         self.step_classes = [LanguageStep, WelcomeStep, ApiKeyStep, IdentityStep, UnrealSetupStep, SummaryStep]
@@ -510,12 +532,16 @@ class OnboardingWizard(ctk.CTk):
         self.progress = ctk.CTkProgressBar(outer, height=3, corner_radius=2)
         self.progress.pack(fill="x", pady=(12, 30))
 
-        self.content_area = ctk.CTkFrame(outer, fg_color="transparent")
+        # The navigation is packed (side=bottom) before the content: with a long translation or a small
+        # screen the step scrolls, and Back/Next always stay visible instead of being pushed off the window.
+        nav = ctk.CTkFrame(outer, fg_color="transparent")
+        nav.pack(side="bottom", fill="x", pady=(16, 0))
+        nav_line = theme.hairline(outer, padx=0)
+        nav_line.pack_configure(side="bottom")
+
+        self.content_area = theme.ScrollArea(outer)
         self.content_area.pack(fill="both", expand=True)
 
-        theme.hairline(outer, padx=0)
-        nav = ctk.CTkFrame(outer, fg_color="transparent")
-        nav.pack(fill="x", pady=(16, 0))
         self.back_btn = theme.button(nav, "", "ghost", width=110, command=self._go_back)
         self.back_btn.pack(side="left")
         self.error_label = ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_DANGER)
@@ -524,6 +550,9 @@ class OnboardingWizard(ctk.CTk):
         self.next_btn.pack(side="right")
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        # Enter = Next (Finish on the last step).
+        theme.bind_shortcut(self, "<Return>", self._go_next)
+        theme.bind_shortcut(self, "<KP_Enter>", self._go_next)
         self._render_step()
 
     def _clear_content(self):
@@ -545,6 +574,7 @@ class OnboardingWizard(ctk.CTk):
         else:
             self.current_step = step_cls(self.content_area, self.data)
         self.current_step.pack(fill="both", expand=True)
+        self.content_area.scroll_to_top()
         self.progress.set((self.step_index + 1) / len(self.step_classes))
         self.step_counter.configure(text=f"{self.step_index + 1} / {len(self.step_classes)}")
         lang = _lang_of(self.data)
@@ -611,12 +641,13 @@ class QuickSettingsWindow(ctk.CTk):
         self.data = load_config()
         self._lang = _lang_of(self.data)
         L = self._t
-        theme.apply_theme(self.data.get("theme", "light"))
+        theme.apply_theme(_saved_theme(self.data))
         self.configure(fg_color=theme.COLOR_BG)
 
         self.title(L("settings_window_title"))
-        self.geometry(SETTINGS_WINDOW_SIZE)
         self.minsize(520, 480)
+        theme.center_window(self, SETTINGS_W, SETTINGS_H)
+        theme.set_window_icon(self)
         self.saved = False
         self.reopen = False  # True → the window is recreated in the new language (see run_onboarding)
 
@@ -626,12 +657,19 @@ class QuickSettingsWindow(ctk.CTk):
         ctk.CTkLabel(outer, text=L("settings_title"), font=theme.FONT_HERO, text_color=theme.COLOR_TEXT).pack(
             anchor="w", pady=(0, 2)
         )
-        ctk.CTkLabel(
+        theme.autowrap(ctk.CTkLabel(
             outer, text=L("settings_subtitle"),
-            font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
-        ).pack(anchor="w", pady=(0, 16))
+            font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
+        )).pack(anchor="w", fill="x", pady=(0, 16))
 
-        scroll = ctk.CTkScrollableFrame(outer, fg_color="transparent")
+        # Save/Close are packed (side=bottom) before the list so they never leave a short window.
+        nav = ctk.CTkFrame(outer, fg_color="transparent")
+        nav.pack(side="bottom", fill="x", pady=(14, 0))
+        theme.hairline(outer, padx=0).pack_configure(side="bottom")
+
+        # ScrollArea, not a bare CTkScrollableFrame: the theme switch below repaints the window live, and the
+        # plain frame kept the old theme's colour around the cards.
+        scroll = theme.ScrollArea(outer)
         scroll.pack(fill="both", expand=True)
 
         # Each settings group is a separate island, like the Pixie panel pop-ups.
@@ -652,18 +690,52 @@ class QuickSettingsWindow(ctk.CTk):
         self._get_audio_device_list = _gadl
         self._build_field_audio(self._island(scroll))
 
-        theme.hairline(outer, padx=0)
-        nav = ctk.CTkFrame(outer, fg_color="transparent")
-        nav.pack(fill="x", pady=(14, 0))
         theme.button(nav, L("close_btn"), "ghost", width=110, command=self._on_close).pack(side="left")
+        theme.button(nav, L("save_btn"), "primary", width=140, command=self._save).pack(side="right")
         self.status_label = ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_SUCCESS)
         self.status_label.pack(side="left", padx=16)
-        theme.button(nav, L("save_btn"), "primary", width=140, command=self._save).pack(side="right")
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        # Ctrl+S saves (by the physical key: works in the Cyrillic layout too), Esc closes.
+        theme.bind_shortcut(self, "<Escape>", self._on_close)
+        self.bind("<Control-KeyPress>", self._on_ctrl_key, "+")
+        self.after(300, self._remember_initial)
 
     def _t(self, key: str, **kwargs) -> str:
         return _loc(key, self._lang, **kwargs)
+
+    def _on_ctrl_key(self, event):
+        if getattr(event, "keycode", 0) == 83:   # S
+            self._save()
+            return "break"
+        return None
+
+    # --- Unsaved changes ---
+
+    def _snapshot(self) -> dict:
+        """What Save would write, without touching self.data (compared on Close)."""
+        saved = dict(self.data)
+        try:
+            return dict(self._collect())
+        finally:
+            self.data.clear()
+            self.data.update(saved)
+
+    def _remember_initial(self):
+        try:
+            self._initial_snapshot = self._snapshot()
+        except Exception:
+            self._initial_snapshot = None
+
+    def _has_unsaved_changes(self) -> bool:
+        initial = getattr(self, "_initial_snapshot", None)
+        if initial is None:
+            return False
+        try:
+            current = self._snapshot()
+        except Exception:
+            return False
+        return any(current.get(k) != initial.get(k) for k in set(current) | set(initial))
 
     # --- Field sections ---
 
@@ -697,28 +769,29 @@ class QuickSettingsWindow(ctk.CTk):
             status_text = translate_reason(getattr(pro_status, 'reason', ''), self._lang)
             status_color = theme.COLOR_DANGER
 
-        self._license_status_label = ctk.CTkLabel(
+        self._license_status_label = theme.autowrap(ctk.CTkLabel(
             inner, text=status_text, font=theme.FONT_BODY, text_color=status_color,
-            wraplength=500, justify="left",
-        )
-        self._license_status_label.pack(anchor="w", pady=(0, 6))
+            justify="left", anchor="w",
+        ))
+        self._license_status_label.pack(anchor="w", fill="x", pady=(0, 6))
 
         lic_row = ctk.CTkFrame(inner, fg_color="transparent")
         lic_row.pack(anchor="w", fill="x")
-        self.license_entry = _paste_entry(
-            lic_row, width=380, corner_radius=theme.RADIUS,
-            placeholder_text=L("license_placeholder"),
-        )
-        self.license_entry.pack(side="left")
-        if self.data.get("license_key"):
-            self.license_entry.insert(0, self.data["license_key"])
-
         self._activate_btn = ctk.CTkButton(
             lic_row, text=L("activate_btn"), width=110, corner_radius=theme.PILL,
             fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
             command=self._on_activate_license,
         )
-        self._activate_btn.pack(side="left", padx=(8, 0))
+        self._activate_btn.pack(side="right", padx=(8, 0))
+        self.license_entry = _paste_entry(
+            lic_row, width=200, corner_radius=theme.RADIUS,
+            placeholder_text=L("license_placeholder"),
+        )
+        self.license_entry.pack(side="left", fill="x", expand=True)
+        if self.data.get("license_key"):
+            self.license_entry.insert(0, self.data["license_key"])
+        # Enter in the key field activates it.
+        self.license_entry.bind("<Return>", lambda _e: (self._on_activate_license(), "break")[1], "+")
         self._activating = False
 
         ctk.CTkButton(
@@ -734,7 +807,7 @@ class QuickSettingsWindow(ctk.CTk):
             return
         key = self.license_entry.get().strip()
         if not key:
-            self._license_status_label.configure(text=L("license_enter_key"), text_color="#f87171")
+            self._license_status_label.configure(text=L("license_enter_key"), text_color=theme.COLOR_DANGER)
             return
 
         # The network request (up to ~20 s with bad DNS) runs in a background thread so
@@ -768,7 +841,7 @@ class QuickSettingsWindow(ctk.CTk):
             self._activate_btn.configure(state="normal")
             if "error" in box:
                 self._license_status_label.configure(
-                    text=f"❌ {box['error']}", text_color="#f87171"
+                    text=str(box['error']), text_color=theme.COLOR_DANGER
                 )
                 return
             self._finish_activation(box["result"])
@@ -792,24 +865,23 @@ class QuickSettingsWindow(ctk.CTk):
             self.after(3000, lambda: self.status_label.configure(text=""))
         else:
             self._license_status_label.configure(
-                text=f"❌ {translate_reason(result.reason, self._lang)}", text_color="#f87171"
+                text=translate_reason(result.reason, self._lang), text_color=theme.COLOR_DANGER
             )
 
     def _build_field_language(self, master):
         self._section_label(master, self._t("language_label"))
-        labels = [info["label"] for info in UI_LANGUAGES.values()]
-        self._lang_label_to_key = {info["label"]: key for key, info in UI_LANGUAGES.items()}
-        self.lang_var = ctk.StringVar(value=UI_LANGUAGES[self._lang]["label"])
-        theme.option_menu(master, values=labels, variable=self.lang_var, width=320).pack(anchor="w")
+        self._lang_label_to_key = _language_labels()
+        self.lang_var = ctk.StringVar(value=_language_label(self._lang))
+        theme.option_menu(master, values=list(self._lang_label_to_key), variable=self.lang_var, width=320).pack(anchor="w")
 
     def _build_field_theme(self, master):
         self._section_label(master, self._t("theme_label"))
         row = ctk.CTkFrame(master, fg_color="transparent")
         row.pack(anchor="w")
-        self.theme_var = ctk.StringVar(value=self.data.get("theme", "light"))
-        self._theme_labels = {"light": self._t("light_btn"), "dark": self._t("dark_btn")}
+        self.theme_var = ctk.StringVar(value=_saved_theme(self.data))
+        self._theme_labels = _theme_labels(self._lang)
         self.theme_switch = theme.segmented(
-            row, values=list(self._theme_labels.values()), width=220,
+            row, values=list(self._theme_labels.values()), width=320,
             command=lambda label: self._pick_theme(next(k for k, v in self._theme_labels.items() if v == label)),
         )
         self.theme_switch.pack(side="left")
@@ -821,7 +893,7 @@ class QuickSettingsWindow(ctk.CTk):
         self._refresh_theme_buttons()
 
     def _refresh_theme_buttons(self):
-        self.theme_switch.set(self._theme_labels.get(self.theme_var.get(), self._theme_labels["light"]))
+        self.theme_switch.set(self._theme_labels.get(self.theme_var.get(), self._theme_labels["system"]))
 
     def _build_field_provider_and_key(self, master):
         L = self._t
@@ -843,15 +915,15 @@ class QuickSettingsWindow(ctk.CTk):
         self._section_label(master, L("api_key_label"))
         key_row = ctk.CTkFrame(master, fg_color="transparent")
         key_row.pack(anchor="w", fill="x")
-        self.key_entry = _paste_entry(key_row, width=380, show="•", corner_radius=theme.RADIUS)
-        self.key_entry.pack(side="left")
-        if self.data.get("gemini_api_key"):
-            self.key_entry.insert(0, self.data["gemini_api_key"])
         self.show_var = ctk.BooleanVar(value=False)
         ctk.CTkCheckBox(
             key_row, text=L("show_key"), variable=self.show_var, font=theme.FONT_SMALL,
             command=lambda: self.key_entry.configure(show="" if self.show_var.get() else "•"),
-        ).pack(side="left", padx=(12, 0))
+        ).pack(side="right", padx=(12, 0))
+        self.key_entry = _paste_entry(key_row, width=200, show="•", corner_radius=theme.RADIUS)
+        self.key_entry.pack(side="left", fill="x", expand=True)
+        if self.data.get("gemini_api_key"):
+            self.key_entry.insert(0, self.data["gemini_api_key"])
 
     def _build_field_identity(self, master):
         L = self._t
@@ -873,7 +945,7 @@ class QuickSettingsWindow(ctk.CTk):
         theme.option_menu(
             master, values=list(self._personality_label_to_key),
             variable=self.personality_var, width=320,
-        ).pack(anchor="w")
+        ).pack(anchor="w", fill="x")
 
     def _build_field_project(self, master):
         self._section_label(master, self._t("project_type_label"))
@@ -885,21 +957,22 @@ class QuickSettingsWindow(ctk.CTk):
         theme.option_menu(
             master, values=list(self._project_label_to_key),
             variable=self.project_var, width=320,
-        ).pack(anchor="w")
+        ).pack(anchor="w", fill="x")
 
     def _build_field_ue(self, master):
         self._section_label(master, self._t("ue_folder_label"))
         row = ctk.CTkFrame(master, fg_color="transparent")
         row.pack(anchor="w", fill="x")
-        self.path_entry = _paste_entry(row, width=380, corner_radius=theme.RADIUS)
-        self.path_entry.pack(side="left")
-        self.path_entry.insert(0, self.data.get("ue_project_path", ""))
         ctk.CTkButton(
             row, text=self._t("browse_btn"), width=90, corner_radius=theme.PILL,
             fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER,
             text_color=theme.COLOR_TEXT,
             command=self._browse_folder,
-        ).pack(side="left", padx=(8, 0))
+        ).pack(side="right", padx=(8, 0))
+        self.path_entry = _paste_entry(row, width=200, corner_radius=theme.RADIUS,
+                                       placeholder_text="D:/Projects/MyGame")
+        self.path_entry.pack(side="left", fill="x", expand=True)
+        self.path_entry.insert(0, self.data.get("ue_project_path", ""))
 
     def _browse_folder(self):
         folder = filedialog.askdirectory(title=self._t("select_ue_folder"))
@@ -942,7 +1015,7 @@ class QuickSettingsWindow(ctk.CTk):
             self.status_label.configure(text=self._t("gdd_success"))
             self.after(3500, lambda: self.status_label.configure(text=""))
         except OSError as exc:
-            self.gdd_label.configure(text=self._t("gdd_fail", error=exc), text_color="#ef4444")
+            self.gdd_label.configure(text=self._t("gdd_fail", error=exc), text_color=theme.COLOR_DANGER)
 
     # --- Audio Settings ---
 
@@ -968,10 +1041,10 @@ class QuickSettingsWindow(ctk.CTk):
         ctk.CTkLabel(
             master, text=L("mic_label"), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT
         ).pack(anchor="w")
-        ctk.CTkLabel(
+        theme.autowrap(ctk.CTkLabel(
             master, text=L("mic_hint"),
-            font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
-        ).pack(anchor="w", pady=(0, 4))
+            font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
+        )).pack(anchor="w", fill="x", pady=(0, 4))
 
         # Build the list of microphones
         mic_items = [default_item]
@@ -991,18 +1064,17 @@ class QuickSettingsWindow(ctk.CTk):
 
         self.audio_input_var = ctk.StringVar(value=current_input_display)
         theme.option_menu(
-            master, values=mic_items, variable=self.audio_input_var, width=420,
-            fg_color=theme.ACCENT, button_color=theme.ACCENT_HOVER, button_hover_color=theme.ACCENT_HOVER,
-        ).pack(anchor="w", pady=(0, 16))
+            master, values=mic_items, variable=self.audio_input_var, width=240,
+        ).pack(anchor="w", fill="x", pady=(0, 16))
 
         # --- Speakers (Output Device) ---
         ctk.CTkLabel(
             master, text=L("output_label"), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT
         ).pack(anchor="w")
-        ctk.CTkLabel(
+        theme.autowrap(ctk.CTkLabel(
             master, text=L("output_hint"),
-            font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
-        ).pack(anchor="w", pady=(0, 4))
+            font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
+        )).pack(anchor="w", fill="x", pady=(0, 4))
 
         spk_items = [default_item]
         self._audio_spk_map = {default_item: None}
@@ -1020,9 +1092,8 @@ class QuickSettingsWindow(ctk.CTk):
 
         self.audio_output_var = ctk.StringVar(value=current_output_display)
         theme.option_menu(
-            master, values=spk_items, variable=self.audio_output_var, width=420,
-            fg_color=theme.ACCENT, button_color=theme.ACCENT_HOVER, button_hover_color=theme.ACCENT_HOVER,
-        ).pack(anchor="w", pady=(0, 16))
+            master, values=spk_items, variable=self.audio_output_var, width=240,
+        ).pack(anchor="w", fill="x", pady=(0, 4))
 
         # Release PyAudio
         if _p is not None:
@@ -1084,10 +1155,21 @@ class QuickSettingsWindow(ctk.CTk):
             self.reopen = True
             self.destroy()
             return
+        self._remember_initial()
         self.status_label.configure(text=self._t("saved_label"))
         self.after(1500, lambda: self.status_label.configure(text=""))
 
     def _on_close(self):
+        """Close; with unsaved edits ask first (Yes = save and close, No = drop them, Cancel = stay)."""
+        if self._has_unsaved_changes():
+            from tkinter import messagebox
+            answer = messagebox.askyesnocancel(self._t("unsaved_title"), self._t("unsaved_text"), parent=self)
+            if answer is None:
+                return
+            if answer:
+                self._save()
+                if self.reopen:
+                    return      # _save already closed the window to reopen it in the new language
         self.destroy()
 
 

@@ -112,10 +112,115 @@ def _install_ctk_theme() -> None:
     t["CTkComboBox"]["corner_radius"] = 10
 
 
+THEMES = ("system", "light", "dark")
+
+
+def system_theme() -> str:
+    """'light' or 'dark': the app mode chosen in Windows (Settings → Personalization → Colors)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            value, _kind = winreg.QueryValueEx(key, "AppsUseLightTheme")
+        return "light" if int(value) else "dark"
+    except Exception:
+        try:
+            import darkdetect  # shipped with customtkinter (macOS/Linux runs from source)
+            return "dark" if str(darkdetect.theme() or "").lower() == "dark" else "light"
+        except Exception:
+            return "light"
+
+
+def resolve_theme(theme: str | None) -> str:
+    """'system' (or anything unknown/empty) → the Windows mode; 'light'/'dark' stay as they are."""
+    return theme if theme in ("light", "dark") else system_theme()
+
+
 def apply_theme(theme: str) -> None:
-    """theme: 'light' | 'dark'. Switches the CTk mode on the fly."""
-    ctk.set_appearance_mode("light" if theme == "light" else "dark")
+    """theme: 'system' | 'light' | 'dark'. Switches the CTk mode on the fly."""
+    ctk.set_appearance_mode(resolve_theme(theme))
     _install_ctk_theme()
+
+
+def effective_theme() -> str:
+    """'light' or 'dark': what is on screen right now."""
+    return "dark" if ctk.get_appearance_mode() == "Dark" else "light"
+
+
+# ---------------------------------------------------------------------------
+# Windows: icon, centering
+# ---------------------------------------------------------------------------
+
+def set_window_icon(win) -> None:
+    """Pixie's icon in the title bar and the taskbar instead of Tk's feather."""
+    try:
+        import os
+        import sys
+        candidates = []
+        base = getattr(sys, "_MEIPASS", None)
+        if base:
+            candidates.append(os.path.join(base, "icon.ico"))
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "icon.ico"))
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.ico"))
+        for path in candidates:
+            if os.path.isfile(path):
+                # CTk sets its own icon ~200 ms after start: set ours after that, too.
+                win.iconbitmap(path)
+                win.after(250, lambda p=path: _safe_icon(win, p))
+                return
+    except Exception:
+        pass
+
+
+def _safe_icon(win, path: str) -> None:
+    try:
+        win.iconbitmap(path)
+    except Exception:
+        pass
+
+
+def _work_area(win) -> tuple[int, int, int, int]:
+    """(left, top, right, bottom) of the primary screen without the taskbar, in physical pixels."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        rect = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA
+            return rect.left, rect.top, rect.right, rect.bottom
+    except Exception:
+        pass
+    return 0, 0, win.winfo_screenwidth(), win.winfo_screenheight()
+
+
+def center_window(win, width: int, height: int) -> None:
+    """Opens a CTk window in the middle of the screen (Tk's default is the top-left corner).
+
+    width/height are logical (CTk multiplies them by the DPI scaling, the position is not scaled). A window
+    taller than the free screen area (760 px at 150 % on a 1080p laptop) is shrunk to fit it.
+    """
+    try:
+        scale = float(ctk.ScalingTracker.get_window_scaling(win) or 1.0)
+    except Exception:
+        scale = 1.0
+    left, top, right, bottom = _work_area(win)
+    avail_w, avail_h = max(200, right - left), max(200, bottom - top)
+    margin = round(16 * scale)
+    phys_w = min(round(width * scale), avail_w - 2 * margin)
+    phys_h = min(round(height * scale), avail_h - 2 * margin)
+    x = left + max(0, (avail_w - phys_w) // 2)
+    y = top + max(0, (avail_h - phys_h) // 2)
+    win.geometry(f"{max(1, round(phys_w / scale))}x{max(1, round(phys_h / scale))}+{x}+{y}")
+
+
+def bind_shortcut(win, sequence: str, handler) -> None:
+    """A window-wide keyboard shortcut (Esc, Enter, Ctrl+S…); errors in the handler never reach Tk."""
+    def run(_event=None):
+        try:
+            handler()
+        except Exception:
+            pass
+        return "break"
+    win.bind(sequence, run, "+")
 
 
 # ---------------------------------------------------------------------------
@@ -156,7 +261,10 @@ def autowrap(label: ctk.CTkLabel, pad: int = 0, minimum: int = 120) -> ctk.CTkLa
 
     def on_resize(_event=None):
         try:
-            width = max(minimum, int(parent.winfo_width()) - pad - 4)
+            # winfo_width is physical pixels, CTkLabel multiplies wraplength by the DPI scaling itself:
+            # without this division the text ran past the right edge at 125 % / 150 % scaling.
+            scale = float(label._get_widget_scaling() or 1.0)
+            width = max(minimum, int(int(parent.winfo_width()) / scale) - pad - 4)
         except Exception:
             return
         if abs(width - state["width"]) >= 2:
@@ -198,6 +306,9 @@ def option_menu(master, **kwargs) -> ctk.CTkOptionMenu:
         kwargs.pop(key, None)
     kwargs.setdefault("height", 32)
     kwargs.setdefault("anchor", "w")
+    # CTk's default grows the menu to its longest item: a long microphone name pushed the field (and the
+    # window's content) past the right edge. A fixed width clips the text inside the field instead.
+    kwargs.setdefault("dynamic_resizing", False)
     kwargs.setdefault("font", FONT_BODY)
     kwargs.setdefault("dropdown_font", FONT_BODY)
     return ctk.CTkOptionMenu(master, corner_radius=10, **kwargs)
@@ -231,6 +342,107 @@ def segmented(master, values: list[str], command=None, **kwargs) -> ctk.CTkSegme
     kwargs.setdefault("height", 30)
     kwargs.setdefault("font", FONT_BODY)
     return _Segmented(master, values=values, command=command, corner_radius=PILL, **kwargs)
+
+
+class ScrollArea(ctk.CTkScrollableFrame):
+    """Transparent scrollable column that follows live light/dark switches.
+
+    CustomTkinter registers a CTkScrollableFrame for light/dark switches but never repaints its
+    canvas, so the area around the content would keep the old theme's colour. This subclass
+    recolours it (the frame is transparent: the canvas shows the window background).
+    The scrollbar is invisible until hovered (it takes the background colour).
+    """
+
+    def __init__(self, master, **kwargs):
+        kwargs.setdefault("fg_color", "transparent")
+        kwargs.setdefault("scrollbar_button_color", COLOR_BG)
+        kwargs.setdefault("scrollbar_button_hover_color", COLOR_CONTROL_HOVER)
+        super().__init__(master, **kwargs)
+
+    def _set_appearance_mode(self, mode_string: str):
+        super()._set_appearance_mode(mode_string)
+        try:
+            bg = self._apply_appearance_mode(self._parent_frame.cget("bg_color"))
+            tk.Frame.configure(self, bg=bg)      # the content's own frame, under the canvas
+            self._parent_canvas.configure(bg=bg)
+        except Exception:
+            pass
+
+    def scroll_to_top(self) -> None:
+        try:
+            self._parent_canvas.yview_moveto(0.0)
+        except Exception:
+            pass
+
+    def scroll_to_bottom(self) -> None:
+        """Brings the last block of the column into view."""
+        try:
+            self.update_idletasks()
+            bbox = self._parent_canvas.bbox("all")
+            if bbox and bbox[3] > self._parent_canvas.winfo_height():
+                self._parent_canvas.yview_moveto(1.0)
+        except Exception:
+            pass
+
+
+class Tooltip:
+    """A small hint that appears under a widget after a short hover (icon-only buttons need one)."""
+
+    DELAY_MS = 450
+
+    def __init__(self, widget, text_or_fn):
+        self.widget = widget
+        self._text = text_or_fn
+        self._tip = None
+        self._job = None
+        for target in (widget, getattr(widget, "_canvas", None), getattr(widget, "_text_label", None)):
+            if target is not None:
+                target.bind("<Enter>", self._schedule, "+")
+                target.bind("<Leave>", self._hide, "+")
+                target.bind("<ButtonPress>", self._hide, "+")
+
+    def _schedule(self, _event=None):
+        self._cancel()
+        self._job = self.widget.after(self.DELAY_MS, self._show)
+
+    def _cancel(self):
+        if self._job is not None:
+            try:
+                self.widget.after_cancel(self._job)
+            except Exception:
+                pass
+            self._job = None
+
+    def _show(self):
+        self._job = None
+        text = self._text() if callable(self._text) else self._text
+        if not text or self._tip is not None:
+            return
+        try:
+            tip = tk.Toplevel(self.widget)
+            tip.wm_overrideredirect(True)
+            tip.attributes("-topmost", True)
+            dark = ctk.get_appearance_mode() == "Dark"
+            tk.Label(tip, text=text, font=(_UI, 9), justify="left",
+                     bg="#2c2c30" if dark else "#1c1c1e", fg="#f2f2f5", padx=8, pady=4).pack()
+            tip.update_idletasks()
+            x = self.widget.winfo_rootx() + self.widget.winfo_width() // 2 - tip.winfo_reqwidth() // 2
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+            screen_w = self.widget.winfo_screenwidth()
+            x = max(4, min(x, screen_w - tip.winfo_reqwidth() - 4))
+            tip.geometry(f"+{x}+{y}")
+            self._tip = tip
+        except Exception:
+            self._tip = None
+
+    def _hide(self, _event=None):
+        self._cancel()
+        if self._tip is not None:
+            try:
+                self._tip.destroy()
+            except Exception:
+                pass
+            self._tip = None
 
 
 def section_title(master, text: str) -> ctk.CTkLabel:
@@ -303,7 +515,7 @@ class StatusOrb(tk.Canvas):
 
 
 def toggle_theme(current: str) -> str:
-    new_theme = "dark" if current == "light" else "light"
+    new_theme = "dark" if resolve_theme(current) == "light" else "light"
     apply_theme(new_theme)
     return new_theme
 

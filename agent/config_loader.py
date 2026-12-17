@@ -107,7 +107,7 @@ DEFAULTS: dict[str, Any] = {
     "license_auto_check": True,
     "audio_input_device": None,
     "audio_output_device": None,
-    "theme": "light",
+    "theme": "system",            # system | light | dark: a new install follows the Windows app mode
     # Pixie's floating panel and sound (control_pill.py / audio_control.py / hotkeys.py).
     "pixie_volume": 60,
     "show_control_panel": True,

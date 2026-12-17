@@ -3169,3 +3169,35 @@ _BRAIN: dict[str, dict[str, str]] = {
 for _lang_code, _texts in _BRAIN.items():
     UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
 del _lang_code, _texts
+
+
+# Design polish: the "System" theme, the theme button hint, closing the settings with unsaved changes.
+_DESIGN: dict[str, dict[str, str]] = {
+    "en": {"system_btn": "System", "theme_tip_to_dark": "Switch to the dark theme",
+           "theme_tip_to_light": "Switch to the light theme",
+           "unsaved_title": "Unsaved changes", "unsaved_text": "Save the changes before closing the settings?"},
+    "ru": {"system_btn": "Системная", "theme_tip_to_dark": "Включить тёмную тему",
+           "theme_tip_to_light": "Включить светлую тему",
+           "unsaved_title": "Несохранённые изменения", "unsaved_text": "Сохранить изменения перед закрытием настроек?"},
+    "uk": {"system_btn": "Системна", "theme_tip_to_dark": "Увімкнути темну тему",
+           "theme_tip_to_light": "Увімкнути світлу тему",
+           "unsaved_title": "Незбережені зміни", "unsaved_text": "Зберегти зміни перед закриттям налаштувань?"},
+    "es": {"system_btn": "Sistema", "theme_tip_to_dark": "Cambiar al tema oscuro",
+           "theme_tip_to_light": "Cambiar al tema claro",
+           "unsaved_title": "Cambios sin guardar", "unsaved_text": "¿Guardar los cambios antes de cerrar los ajustes?"},
+    "zh": {"system_btn": "跟随系统", "theme_tip_to_dark": "切换到深色主题", "theme_tip_to_light": "切换到浅色主题",
+           "unsaved_title": "未保存的更改", "unsaved_text": "关闭设置前保存更改吗?"},
+    "hi": {"system_btn": "सिस्टम", "theme_tip_to_dark": "डार्क थीम पर जाएं", "theme_tip_to_light": "लाइट थीम पर जाएं",
+           "unsaved_title": "बिना सहेजे बदलाव", "unsaved_text": "सेटिंग्स बंद करने से पहले बदलाव सहेजें?"},
+    "fr": {"system_btn": "Système", "theme_tip_to_dark": "Passer au thème sombre",
+           "theme_tip_to_light": "Passer au thème clair",
+           "unsaved_title": "Modifications non enregistrées",
+           "unsaved_text": "Enregistrer les modifications avant de fermer les paramètres ?"},
+    "de": {"system_btn": "System", "theme_tip_to_dark": "Zum dunklen Design wechseln",
+           "theme_tip_to_light": "Zum hellen Design wechseln",
+           "unsaved_title": "Ungespeicherte Änderungen",
+           "unsaved_text": "Änderungen vor dem Schließen der Einstellungen speichern?"},
+}
+for _lang_code, _texts in _DESIGN.items():
+    UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
+del _lang_code, _texts
