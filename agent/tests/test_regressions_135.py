@@ -253,7 +253,7 @@ class ConfigRegressionTest(unittest.TestCase):
         for raw in ("v2", "abc", None, 2, "2"):
             data = {"config_version": raw, "live_model": "x"}
             config_loader._migrate(data)
-            self.assertEqual(data["config_version"], 2)
+            self.assertEqual(data["config_version"], config_loader.CONFIG_VERSION)
 
 
 class BlueprintToolRegressionTest(unittest.TestCase):

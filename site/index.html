@@ -6,284 +6,169 @@
 <title>Pixie — AI Voice Assistant for Unreal Engine 5.8 & Windows</title>
 <meta name="description" content="Pixie is a voice-controlled AI assistant for Windows and Unreal Engine 5.8. Control your PC and your UE 5.8 project hands-free over Gemini Live: actors, Blueprint graphs, materials, Enhanced Input and undoable changes.">
 <meta property="og:title" content="Pixie — AI Voice Assistant for Unreal Engine 5.8 & Windows">
-<meta property="og:description" content="Talk to Unreal Engine 5.8 and Windows. Actors, Blueprints, materials, Enhanced Input, camera — every change undoable. Free Windows control, Pro for the UE 5.8 toolset.">
+<meta property="og:description" content="Talk to Unreal Engine 5.8 and Windows. Actors, Blueprints, materials, Enhanced Input, camera — every change undoable. A second brain (Claude Code or OpenRouter) for the heavy C++ work.">
 <meta property="og:image" content="https://pixie-ai.pro/pixie-og.png">
+<meta name="theme-color" content="#0b0b0d">
 <link rel="icon" type="image/png" href="assets/pixie-ai-icon.png">
 <link rel="apple-touch-icon" href="assets/pixie-ai-icon.png">
-<style>
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
-body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  line-height: 1.6;
-  color: var(--text);
-  position: relative;
-}
-
-:root {
-  --bg: #0b0d12;
-  --bg-alt: #111318;
-  --card-bg: rgba(20,23,30,0.85);
-  --card-border: rgba(255,255,255,0.06);
-  --accent: #8b5cf6;
-  --accent-2: #22d3ee;
-  --accent-glow: rgba(139,92,246,0.25);
-  --text: #e2e8f0;
-  --text-dim: #94a3b8;
-  --text-on-accent: #0b0d12;
-  --border: #1e2230;
-  --shadow: 0 8px 32px rgba(0,0,0,0.4);
-  --shadow-hover: 0 16px 48px rgba(0,0,0,0.6);
-  --badge-free-bg: rgba(16,185,129,0.15);
-  --badge-free-text: #34d399;
-  --badge-pro-bg: rgba(139,92,246,0.15);
-  --badge-pro-text: #a78bfa;
-  --input-bg: #1a1d2a;
-  --success: #34d399;
-  --error: #f87171;
-  --warning: #fbbf24;
-}
-
-a { color: var(--accent-2); text-decoration: none; transition: opacity .2s; }
-a:hover { opacity: 0.8; }
-.container { max-width: 1120px; margin: 0 auto; padding: 0 24px; width: 100%; }
-h2 { font-size: 2.25rem; font-weight: 800; text-align: center; margin-bottom: 12px; letter-spacing: -0.03em; }
-p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; margin: 0 auto 48px; font-size: 1.1rem; }
-
-/* ===== SLIDES — Apple Fade + Micro-Scale ===== */
-.slide {
-  position: fixed; inset: 0; width: 100vw; height: 100vh;
-  display: flex; align-items: center; justify-content: center;
-  overflow: hidden; z-index: 1;
-  opacity: 0; transform: scale(0.96);
-  pointer-events: none; visibility: hidden;
-  background: var(--bg);
-  transition: opacity 0.75s cubic-bezier(0.16, 1, 0.3, 1),
-              transform 0.75s cubic-bezier(0.16, 1, 0.3, 1),
-              visibility 0.75s;
-  will-change: transform, opacity;
-}
-.slide.active {
-  opacity: 1; transform: scale(1);
-  pointer-events: all; visibility: visible;
-  z-index: 5;
-}
-.slide.alt { background: var(--bg-alt); }
-/* Content-heavy slides scroll instead of being clipped on small screens */
-#slide-features .container,
-#slide-faq .container { max-height: 100vh; overflow-y: auto; padding-top: 48px; padding-bottom: 48px; }
-
-/* ===== HERO ===== */
-#slide-hero { overflow: hidden; }
-.hero-art-container {
-  position: absolute; inset: 0; width: 100%; height: 100%;
-  display: flex; align-items: center; justify-content: center;
-  pointer-events: none; z-index: 0;
-  -webkit-mask-image: radial-gradient(circle at center, rgba(0,0,0,1) 35%, rgba(0,0,0,0) 75%);
-  mask-image: radial-gradient(circle at center, rgba(0,0,0,1) 35%, rgba(0,0,0,0) 75%);
-  filter: drop-shadow(0 0 40px rgba(138, 92, 246, 0.25));
-}
-.hero-art-container img {
-  width: 100%; height: 100%;
-  object-fit: cover;
-  mix-blend-mode: lighten;
-  opacity: 0.9;
-  user-select: none; -webkit-user-drag: none;
-}
-.hero-art-container::after {
-  content: ''; position: absolute; inset: 0;
-  background: radial-gradient(circle at center, var(--accent-glow) 0%, transparent 60%);
-  opacity: 0.45; pointer-events: none;
-}
-.nowrap { white-space: nowrap; }
-#slide-hero::before {
-  content: ''; position: absolute; inset: 0;
-  background: radial-gradient(ellipse at center, transparent 0%, var(--bg) 100%);
-  opacity: 0.85; pointer-events: none; z-index: 0;
-}
-#slide-hero::after {
-  content: ''; position: absolute; inset: 0;
-  background: radial-gradient(circle at 50% 30%, var(--accent-glow) 0%, transparent 60%);
-  opacity: 0.3; pointer-events: none; z-index: 0;
-}
-.hero-glass {
-  background: rgba(10, 10, 18, 0.75); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255,255,255,0.12); padding: 2rem; border-radius: 20px;
-  max-width: 760px; margin: 0 auto; text-align: center; position: relative; z-index: 1;
-}
-.hero-glass p.subtitle { font-size: 1.25rem; color: rgba(255,255,255,0.85); line-height: 1.7; margin-bottom: 24px; }
-.cta-row { display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; }
-
-/* ===== BUTTONS ===== */
-.btn {
-  display: inline-flex; align-items: center; gap: 8px; padding: 14px 32px; border-radius: 14px;
-  font-weight: 600; font-size: 1rem; cursor: pointer; border: none;
-  transition: transform .2s ease, box-shadow .2s ease, background .2s ease; text-decoration: none;
-}
-.btn:hover { transform: translateY(-3px); }
-.btn:active { transform: translateY(-1px); }
-.btn-primary {
-  background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--text-on-accent);
-  box-shadow: 0 8px 24px var(--accent-glow);
-}
-.btn-primary:hover { box-shadow: 0 12px 36px var(--accent-glow); }
-.btn-secondary {
-  background: rgba(255,255,255,0.1); color: #fff; border: 1px solid rgba(255,255,255,0.2);
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-}
-.btn-secondary:hover { background: rgba(255,255,255,0.18); }
-
-/* ===== FEATURES ===== */
-.features-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px; }
-.feature-card {
-  background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 18px;
-  padding: 32px 28px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-  transition: transform .25s ease, box-shadow .25s ease;
-}
-.feature-card:hover { transform: translateY(-4px); box-shadow: var(--shadow-hover); }
-.feature-card .icon { font-size: 2rem; margin-bottom: 14px; }
-.feature-card h3 { font-size: 1.15rem; margin-bottom: 10px; font-weight: 700; }
-.feature-card p { color: var(--text-dim); font-size: 0.95rem; line-height: 1.7; }
-.badge { display: inline-block; font-size: 0.65rem; font-weight: 700; padding: 3px 10px; border-radius: 20px; margin-left: 8px; vertical-align: middle; letter-spacing: 0.02em; text-transform: uppercase; }
-.badge-free { background: var(--badge-free-bg); color: var(--badge-free-text); }
-.badge-pro { background: var(--badge-pro-bg); color: var(--badge-pro-text); }
-
-/* ===== PRICING ===== */
-.pricing-grid { display: grid; grid-template-columns: repeat(2, minmax(280px, 380px)); justify-content: center; align-items: stretch; gap: 2rem; margin: 0 auto; }
-.price-card {
-  background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 20px;
-  padding: 40px 32px; text-align: center; position: relative;
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-  transition: transform .25s ease, box-shadow .25s ease;
-  display: flex; flex-direction: column; height: 100%; justify-content: space-between;
-}
-.price-card:hover { transform: translateY(-4px); box-shadow: var(--shadow-hover); }
-.price-card.featured { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow); background: linear-gradient(135deg, var(--card-bg), rgba(139,92,246,0.04)); }
-.price-card .plan-name { font-size: 1rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.08em; font-weight: 600; }
-.price-card .price { font-size: 3rem; font-weight: 800; margin: 16px 0; letter-spacing: -0.02em; }
-.price-card .price span { font-size: 1rem; color: var(--text-dim); font-weight: 400; }
-.price-card ul { list-style: none; margin: 28px 0; text-align: left; color: var(--text-dim); font-size: 0.95rem; flex-grow: 1; margin-bottom: 2rem; }
-.price-card ul li { padding: 8px 0; display: flex; align-items: center; gap: 8px; }
-.price-card ul li::before { content: "\2713"; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: var(--badge-free-bg); color: var(--badge-free-text); font-size: 0.7rem; font-weight: 700; flex-shrink: 0; }
-.price-card .btn { margin-top: auto; align-self: center; width: 100%; }
-.save-tag { position: absolute; top: -13px; right: 24px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--text-on-accent); font-size: 0.75rem; font-weight: 700; padding: 5px 14px; border-radius: 20px; letter-spacing: 0.02em; box-shadow: 0 4px 12px var(--accent-glow); }
-
-/* ===== GLASS BOX ===== */
-.glass-box { max-width: 520px; margin: 0 auto; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 20px; padding: 40px 36px; text-align: center; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: var(--shadow); }
-.glass-box input { width: 100%; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--border); background: var(--input-bg); color: var(--text); margin: 20px 0; font-size: 1rem; outline: none; transition: border-color .2s ease, box-shadow .2s ease; }
-.glass-box input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
-.glass-box #lostKeyStatus { font-size: 0.9rem; margin-top: 14px; min-height: 1.4em; }
-.glass-box .btn { width: 100%; justify-content: center; }
-
-/* ===== FAQ ===== */
-.faq-item { border-bottom: 1px solid var(--border); padding: 20px 0; max-width: 720px; margin: 0 auto; }
-.faq-item:last-child { border-bottom: none; }
-.faq-item h3 { font-size: 1.05rem; margin-bottom: 8px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-.faq-item h3::before { content: "?"; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: var(--badge-pro-bg); color: var(--badge-pro-text); font-size: 0.8rem; font-weight: 700; flex-shrink: 0; }
-.faq-item p { color: var(--text-dim); font-size: 0.95rem; line-height: 1.7; }
-
-/* ===== DOWNLOAD SECTION FOOTER ===== */
-.download-footer { margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--border); }
-.download-footer p { color: var(--text-dim); font-size: 0.9rem; }
-.download-footer a { margin: 0 12px; color: var(--accent-2); }
-
-/* ===== NAVIGATION DOTS ===== */
-#nav-dots {
-  position: fixed; right: 20px; top: 50%; transform: translateY(-50%);
-  z-index: 30; display: flex; flex-direction: column; gap: 14px;
-}
-.nav-dot-wrapper { position: relative; display: flex; align-items: center; }
-.nav-dot {
-  width: 12px; height: 12px; border-radius: 50%;
-  background: var(--text-dim); opacity: 0.4; cursor: pointer;
-  transition: opacity .3s ease, transform .3s ease, background .3s ease;
-  border: none; padding: 0; position: relative; z-index: 1;
-}
-.nav-dot.active { opacity: 1; background: var(--accent); transform: scale(1.3); box-shadow: 0 0 12px var(--accent-glow); }
-.nav-dot:hover { opacity: 0.7; }
-.nav-dot-tooltip {
-  position: absolute; right: 28px; white-space: nowrap;
-  background: rgba(20, 20, 35, 0.85); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
-  padding: 4px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1);
-  font-size: 0.8rem; color: var(--text); opacity: 0; pointer-events: none;
-  transition: opacity .25s ease, transform .25s ease; transform: translateX(8px);
-}
-.nav-dot-wrapper:hover .nav-dot-tooltip,
-.nav-dot.active + .nav-dot-tooltip { opacity: 1; transform: translateX(0); }
-
-/* ===== RESPONSIVE ===== */
-@media (max-width: 768px) {
-  h2 { font-size: 1.75rem; }
-  .pricing-grid { grid-template-columns: minmax(280px, 380px); }
-  .price-card { padding: 28px 20px; }
-  .price-card .price { font-size: 2.5rem; }
-  .glass-box { padding: 28px 20px; }
-  .hero-glass { padding: 1.5rem; margin: 0 16px; }
-  .hero-glass p.subtitle { font-size: 1.1rem; }
-}
-@media (max-width: 480px) {
-  .btn { padding: 12px 24px; font-size: 0.9rem; }
-  h2 { font-size: 1.5rem; }
-}
-</style>
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.classList.add("js")</script>
 </head>
 <body>
 
-<nav id="nav-dots"></nav>
-
-<!-- SLIDE 0: HERO -->
-<section id="slide-hero" class="slide active" data-index="0">
-  <div class="hero-art-container">
-    <img src="assets/pixie-ai-main.png" alt="" draggable="false">
+<header class="top" id="top">
+  <div class="wrap">
+    <a class="brand" href="#"><span class="dot"></span>Pixie</a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#second-brain">Second brain</a>
+      <a href="#pricing">Pricing</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <span class="spacer"></span>
+    <a class="btn btn-ghost btn-sm" href="#pricing">Get Pro</a>
+    <a class="btn btn-light btn-sm" href="#download">Download</a>
   </div>
-  <div class="container" style="text-align:center;">
-    <div class="hero-glass">
-      <p class="subtitle">A voice-controlled AI assistant for <span class="nowrap">Windows &amp; Unreal Engine 5.8</span> developers. Talk to your PC. Talk to your engine.</p>
-      <div class="cta-row">
-        <a class="btn btn-primary" data-nav="1">Get Pixie Pro</a>
-        <a class="btn btn-secondary" data-nav="3">Download Free</a>
+</header>
+
+<main>
+<!-- HERO -->
+<section class="first hero" id="home">
+  <div class="wrap">
+    <div class="eyebrow rv"><span class="dot"></span>Voice assistant for Unreal Engine 5.8 &amp; Windows</div>
+    <h1 class="rv">Talk to Unreal Engine.<br><span>It talks back, and does the work.</span></h1>
+    <p class="lead rv" style="margin-left:auto;margin-right:auto">Pixie hears you, answers out loud and works inside the open editor: actors, Blueprints, materials, input, levels. Every change is one undo step.</p>
+    <div class="cta rv">
+      <a class="btn btn-light" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">Download for Windows</a>
+      <a class="btn btn-ghost" href="#pricing">See Pixie Pro</a>
+    </div>
+    <p class="note rv">Free for Windows control · Windows 10/11 · your own free Gemini API key</p>
+
+    <div class="stage rv" aria-hidden="true">
+      <div class="grid"></div>
+      <div class="said" id="said"></div>
+      <div class="panel-demo">
+        <div class="island" id="island"><span class="ic run" id="islandIcon"></span><span class="txt" id="islandText"></span><span class="chip">Undo</span></div>
+        <div class="pill" id="pill">
+          <span class="orb"><i></i></span>
+          <span class="b"><svg viewBox="0 0 16 16"><rect x="5.5" y="1" width="5" height="9" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0" fill="none" stroke="#ebebf0" stroke-width="1.5"/><rect x="7.25" y="12" width="1.5" height="2.5"/></svg></span>
+          <span class="b"><svg viewBox="0 0 16 16"><path d="M8 0.8 9.6 6.4 15.2 8 9.6 9.6 8 15.2 6.4 9.6 0.8 8 6.4 6.4Z"/></svg><span class="lamp ready" id="lamp"></span></span>
+          <svg class="spk" viewBox="0 0 18 18"><path d="M2 6.5h3.5L10 2.5v13l-4.5-4H2z"/><path d="M12.5 6a4 4 0 0 1 0 6" fill="none" stroke="#bebec4" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span class="track"></span>
+          <span class="pct">72%</span>
+        </div>
+      </div>
+    </div>
+    <div class="facts rv"><span>8 languages</span><span>Gemini Live voice</span><span>Undo for every action</span><span>Never steals focus from UE</span></div>
+  </div>
+</section>
+
+<!-- FEATURES -->
+<section id="features">
+  <div class="wrap">
+    <div class="eyebrow rv">What Pixie does</div>
+    <h2 class="rv">One assistant. Your PC and your engine.</h2>
+    <p class="lead rv">Free covers Windows control, the floating panel and 8 languages. Pro unlocks the Unreal Engine 5.8 toolset.</p>
+    <div class="cells rv">
+      <div class="cell">
+        <div class="k"><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><h3>Real voice conversation</h3><span class="tag">Free</span></div>
+        <p>Real-time conversation over Gemini Live with your own free key. Interrupt any time; name, voice and personality are yours.</p>
+      </div>
+      <div class="cell">
+        <div class="k"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><h3>Windows helper</h3><span class="tag">Free</span></div>
+        <p>Opens apps and sites, switches windows, types into the right window, presses shortcuts, manages files, runs safe commands.</p>
+      </div>
+      <div class="cell">
+        <div class="k"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg><h3>Knows your game</h3><span class="tag">Free</span></div>
+        <p>Attach your design document (PDF, TXT or Markdown). Pixie reads it and searches it when a question needs it.</p>
+      </div>
+      <div class="cell">
+        <div class="k"><svg viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/></svg><h3>Actors, levels, camera</h3><span class="tag pro">Pro</span></div>
+        <p>Find, spawn, move and inspect actors, place objects relative to each other, build camera rigs, load levels, Play In Editor.</p>
+      </div>
+      <div class="cell">
+        <div class="k"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h3a3 3 0 0 1 3 3V14"/></svg><h3>Blueprints, materials, input</h3><span class="tag pro">Pro</span></div>
+        <p>Nodes, wires, variables and functions through the bundled PixieBridge plugin. Material graphs and instances, Enhanced Input.</p>
+      </div>
+      <div class="cell">
+        <div class="k"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg><h3>Undo for everything</h3><span class="tag pro">Pro</span></div>
+        <p>Each change is one step in the editor's own history. Undo it by voice, from the panel, or with Ctrl+Z. Guard rails check names first.</p>
       </div>
     </div>
   </div>
 </section>
 
-<!-- SLIDE 1: FEATURES -->
-<section id="slide-features" class="slide" data-index="1">
-  <div class="container">
-    <h2>What Pixie can do</h2>
-    <p class="section-lead">One voice assistant, two tiers. Free covers Windows control, the floating panel and 8 languages. Pro unlocks the Unreal Engine 5.8 toolset.</p>
-    <div class="features-grid">
-      <div class="feature-card"><div class="icon">🖥️</div><h3>Windows control &amp; floating panel <span class="badge badge-free">Free</span></h3><p>Open installed apps and websites, switch windows, type text, press shortcuts, manage files, run safe terminal commands. The panel shows what Pixie is doing and has global hotkeys.</p></div>
-      <div class="feature-card"><div class="icon">🗣️</div><h3>Natural voice interaction <span class="badge badge-free">Free</span></h3><p>Real-time conversation over the Gemini Live API with your own free Google Gemini API key (required). 8 languages, light and dark themes; set the assistant's name, voice and personality in the app.</p></div>
-      <div class="feature-card"><div class="icon">📄</div><h3>Design doc &amp; second brain <span class="badge badge-free">Free</span></h3><p>Attach your design document (PDF, TXT or Markdown) and ask questions by voice. Optionally connect Claude Code (your Claude Pro/Max subscription) or OpenRouter (one API key: DeepSeek, Qwen, Claude, GPT and more) to hand off C++, refactoring and builds in the background.</p></div>
-      <div class="feature-card"><div class="icon">🎬</div><h3>Unreal Engine 5.8: actors &amp; levels <span class="badge badge-pro">Pro</span></h3><p>Find, spawn, move, delete and inspect actors, place objects relative to each other, create and load levels, run safe console commands and Play In Editor.</p></div>
-      <div class="feature-card"><div class="icon">🧩</div><h3>Blueprints, materials &amp; Enhanced Input <span class="badge badge-pro">Pro</span></h3><p>Edit Blueprint graphs — nodes, wires, variables, functions — through the bundled PixieBridge editor plugin, or build ready-made templates. Create materials and Material Instances, Input Actions and Mapping Contexts.</p></div>
-      <div class="feature-card"><div class="icon">↩️</div><h3>Camera, recipes &amp; undo <span class="badge badge-pro">Pro</span></h3><p>Camera rigs (first/third person), per-version recipes for UE 5.8, and every editor change is one undo step — by voice, from the panel or with Ctrl+Z.</p></div>
+<!-- SECOND BRAIN -->
+<section id="second-brain">
+  <div class="wrap split">
+    <div>
+      <div class="eyebrow rv">Second brain · new in 1.4</div>
+      <h2 class="rv">Heavy work goes to a heavy model. You watch it live.</h2>
+      <p class="lead rv">Connect Claude Code (your Claude Pro/Max subscription) or OpenRouter (one key: DeepSeek, Qwen, Claude, GPT and more). Pixie hands it C++, debugging, refactoring and builds, and keeps talking with you meanwhile.</p>
+      <ul class="points rv">
+        <li><span><b>Its own window.</b> The sparkle button on the panel (or Ctrl+Alt+B) opens every session with its thinking, tool calls and results.</span></li>
+        <li><span><b>Steer it mid-task.</b> Type a correction while it works; it reads it at the next step. Continue any finished task as a chat.</span></li>
+        <li><span><b>Same hands as Pixie.</b> Both brains use Pixie's own Unreal tools, editor Python, the files and the shell, inside a locked zone.</span></li>
+        <li><span><b>A lamp on the panel.</b> Violet while it works, green when it is ready, red if the last task failed.</span></li>
+      </ul>
+    </div>
+    <div class="window rv" aria-hidden="true">
+      <div class="side">
+        <div class="h"><i></i>Second brain</div>
+        <div class="sub">OpenRouter · deepseek-chat</div>
+        <div class="new">+ New chat</div>
+        <div class="s sel"><i style="background:var(--violet)"></i><span>Fix the build<small>#2 · working</small></span></div>
+        <div class="s"><i style="background:var(--green)"></i><span>Fall damage<small>#1 · 4 min ago</small></span></div>
+      </div>
+      <div class="main">
+        <div class="bar">Fix the build <span class="st">working</span></div>
+        <div class="log">
+          <div class="you">Find why the project stopped building after the engine update</div>
+          <div class="tool"><b>find_files</b> **/*.Build.cs</div>
+          <div class="out">⎿ Source/Shooter/Shooter.Build.cs</div>
+          <div class="tool err"><b>run_command</b> Build.bat ShooterEditor Win64</div>
+          <div class="out err">⎿ error: module 'EnhancedInput' not found</div>
+          <div class="say">The module was renamed. I'm updating <code>Shooter.Build.cs</code> and rebuilding.</div>
+          <div class="tool"><b>edit_file</b> Source/Shooter/Shooter.Build.cs</div>
+        </div>
+        <div class="compose"><span>Add a correction…</span><i>↑</i></div>
+      </div>
     </div>
   </div>
 </section>
 
-<!-- SLIDE 2: PRICING -->
-<section id="slide-pricing" class="slide alt" data-index="2">
-  <div class="container">
-    <h2>Pricing</h2>
-    <p class="section-lead">No automatic free trial and no hidden charges — payments are processed by Lava.top. Your key is shown on this site right after payment and is also sent to your email as a backup.</p>
-    <div class="pricing-grid">
-      <div class="price-card">
-        <div class="plan-name">Monthly</div>
-        <div class="price">$15<span>/mo</span></div>
+<!-- PRICING -->
+<section id="pricing">
+  <div class="wrap center">
+    <div class="eyebrow rv">Pricing</div>
+    <h2 class="rv">Free to talk. Pro to build.</h2>
+    <p class="lead rv">No automatic trial, no hidden charges. Payments are processed by Lava.top; your key is shown right after payment and emailed as a backup.</p>
+    <div class="plans rv" style="text-align:left">
+      <div class="plan">
+        <div class="name">Free</div>
+        <div class="price">$0</div>
+        <ul>
+          <li>Voice conversation in 8 languages</li>
+          <li>Windows control and the floating panel</li>
+          <li>Design document search</li>
+          <li>Second brain (your own subscription or key)</li>
+        </ul>
+        <a class="btn btn-ghost" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">Download</a>
+      </div>
+      <div class="plan">
+        <div class="name">Monthly</div>
+        <div class="price">$15<small> / month</small></div>
         <ul>
           <li>Everything in Free</li>
           <li>All Unreal Engine 5.8 tools</li>
           <li>Undo for every editor change</li>
           <li>Email support</li>
         </ul>
-        <a class="btn btn-primary" data-payment-key="lava_monthly" href="https://app.lava.top/products/cb23c364-dfb4-43b1-ae98-5805216c63d0" target="_blank" rel="noopener">Buy Monthly</a>
+        <a class="btn btn-ghost" data-payment-key="lava_monthly" href="https://app.lava.top/products/cb23c364-dfb4-43b1-ae98-5805216c63d0" target="_blank" rel="noopener">Buy monthly</a>
       </div>
-      <div class="price-card featured">
-        <span class="save-tag">Save ~17%</span>
-        <div class="plan-name">Yearly</div>
-        <div class="price">$149<span>/yr</span></div>
+      <div class="plan hl">
+        <div class="name">Yearly <span class="tag pro">Save ~17%</span></div>
+        <div class="price">$149<small> / year</small></div>
         <ul>
           <li>Everything in Free</li>
           <li>All Unreal Engine 5.8 tools</li>
@@ -291,185 +176,143 @@ p.section-lead { text-align: center; color: var(--text-dim); max-width: 640px; m
           <li>Email support</li>
           <li>Best value for full-time devs</li>
         </ul>
-        <a class="btn btn-primary" data-payment-key="lava_yearly" href="https://app.lava.top/products/3e35ab00-cacd-4418-8dcb-bcf71dbf96c0" target="_blank" rel="noopener">Buy Yearly</a>
+        <a class="btn btn-accent" data-payment-key="lava_yearly" href="https://app.lava.top/products/3e35ab00-cacd-4418-8dcb-bcf71dbf96c0" target="_blank" rel="noopener">Buy yearly</a>
+      </div>
+    </div>
+    <p class="small-print rv">A licence is bound to one PC. Switching computers? Write to support and we reset it.</p>
+  </div>
+</section>
+
+<!-- DOWNLOAD + LOST KEY -->
+<section id="download">
+  <div class="wrap">
+    <div class="eyebrow rv">Get started</div>
+    <h2 class="rv">Install in a minute.</h2>
+    <div class="two rv">
+      <div class="box">
+        <h3>Download Pixie</h3>
+        <p>The free tier is included. Activate Pro any time with your licence key. You need your own free Google Gemini API key.</p>
+        <a class="btn btn-light" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">Download for Windows</a>
+        <p class="meta">Pixie 1.4.0 · Windows 10/11 · ~27 MB installer · <a class="link" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest" target="_blank" rel="noopener">all builds</a></p>
+        <p class="meta">"Windows protected your PC"? Pixie is not code-signed yet: click <b>More info → Run anyway</b>. "Error 4551" is Smart App Control: see the <a class="link" href="#faq">FAQ</a>.</p>
+      </div>
+      <div class="box" id="lost-key">
+        <h3>Lost your key?</h3>
+        <p>Enter the email you used at checkout and we will resend your licence key right away.</p>
+        <div class="field">
+          <input type="email" id="lostKeyEmail" placeholder="you@example.com" autocomplete="email" required>
+          <button class="btn btn-accent" id="lostKeyBtn">Resend</button>
+        </div>
+        <div id="lostKeyStatus"></div>
       </div>
     </div>
   </div>
 </section>
 
-<!-- SLIDE 3: DOWNLOAD + FOOTER -->
-<section id="slide-download" class="slide" data-index="3">
-  <div class="container">
-    <div class="glass-box">
-      <h2 style="margin-bottom:8px;">Download Pixie</h2>
-      <p style="color:var(--text-dim); margin-bottom:24px;">Free tier included. Activate Pro anytime with your license key. You will need your own free Google Gemini API key.</p>
-      <a class="btn btn-primary" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">
-        ⬇ Download for Windows
-      </a>
-      <p style="margin-top:16px; font-size:0.85rem; color:var(--text-dim);">Pixie 1.3.13 · Windows 10/11 · ~27 MB installer</p>
-      <p style="margin-top:8px; font-size:0.8rem; color:var(--text-dim);">
-        Windows says <b>"Windows protected your PC"</b>? Pixie is not code-signed yet, so Windows does not recognize the publisher. Click <b>More info &rarr; Run anyway</b>.
-        Getting <b>"Error 4551"</b> (blocked by an Application Control policy)? That is Smart App Control: see the <a href="#faq">FAQ</a>.
-        All builds: <a href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest" target="_blank" rel="noopener">releases on GitHub</a>.
-      </p>
-      <div class="download-footer">
-        <p>© 2026 Pixie Assistant. All rights reserved.</p>
-        <p style="margin-top:8px;">
-          <a href="mailto:pixie.ai.delivery@ya.ru">Contact</a>
-          <a href="privacy.html">Privacy Policy</a>
-          <a href="terms.html">Terms of Service</a>
-        </p>
-      </div>
+<!-- FAQ -->
+<section id="faq">
+  <div class="wrap center">
+    <div class="eyebrow rv">FAQ</div>
+    <h2 class="rv">Questions</h2>
+    <div class="faq rv" style="text-align:left">
+      <details><summary>Does Pixie work without Unreal Engine?</summary><p>Yes. Both tiers need Windows 10 or 11 (64-bit), a microphone and speakers, an internet connection and your own free Google Gemini API key. The Free tier works as a Windows voice assistant on its own; the Unreal Engine tools need Unreal Engine 5.8 and Pixie Pro.</p></details>
+      <details><summary>Do I need a Gemini API key or an account?</summary><p>No account registration is needed. You do need your own Google Gemini API key (free to create in Google AI Studio) — Pixie does not include or resell API access. After payment, your licence key is shown on this site and also emailed to you.</p></details>
+      <details><summary>What is the second brain, and what does it cost?</summary><p>An optional heavy coding model for C++, debugging, refactoring and builds. Claude Code runs on your own Claude Pro/Max subscription; OpenRouter is pay-per-use from your OpenRouter balance with a per-task cost limit you set. Pixie decides what to hand over, and you can watch and steer every task in the second-brain window (Ctrl+Alt+B).</p></details>
+      <details><summary>Is there a free trial for Pro?</summary><p>There is no automatic free trial. The Free tier is fully functional for Windows control; Pro is a paid upgrade for the Unreal Engine 5.8 tools. From time to time we also give away a limited number of one-month Pro keys on the <a class="link" href="promo.html">promo page</a>.</p></details>
+      <details><summary>Can I use my licence on multiple machines?</summary><p>Each licence is bound to one machine (via a hardware ID). If you switch PCs, contact support via email to reset your device.</p></details>
+      <details><summary>Which Unreal Engine version is supported?</summary><p>Unreal Engine 5.8 only for now. Pixie ships 5.8 reference notes, recipes and the bundled PixieBridge editor plugin; other 5.x versions are on the roadmap. If your project uses a different engine version, Pixie detects that and leaves the project untouched. Blueprint graph editing needs PixieBridge, which Pixie installs into your project automatically.</p></details>
+      <details><summary>I paid but didn't receive my key — what do I do?</summary><p>Use the "Lost your key?" box: enter the email you paid with and we will resend the key to that email. The reply is the same whether or not a key exists for the address, so check your spam folder too.</p></details>
+      <details><summary>The installer fails with "Error 4551" / "blocked by an Application Control policy"</summary><p>This is Windows 11 <b>Smart App Control</b>. It blocks every app that is not code-signed, and Pixie does not have a code-signing certificate yet (we are working on it). Smart App Control has no "Run anyway" button. You can either install Pixie on another PC, or turn it off: Start → <i>Windows Security</i> → <i>App &amp; browser control</i> → <i>Smart App Control settings</i> → <i>Off</i>. On many Windows versions it cannot be turned back on without reinstalling Windows, so decide for yourself. The more common blue "Windows protected your PC" screen is different — just click <i>More info → Run anyway</i>.</p></details>
     </div>
   </div>
 </section>
+</main>
 
-<!-- SLIDE 4: LOST KEY -->
-<section id="slide-lost-key" class="slide alt" data-index="4">
-  <div class="container">
-    <h2>Lost your key?</h2>
-    <p class="section-lead">Enter the email you used at checkout — we'll resend your license key right away.</p>
-    <div class="glass-box">
-      <input type="email" id="lostKeyEmail" placeholder="you@example.com" required>
-      <button class="btn btn-primary" id="lostKeyBtn">Resend my key</button>
-      <div id="lostKeyStatus"></div>
-    </div>
+<footer>
+  <div class="wrap">
+    <span class="brand"><span class="dot"></span>Pixie</span>
+    <span>© 2026 Pixie Assistant</span>
+    <span class="spacer"></span>
+    <a href="mailto:pixie.ai.delivery@ya.ru">Contact</a>
+    <a href="privacy.html">Privacy</a>
+    <a href="terms.html">Terms</a>
+    <a href="promo.html">Promo</a>
+    <a href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5" target="_blank" rel="noopener">GitHub</a>
   </div>
-</section>
-
-<!-- SLIDE 5: FAQ -->
-<section id="slide-faq" class="slide" data-index="5">
-  <div class="container">
-    <h2>FAQ</h2>
-    <div class="faq-item"><h3>Does Pixie work without Unreal Engine?</h3><p>Yes. Both tiers need Windows 10 or 11 (64-bit), a microphone and speakers, an internet connection and your own free Google Gemini API key. The Free tier works as a Windows voice assistant on its own; the Unreal Engine tools need Unreal Engine 5.8 and Pixie Pro.</p></div>
-    <div class="faq-item"><h3>Do I need a Gemini API key or an account?</h3><p>No account registration is needed. You do need your own Google Gemini API key (free to create in Google AI Studio) — Pixie does not include or resell API access. After payment, your license key is shown on this site and also emailed to you.</p></div>
-    <div class="faq-item"><h3>Is there a free trial for Pro?</h3><p>There is no automatic free trial. The Free tier is fully functional for Windows control; Pro is a paid upgrade for the Unreal Engine 5.8 tools. From time to time we also give away a limited number of one-month Pro keys on the <a href="promo.html">promo page</a>.</p></div>
-    <div class="faq-item"><h3>Can I use my license on multiple machines?</h3><p>Each license is bound to one machine (via a hardware ID). If you switch PCs, contact support via email to reset your device.</p></div>
-    <div class="faq-item"><h3>Which Unreal Engine version is supported?</h3><p>Unreal Engine 5.8 only for now. Pixie ships 5.8 reference notes, recipes and the bundled PixieBridge editor plugin; other 5.x versions are on the roadmap and are not supported yet. If your project uses a different engine version, Pixie detects that and leaves the project untouched. Blueprint graph editing needs PixieBridge, which Pixie installs into your project automatically; without it, actors, assets, properties and undo through the editor's history still work.</p></div>
-    <div class="faq-item"><h3>I paid but didn't receive my key — what do I do?</h3><p>Use the "Lost your key?" box — enter the email you paid with and we will resend the key to that email. The reply is the same whether or not a key exists for the address, so check your spam folder too.</p></div>
-    <div class="faq-item"><h3>The installer fails with "Error 4551" / "blocked by an Application Control policy"</h3><p>This is Windows 11 <b>Smart App Control</b>. It blocks every app that is not code-signed, and Pixie does not have a code-signing certificate yet (we are working on it). Smart App Control has no "Run anyway" button. You can either install Pixie on another PC, or turn it off: Start → <i>Windows Security</i> → <i>App &amp; browser control</i> → <i>Smart App Control settings</i> → <i>Off</i>. Note: on many Windows versions it cannot be turned back on without reinstalling Windows, so decide for yourself. The more common blue "Windows protected your PC" screen is different — just click <i>More info → Run anyway</i>.</p></div>
-  </div>
-</section>
+</footer>
 
 <script src="js/payment_config.js"></script>
 <script>
 const LICENSE_API_BASE = "https://api.pixie-ai.pro";
 
-// --- Lost Key ---
+// --- Lost key: the email goes in the request body, never in the URL. The server answers the same way
+// whether or not a licence exists for the address, so the message is neutral. ---
 document.getElementById("lostKeyBtn").addEventListener("click", async () => {
   const email = document.getElementById("lostKeyEmail").value.trim();
   const status = document.getElementById("lostKeyStatus");
-  if (!email) { status.textContent = "Please enter your email."; status.style.color = "var(--error)"; return; }
-  status.textContent = "Sending..."; status.style.color = "var(--text-dim)";
+  const show = (text, color) => { status.textContent = text; status.style.color = color; };
+  if (!email) { show("Please enter your email.", "var(--red)"); return; }
+  show("Sending…", "var(--dim)");
   try {
-    // Email \u0432 \u0442\u0435\u043b\u0435 \u0437\u0430\u043f\u0440\u043e\u0441\u0430, \u0430 \u043d\u0435 \u0432 URL (\u043d\u0435 \u043f\u043e\u043f\u0430\u0434\u0430\u0435\u0442 \u0432 \u043b\u043e\u0433\u0438). \u0421\u0435\u0440\u0432\u0435\u0440 \u043d\u0430\u043c\u0435\u0440\u0435\u043d\u043d\u043e
-    // \u043e\u0442\u0432\u0435\u0447\u0430\u0435\u0442 \u043e\u0434\u0438\u043d\u0430\u043a\u043e\u0432\u043e, \u0435\u0441\u0442\u044c \u043b\u0438\u0446\u0435\u043d\u0437\u0438\u044f \u0438\u043b\u0438 \u043d\u0435\u0442, \u2014 \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435 \u043d\u0435\u0439\u0442\u0440\u0430\u043b\u044c\u043d\u043e\u0435.
     const resp = await fetch(`${LICENSE_API_BASE}/license/lost`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }),
     });
-    if (resp.ok) { status.textContent = "\u2705 If a license exists for this email, we've sent the key. Check your inbox (and spam folder)."; status.style.color = "var(--success)"; }
-    else if (resp.status === 429) { status.textContent = "Too many requests. Please try again later or contact support."; status.style.color = "var(--warning)"; }
-    else { status.textContent = "Please enter a valid email address."; status.style.color = "var(--error)"; }
-  } catch (e) { status.textContent = "Network error — please try again later or contact support."; status.style.color = "var(--error)"; }
+    if (resp.ok) show("If a licence exists for this email, we've sent the key. Check your inbox (and spam folder).", "var(--green)");
+    else if (resp.status === 429) show("Too many requests. Please try again later or contact support.", "var(--amber)");
+    else show("Please enter a valid email address.", "var(--red)");
+  } catch (e) { show("Network error — please try again later or contact support.", "var(--red)"); }
 });
 
-// --- Apple-Style Fade Scroll Controller ---
-document.addEventListener("DOMContentLoaded", () => {
-  const slides = Array.from(document.querySelectorAll(".slide"));
-  const total = slides.length;
-  const LABELS = ["Home", "Features", "Pricing", "Download", "Key Recovery", "FAQ"];
+// --- Old deep links (#slide-pricing etc.) still land on the right section ---
+(function () {
+  const m = (location.hash || "").match(/^#slide-(.+)$/);
+  if (m) { location.replace("#" + m[1]); }
+})();
 
-  let current = 0;
-  let locked = false;
+// --- Top bar hairline once the page scrolls; sections fade in ---
+const topBar = document.getElementById("top");
+addEventListener("scroll", () => topBar.classList.toggle("scrolled", scrollY > 8), { passive: true });
+const io = new IntersectionObserver((entries) => {
+  entries.forEach((e) => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } });
+}, { rootMargin: "0px 0px -8% 0px" });
+document.querySelectorAll(".rv").forEach((el) => io.observe(el));
 
-  function goTo(idx) {
-    if (locked) return;
-    idx = Math.max(0, Math.min(total - 1, idx));
-    if (idx === current) return;
-    locked = true;
-    current = idx;
-    slides.forEach((s, i) => s.classList.toggle("active", i === idx));
-    updateNavDots(idx);
-    setTimeout(() => { locked = false; }, 750);
+// --- The floating panel demo: what you say → what Pixie does → Undo ---
+(function () {
+  const script = [
+    { said: "Put a point light above the table and make it warmer", run: "Spawning PointLight above Table", done: "Light · PointLight_2 · 3200 K" },
+    { said: "Give the hero fall damage", run: "Second brain: AHeroCharacter::Landed", done: "Second brain #4 · done", brain: true },
+    { said: "Add a jump action on the space bar", run: "Creating IA_Jump", done: "Input · IA_Jump → Space" },
+  ];
+  const said = document.getElementById("said"), island = document.getElementById("island");
+  const icon = document.getElementById("islandIcon"), text = document.getElementById("islandText");
+  const pill = document.getElementById("pill"), lamp = document.getElementById("lamp");
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    said.textContent = script[0].said; said.classList.add("on");
+    text.textContent = script[0].done; icon.className = "ic ok"; island.className = "island on undo";
+    return;
   }
-
-  // Build nav dots with tooltips
-  const dotsContainer = document.getElementById("nav-dots");
-  slides.forEach((_, i) => {
-    const wrapper = document.createElement("div");
-    wrapper.className = "nav-dot-wrapper";
-    const dot = document.createElement("button");
-    dot.className = "nav-dot" + (i === 0 ? " active" : "");
-    dot.setAttribute("aria-label", LABELS[i]);
-    dot.addEventListener("click", () => goTo(i));
-    wrapper.appendChild(dot);
-    const tooltip = document.createElement("span");
-    tooltip.className = "nav-dot-tooltip";
-    tooltip.textContent = LABELS[i];
-    wrapper.appendChild(tooltip);
-    dotsContainer.appendChild(wrapper);
-  });
-  const dots = dotsContainer.querySelectorAll(".nav-dot");
-
-  function updateNavDots(activeIdx) {
-    dots.forEach((d, i) => d.classList.toggle("active", i === activeIdx));
-  }
-
-  // Wheel scroll with cooldown
-  document.addEventListener("wheel", (e) => {
-    // Let long content in the Features / FAQ slides scroll before switching slides.
-    const sc = e.target.closest && e.target.closest("#slide-features .container, #slide-faq .container");
-    if (sc && sc.scrollHeight > sc.clientHeight + 4) {
-      const atTop = sc.scrollTop <= 0;
-      const atBottom = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 1;
-      if ((e.deltaY > 0 && !atBottom) || (e.deltaY < 0 && !atTop)) return;
+  let i = 0;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function loop() {
+    for (;;) {
+      const s = script[i++ % script.length];
+      said.textContent = s.said; said.classList.add("on");
+      await wait(1700);
+      pill.classList.add("speaking");
+      icon.className = "ic run"; text.textContent = s.run; island.className = "island on";
+      if (s.brain) lamp.className = "lamp work";
+      await wait(s.brain ? 2600 : 1500);
+      pill.classList.remove("speaking");
+      icon.className = "ic ok"; text.textContent = s.done; island.className = "island on undo";
+      if (s.brain) lamp.className = "lamp ready";
+      await wait(2600);
+      said.classList.remove("on"); island.className = "island";
+      await wait(700);
     }
-    e.preventDefault();
-    if (locked) return;
-    if (e.deltaY > 0) goTo(current + 1);
-    else if (e.deltaY < 0) goTo(current - 1);
-  }, { passive: false });
-
-  // Keyboard navigation
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown" || e.key === "ArrowRight") { e.preventDefault(); goTo(current + 1); }
-    else if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); goTo(current - 1); }
-  });
-
-  // Touch swipe
-  let touchStartY = 0;
-  document.addEventListener("touchstart", (e) => { touchStartY = e.touches[0].screenY; }, { passive: true });
-  document.addEventListener("touchend", (e) => {
-    const diff = touchStartY - e.changedTouches[0].screenY;
-    if (Math.abs(diff) > 40) {
-      if (diff > 0) goTo(current + 1);
-      else goTo(current - 1);
-    }
-  }, { passive: true });
-
-  // data-nav buttons
-  document.querySelectorAll("[data-nav]").forEach(btn => {
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      const idx = parseInt(btn.getAttribute("data-nav"), 10);
-      goTo(idx);
-    });
-  });
-
-  // Deep links: #pricing, #lost-key, #download, #faq, #features (and #slide-<name>).
-  // Links from the app, emails, README and success.html point here.
-  function slideIndexFromHash() {
-    const name = decodeURIComponent((location.hash || "").replace(/^#/, "")).replace(/^slide-/, "").toLowerCase();
-    if (!name) return -1;
-    return slides.findIndex(s => s.id === "slide-" + name);
   }
-  function applyHash() {
-    const idx = slideIndexFromHash();
-    if (idx >= 0) { locked = false; goTo(idx); }
-  }
-  window.addEventListener("hashchange", applyHash);
-  applyHash();
-});
+  loop();
+})();
 </script>
 </body>
 </html>

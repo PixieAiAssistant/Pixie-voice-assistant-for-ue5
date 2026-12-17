@@ -117,14 +117,13 @@ class _StepFrame(ctk.CTkFrame):
 
     def __init__(self, master, title: str, subtitle: str = ""):
         super().__init__(master, fg_color="transparent")
-        ctk.CTkLabel(self, text=title, font=theme.FONT_TITLE, text_color=theme.COLOR_TEXT).pack(
-            anchor="w", pady=(0, 4)
-        )
+        ctk.CTkLabel(self, text=theme.clean_label(title), font=theme.FONT_HERO, text_color=theme.COLOR_TEXT,
+                     anchor="w").pack(anchor="w", pady=(0, 6))
         if subtitle:
-            ctk.CTkLabel(
+            theme.autowrap(ctk.CTkLabel(
                 self, text=subtitle, font=theme.FONT_SUBTITLE, text_color=theme.COLOR_TEXT_DIM,
-                wraplength=620, justify="left",
-            ).pack(anchor="w", pady=(0, 20))
+                justify="left", anchor="w",
+            ), pad=40).pack(fill="x", anchor="w", pady=(0, 24))
         self.body = ctk.CTkFrame(self, fg_color="transparent")
         self.body.pack(fill="both", expand=True)
 
@@ -497,30 +496,31 @@ class OnboardingWizard(ctk.CTk):
         self.current_step: _StepFrame | None = None
 
         outer = ctk.CTkFrame(self, fg_color="transparent")
-        outer.pack(fill="both", expand=True, padx=36, pady=28)
+        outer.pack(fill="both", expand=True, padx=48, pady=(26, 24))
 
-        self.progress = ctk.CTkProgressBar(outer, height=6, corner_radius=3)
-        self.progress.pack(fill="x", pady=(0, 24))
+        # Top: the panel's status dot + the name, a thin progress line and "2 / 6".
+        top = ctk.CTkFrame(outer, fg_color="transparent")
+        top.pack(fill="x")
+        orb = theme.StatusOrb(top, size=22, bg_pair=theme.COLOR_BG)
+        orb.pack(side="left")
+        orb.set_state("starting")
+        ctk.CTkLabel(top, text="Pixie", font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT).pack(side="left", padx=(6, 0))
+        self.step_counter = ctk.CTkLabel(top, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_FAINT)
+        self.step_counter.pack(side="right")
+        self.progress = ctk.CTkProgressBar(outer, height=3, corner_radius=2)
+        self.progress.pack(fill="x", pady=(12, 30))
 
-        island = theme.card(outer)
-        island.pack(fill="both", expand=True)
-        self.content_area = ctk.CTkFrame(island, fg_color="transparent")
-        self.content_area.pack(fill="both", expand=True, padx=26, pady=22)
+        self.content_area = ctk.CTkFrame(outer, fg_color="transparent")
+        self.content_area.pack(fill="both", expand=True)
 
+        theme.hairline(outer, padx=0)
         nav = ctk.CTkFrame(outer, fg_color="transparent")
-        nav.pack(fill="x", pady=(20, 0))
-        self.back_btn = ctk.CTkButton(
-            nav, text="", width=110, corner_radius=theme.PILL, fg_color=theme.COLOR_CONTROL,
-            text_color=theme.COLOR_TEXT,
-            hover_color=theme.COLOR_CONTROL_HOVER, command=self._go_back,
-        )
+        nav.pack(fill="x", pady=(16, 0))
+        self.back_btn = theme.button(nav, "", "ghost", width=110, command=self._go_back)
         self.back_btn.pack(side="left")
-        self.error_label = ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL, text_color="#f87171")
+        self.error_label = ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_DANGER)
         self.error_label.pack(side="left", padx=16)
-        self.next_btn = ctk.CTkButton(
-            nav, text="", width=140, corner_radius=theme.PILL, fg_color=theme.ACCENT,
-            hover_color=theme.ACCENT_HOVER, command=self._go_next,
-        )
+        self.next_btn = theme.button(nav, "", "primary", width=150, command=self._go_next)
         self.next_btn.pack(side="right")
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -546,6 +546,7 @@ class OnboardingWizard(ctk.CTk):
             self.current_step = step_cls(self.content_area, self.data)
         self.current_step.pack(fill="both", expand=True)
         self.progress.set((self.step_index + 1) / len(self.step_classes))
+        self.step_counter.configure(text=f"{self.step_index + 1} / {len(self.step_classes)}")
         lang = _lang_of(self.data)
         self.back_btn.configure(
             text=_loc("back_btn", lang), state="normal" if self.step_index > 0 else "disabled",
@@ -622,12 +623,12 @@ class QuickSettingsWindow(ctk.CTk):
         outer = ctk.CTkFrame(self, fg_color="transparent")
         outer.pack(fill="both", expand=True, padx=28, pady=24)
 
-        ctk.CTkLabel(outer, text=L("settings_title"), font=theme.FONT_TITLE, text_color=theme.COLOR_TEXT).pack(
-            anchor="w", pady=(0, 4)
+        ctk.CTkLabel(outer, text=L("settings_title"), font=theme.FONT_HERO, text_color=theme.COLOR_TEXT).pack(
+            anchor="w", pady=(0, 2)
         )
         ctk.CTkLabel(
             outer, text=L("settings_subtitle"),
-            font=theme.FONT_SUBTITLE, text_color=theme.COLOR_TEXT_DIM,
+            font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
         ).pack(anchor="w", pady=(0, 16))
 
         scroll = ctk.CTkScrollableFrame(outer, fg_color="transparent")
@@ -651,19 +652,13 @@ class QuickSettingsWindow(ctk.CTk):
         self._get_audio_device_list = _gadl
         self._build_field_audio(self._island(scroll))
 
+        theme.hairline(outer, padx=0)
         nav = ctk.CTkFrame(outer, fg_color="transparent")
-        nav.pack(fill="x", pady=(16, 0))
-        ctk.CTkButton(
-            nav, text=L("close_btn"), width=110, corner_radius=theme.PILL, fg_color=theme.COLOR_CONTROL,
-            text_color=theme.COLOR_TEXT,
-            hover_color=theme.COLOR_CONTROL_HOVER, command=self._on_close,
-        ).pack(side="left")
-        self.status_label = ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL, text_color="#34d399")
+        nav.pack(fill="x", pady=(14, 0))
+        theme.button(nav, L("close_btn"), "ghost", width=110, command=self._on_close).pack(side="left")
+        self.status_label = ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_SUCCESS)
         self.status_label.pack(side="left", padx=16)
-        ctk.CTkButton(
-            nav, text=L("save_btn"), width=140, corner_radius=theme.PILL, fg_color=theme.ACCENT,
-            hover_color=theme.ACCENT_HOVER, command=self._save,
-        ).pack(side="right")
+        theme.button(nav, L("save_btn"), "primary", width=140, command=self._save).pack(side="right")
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -681,8 +676,8 @@ class QuickSettingsWindow(ctk.CTk):
         return inner
 
     def _section_label(self, master, text: str, first: bool = False):
-        ctk.CTkLabel(master, text=text, font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT).pack(
-            anchor="w", pady=(0 if first else 12, 4)
+        ctk.CTkLabel(master, text=theme.clean_label(text), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT).pack(
+            anchor="w", pady=(10 if first else 14, 6)
         )
 
     def _build_field_license(self, master):
@@ -699,8 +694,8 @@ class QuickSettingsWindow(ctk.CTk):
             status_text = _license_status_text(pro_status, self._lang)
             status_color = theme.COLOR_SUCCESS
         else:
-            status_text = f"❌ {translate_reason(getattr(pro_status, 'reason', ''), self._lang)}"
-            status_color = "#f87171"
+            status_text = translate_reason(getattr(pro_status, 'reason', ''), self._lang)
+            status_color = theme.COLOR_DANGER
 
         self._license_status_label = ctk.CTkLabel(
             inner, text=status_text, font=theme.FONT_BODY, text_color=status_color,

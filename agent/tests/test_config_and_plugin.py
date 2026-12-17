@@ -33,12 +33,12 @@ class ConfigTest(unittest.TestCase):
         self.assertTrue(cfg["claude_enabled"])
         self.assertEqual(cfg["claude_auth"], "subscription")
         self.assertTrue(self.path.exists())
-        self.assertEqual(self.stored()["config_version"], 2)
+        self.assertEqual(self.stored()["config_version"], cl.CONFIG_VERSION)
 
     def test_old_default_model_migrates(self):
         self.write({"live_model": "gemini-3.1-flash-live-preview"})
         self.assertEqual(cl.load_config()["live_model"], "gemini-4-live")
-        self.assertEqual(self.stored()["config_version"], 2)
+        self.assertEqual(self.stored()["config_version"], cl.CONFIG_VERSION)
 
     def test_user_choice_kept(self):
         self.write({"live_model": "gemini-3.1-flash-live-preview", "live_model_user_set": True})

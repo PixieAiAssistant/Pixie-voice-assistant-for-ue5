@@ -608,19 +608,64 @@ def project_dir(config: dict | None = None) -> str:
     return ""
 
 
-def open_claude_window(config: dict | None = None, cwd: str | None = None, popen=subprocess.Popen) -> bool:
+CONSOLE_MCP_FILE = "pixie_mcp_console.json"
+INTERACTIVE_HINT = ("You are running inside Pixie, a voice assistant for Unreal Engine. The running Unreal Editor is "
+                    "reachable through the `pixie` MCP tools (ue_*, ue_bp_*, execute_unreal_python): actors, levels, "
+                    "Blueprints, materials, input, assets, editor Python. Every edit there is one undoable step.")
+
+
+def console_mcp_path() -> Path:
+    from config_loader import BASE_DIR
+    return Path(BASE_DIR) / CONSOLE_MCP_FILE
+
+
+def publish_console_mcp(url: str, token: str) -> str:
+    """The running agent shares its MCP endpoint with interactive Claude Code windows (the dashboard's and the
+    console's "Open in Claude Code"). The token lives as long as the agent; the file is removed on exit."""
+    path = console_mcp_path()
+    data = {"mcpServers": {"pixie": {"type": "http", "url": url, "headers": {"Authorization": f"Bearer {token}"}}}}
+    try:
+        path.write_text(json.dumps(data), encoding="utf-8")
+    except OSError:
+        return ""
+    return str(path)
+
+
+def remove_console_mcp() -> None:
+    try:
+        console_mcp_path().unlink()
+    except OSError:
+        pass
+
+
+def interactive_command(cli: str, mcp_path: str = "", resume: str = "") -> list[str]:
+    cmd = [cli]
+    if mcp_path:
+        cmd += ["--mcp-config", mcp_path, "--allowedTools", "mcp__pixie", "--append-system-prompt", INTERACTIVE_HINT]
+    if resume:
+        cmd += ["--resume", resume]
+    return cmd
+
+
+def open_claude_window(config: dict | None = None, cwd: str | None = None, popen=subprocess.Popen,
+                       resume: str = "", mcp_path: str | None = None) -> bool:
     """Opens the interactive Claude Code CLI in its own console window.
 
     It is the user's own session: their saved sign-in, their commands, their edits — to watch what a
-    delegated task is doing, continue it by hand or ask Claude something directly. The environment is
-    scrubbed like for every child process (Pixie's secrets and, in subscription mode, API keys stay out).
+    delegated task is doing, continue it by hand (`resume` = the task's session id) or ask Claude something
+    directly. While Pixie runs, the window gets Pixie's Unreal tools too (the shared MCP config). The
+    environment is scrubbed like for every child process (Pixie's secrets and, in subscription mode, API keys
+    stay out).
     """
     cli = find_cli(config)
     if not cli:
         return False
+    if mcp_path is None:
+        candidate = console_mcp_path()
+        mcp_path = str(candidate) if candidate.is_file() else ""
     folder = cwd or project_dir(config)
     try:
-        popen([cli], cwd=folder or None, env=child_env(config),
+        popen(interactive_command(cli, mcp_path, resume), cwd=folder or None, env=child_env(config),
               creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
     except OSError:
         return False
@@ -633,23 +678,42 @@ def open_claude_window(config: dict | None = None, cwd: str | None = None, popen
 
 SYSTEM_APPEND = """You are the heavy-lifting partner of Pixie, a voice assistant for Unreal Engine game developers.
 Pixie (a real-time voice model) handles simple requests herself and delegated THIS task to you because it needs
-deep work: C++, complex logic, debugging, refactoring, builds or checks. The user talks to Pixie, not to you,
-and does not watch your console. Work autonomously; never wait for input.
+deep work: C++, complex logic, debugging, refactoring, builds or checks. Work autonomously; never stop to ask for
+permission. The user can watch your work live in the Pixie console and may type messages to you there: a message
+from the user in the middle of the task is a correction or an extra instruction, follow it.
 
 Rules:
 - Stay inside the task's zone (the files, folders and assets listed in the task). Pixie has locked that zone for you
   and keeps the user away from it. If you must touch something outside the zone, the Pixie tools will refuse:
   then finish what you can and explain what is left.
-- The running Unreal Editor is reachable through the `pixie` MCP tools (ue_*, execute_unreal_python, ue_bp_*):
-  Blueprint graphs, variables, assets, Python in the editor, compile. Prefer them over guessing; read before you edit.
+- The running Unreal Editor is reachable through the `pixie` MCP tools (ue_*, execute_unreal_python, ue_bp_*): actors,
+  levels, Blueprint graphs, variables, materials, input, assets, Python in the editor, compile. They are the same tools
+  Pixie herself uses: prefer them over guessing; read before you edit. execute_unreal_python can do anything the
+  editor's Python API can.
   Every edit you make there is one undoable step in the editor ("Claude task #N").
 - C++ changes: keep them compiling. If you build, use the project's own engine (path in the task). If the editor is
   open, prefer Live Coding (ue_run_console "LiveCoding.Compile") or explain that the editor must be closed to build.
 - The engine folder is READ-ONLY reference (headers, sources): never edit, write or delete files there.
 - Do not commit, push, delete user data or touch anything outside the project unless the task explicitly says so.
-- FINAL MESSAGE: Pixie reads it out loud. Write it in {language}, plain spoken words, at most 6 short sentences:
-  what you changed (file / asset names), whether it compiles/works, and what the user must do next (if anything).
-  No code blocks, no markdown tables, no long lists."""
+- {final_rule}"""
+
+FINAL_SPOKEN = ("FINAL MESSAGE: Pixie reads it out loud. Write it in {language}, plain spoken words, at most 6 short "
+                "sentences: what you changed (file / asset names), whether it compiles/works, and what the user must "
+                "do next (if anything). No code blocks, no markdown tables, no long lists.")
+FINAL_DIRECT = ("The user is talking to you DIRECTLY in the Pixie console (not through Pixie's voice). Answer in "
+                "{language}: a clear, compact report (markdown is fine): what you changed, whether it works, what is "
+                "left.")
+
+# Everything a coding agent needs; in print mode (-p) a tool that is not listed here is denied.
+ALLOWED_TOOLS = ("Read", "Edit", "Write", "MultiEdit", "Glob", "Grep", "LS", "TodoWrite", "TodoRead",
+                 "NotebookRead", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent", "Skill",
+                 "mcp__pixie", "mcp__pixie__*")
+SHELL_TOOLS = ("Bash", "PowerShell", "BashOutput", "KillShell", "KillBash")
+
+
+def system_text(language: str, job_id: Any = "N", direct: bool = False) -> str:
+    rule = (FINAL_DIRECT if direct else FINAL_SPOKEN).format(language=language)
+    return SYSTEM_APPEND.format(final_rule=rule).replace("Claude task #N", f"Claude task #{job_id}")
 
 
 def build_prompt(task: str, context: dict[str, Any]) -> str:
@@ -692,13 +756,18 @@ def default_zone(kind: str, project_dir: str) -> list[str]:
 
 
 def build_command(cli: str, config: dict, mcp_config_path: str | None, system_file: str,
-                  add_dirs: list[str] | None = None) -> list[str]:
+                  add_dirs: list[str] | None = None, resume: str = "", stream_input: bool = False) -> list[str]:
     cmd = [cli, "-p", "--output-format", "stream-json", "--verbose",
            "--permission-mode", str(config.get("claude_permission_mode") or "acceptEdits"),
            "--append-system-prompt-file", system_file]
-    allowed = ["Read", "Edit", "Write", "MultiEdit", "Glob", "Grep", "TodoWrite", "mcp__pixie", "mcp__pixie__*"]
+    if stream_input:
+        # Two-way stream: the console can send the user's messages while Claude works (see run_task).
+        cmd += ["--input-format", "stream-json"]
+    if resume:
+        cmd += ["--resume", resume]
+    allowed = list(ALLOWED_TOOLS)
     if config.get("claude_allow_shell", True):
-        allowed += ["Bash", "PowerShell"]
+        allowed += list(SHELL_TOOLS)
     cmd += ["--allowedTools", *allowed]
     # Extra folders (the engine) are reference material: readable, never edited.
     denied = [f"{tool}({_rule_path(folder)}/**)" for folder in (add_dirs or []) if folder and os.path.isdir(folder)
@@ -751,6 +820,9 @@ class StreamParser:
         self.denials: list[str] = []
         self.last_text = ""
         self.mcp_failed: list[str] = []
+        self.results = 0
+        # Transcript entries for the console: (kind, text, extra) — see Job.add_event.
+        self.events: list[tuple[str, str, dict]] = []
 
     def feed(self, line: str) -> str | None:
         """Returns a short human progress line for this event (or None)."""
@@ -780,10 +852,27 @@ class StreamParser:
                 if block.get("type") == "text" and block.get("text"):
                     self.last_text = str(block["text"])
                     step = step or self.last_text.strip().splitlines()[0][:160]
+                    self.events.append(("assistant", self.last_text.strip(), {}))
+                elif block.get("type") == "thinking" and block.get("thinking"):
+                    self.events.append(("thinking", str(block["thinking"])[:6000], {}))
                 elif block.get("type") == "tool_use":
                     step = _describe_tool(block.get("name", ""), block.get("input") or {})
+                    try:
+                        args = json.dumps(block.get("input") or {}, ensure_ascii=False)[:6000]
+                    except (TypeError, ValueError):
+                        args = ""
+                    self.events.append(("tool", step, {"name": str(block.get("name") or ""), "args": args}))
             return step
+        if etype == "user":
+            msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+            content = msg.get("content")
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    self.events.append(("tool_result", _block_text(block.get("content"))[:6000],
+                                        {"error": bool(block.get("is_error"))}))
+            return None
         if etype == "result":
+            self.results += 1
             self.result = str(ev.get("result") or "")
             self.is_error = bool(ev.get("is_error")) or str(ev.get("subtype", "success")) not in ("success", "")
             if isinstance(ev.get("total_cost_usd"), (int, float)):
@@ -795,6 +884,22 @@ class StreamParser:
                     self.denials.append(str(denial.get("tool_name") or denial.get("tool") or denial))
             return "finished"
         return None
+
+
+def _block_text(content: Any) -> str:
+    """tool_result content: a string or a list of {type: text, text} parts."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(p.get("text") or "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+    return "" if content is None else str(content)
+
+
+def user_message_line(text: str) -> str:
+    """One user message for `--input-format stream-json` (newline-delimited JSON on stdin)."""
+    return json.dumps({"type": "user", "parent_tool_use_id": None, "session_id": "",
+                       "message": {"role": "user", "content": [{"type": "text", "text": str(text)}]}},
+                      ensure_ascii=False) + "\n"
 
 
 def _describe_tool(name: str, data: dict) -> str:
@@ -810,17 +915,36 @@ def _describe_tool(name: str, data: dict) -> str:
 # Running one task (called inside a job thread)
 # ---------------------------------------------------------------------------
 
+def _event(job, kind: str, text: str = "", **extra) -> None:
+    add = getattr(job, "add_event", None)
+    if callable(add):
+        try:
+            add(kind, text, **extra)
+        except Exception:
+            pass
+
+
+STREAM_IDLE_CLOSE = 15.0   # seconds of silence after a result before the input stream is closed
+
+
 def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | None,
-             add_dirs: list[str] | None = None, popen=subprocess.Popen) -> tuple[bool, str]:
-    """Runs `claude -p` for one task. mcp = {"url":..., "token":...} or None. Returns (ok, spoken summary)."""
+             add_dirs: list[str] | None = None, popen=subprocess.Popen, resume: str = "") -> tuple[bool, str]:
+    """Runs `claude -p` for one task. mcp = {"url":..., "token":...} or None. Returns (ok, spoken summary).
+
+    With claude_stream_input (default on) the prompt goes in as a stream-json user message and stdin stays
+    open: messages the user types in the Pixie console (job.inbox) are written to Claude while it works. After
+    a result, stdin is closed once nothing more is queued, and Claude exits. `resume` continues an earlier
+    session (a follow-up typed in the console after the task ended).
+    """
     language = str(config.get("claude_reply_language") or "English")
     timeout = max(0.05, float(config.get("claude_timeout_min") or 60)) * 60
+    stream_input = bool(config.get("claude_stream_input", True))
     with tempfile.TemporaryDirectory(prefix="pixie_claude_") as tmp:
         system_file = os.path.join(tmp, "system.md")
         with open(system_file, "w", encoding="utf-8") as f:
-            f.write(SYSTEM_APPEND.format(language=language).replace("Claude task #N", f"Claude task #{job.id}"))
+            f.write(system_text(language, job.id, bool(config.get("_direct"))))
         mcp_path = write_mcp_config(tmp, mcp["url"], mcp["token"]) if mcp else None
-        cmd = build_command(cli, config, mcp_path, system_file, add_dirs)
+        cmd = build_command(cli, config, mcp_path, system_file, add_dirs, resume=resume, stream_input=stream_input)
         env = child_env(config, {"PIXIE_TASK_ID": job.id})
         if getattr(job, "cancel_requested", False):
             return False, "cancelled by the user"
@@ -834,7 +958,11 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
         if getattr(job, "cancel_requested", False):  # cancel() came before the process was registered
             from job_manager import kill_tree
             kill_tree(proc)
+        _event(job, "system", "Claude Code" + (f" · {config.get('claude_model')}" if config.get("claude_model") else "")
+               + (" · resumed session" if resume else "") + (" · Unreal tools connected" if mcp else ""))
         stderr_tail: list[str] = []
+        state = {"sent": 0, "closed": False, "last_out": time.monotonic(), "awaiting": False}
+        io_lock = threading.Lock()
 
         def pump_stderr():
             try:
@@ -844,32 +972,82 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
             except (OSError, ValueError):
                 pass
 
+        def send(text: str) -> bool:
+            with io_lock:
+                if state["closed"]:
+                    return False
+                try:
+                    proc.stdin.write(user_message_line(text) if stream_input else text)
+                    proc.stdin.flush()
+                    state["sent"] += 1
+                    return True
+                except (OSError, ValueError):
+                    return False
+
+        def close_input():
+            with io_lock:
+                if not state["closed"]:
+                    state["closed"] = True
+                    try:
+                        proc.stdin.close()
+                    except (OSError, ValueError):
+                        pass
+
+        def feeder():
+            """Writes console messages into the running session; closes the stream when Claude is idle."""
+            while proc.poll() is None and not state["closed"]:
+                take = getattr(job, "take_messages", None)
+                for text in (take() if callable(take) else []):
+                    if not send("Message from the user (typed in the Pixie console): " + text):
+                        return
+                    state["awaiting"] = False
+                if state["awaiting"] and time.monotonic() - state["last_out"] > STREAM_IDLE_CLOSE:
+                    close_input()
+                    return
+                time.sleep(0.2)
+
         pump = threading.Thread(target=pump_stderr, daemon=True)
         pump.start()
         killer = threading.Timer(timeout, lambda: _timeout_kill(job, proc))
         killer.daemon = True
         killer.start()
         try:
-            try:
-                proc.stdin.write(prompt)
-                proc.stdin.close()
-            except (OSError, ValueError):
-                pass
+            send(prompt)
+            if not stream_input:
+                close_input()
+            else:
+                threading.Thread(target=feeder, daemon=True).start()
             parser = StreamParser()
             for line in proc.stdout:
+                state["last_out"] = time.monotonic()
                 step = parser.feed(line)
+                for kind, text, extra in parser.events:
+                    _event(job, kind, text, **extra)
+                parser.events.clear()
                 if step and step not in ("started", "finished"):
                     job.add_progress(step)
+                if step == "finished" and stream_input:
+                    # A turn is over. Nothing more from the user → end the session; otherwise the feeder
+                    # writes the queued messages and Claude keeps going.
+                    if not getattr(job, "inbox", None) and parser.results >= state["sent"]:
+                        close_input()
+                    else:
+                        state["awaiting"] = True
             proc.wait()
         finally:
             killer.cancel()
+            close_input()
             pump.join(2)
             for stream in (proc.stdout, proc.stderr):
                 try:
                     stream.close()
                 except (OSError, ValueError, AttributeError):
                     pass
-        job.meta.update(session_id=parser.session_id, cost_usd=parser.cost, turns=parser.turns)
+        spent = parser.cost
+        if isinstance(spent, (int, float)) and isinstance(job.meta.get("cost_usd"), (int, float)) and resume:
+            spent = float(job.meta["cost_usd"]) + float(spent)
+        job.meta.update(session_id=parser.session_id or job.meta.get("session_id", ""), cost_usd=spent,
+                        turns=parser.turns)
         if job.meta.get("timed_out"):
             return False, f"Claude did not finish in {int(timeout // 60)} minutes and was stopped. Last step: " \
                           f"{job.progress[-1] if job.progress else 'none'}."

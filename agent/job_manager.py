@@ -45,6 +45,14 @@ class Job:
     meta: dict = field(default_factory=dict)
     proc: subprocess.Popen | None = None
     cancel_requested: bool = False
+    # The live transcript shown in the heavy-model console (brain_console.py): what the model said, which
+    # tools it called and what came back, plus the user's own messages. Appends are atomic in CPython,
+    # so the console thread reads it without a lock; `version` changes on every append.
+    events: list = field(default_factory=list)
+    inbox: deque = field(default_factory=deque)   # messages typed in the console while the job runs
+    version: int = 0
+
+    MAX_EVENTS = 3000
 
     @property
     def owner(self) -> str:
@@ -58,6 +66,31 @@ class Job:
         line = " ".join(str(line or "").split())
         if line:
             self.progress.append(line[:300])
+
+    def add_event(self, kind: str, text: str = "", **extra) -> None:
+        """One transcript entry. kind: user | assistant | thinking | tool | tool_result | system | error | result."""
+        entry = {"kind": str(kind), "text": str(text or ""), "ts": time.time()}
+        entry.update(extra)
+        self.events.append(entry)
+        if len(self.events) > self.MAX_EVENTS:
+            del self.events[:len(self.events) - self.MAX_EVENTS]
+        self.version += 1
+
+    def push_message(self, text: str) -> None:
+        """A message typed by the user in the console: the runner reads it at its next step."""
+        text = str(text or "").strip()
+        if text:
+            self.inbox.append(text)
+            self.add_event("user", text)
+
+    def take_messages(self) -> list[str]:
+        out: list[str] = []
+        while self.inbox:
+            try:
+                out.append(self.inbox.popleft())
+            except IndexError:
+                break
+        return out
 
     def elapsed(self) -> float:
         if not self.started:
@@ -213,6 +246,7 @@ class JobManager:
             job.result = str(text or "").strip()
             job.finished = time.time()
             job.proc = None
+            job.add_event("result", job.result, state=job.state)
             self.locks.release(job.owner)
             self._queue_report(job)
             self._cond.notify_all()
@@ -259,6 +293,28 @@ class JobManager:
         self._emit(job)
         self._schedule()
         return f"✅ Task #{job.id} cancelled."
+
+    def resume(self, job_id, runner: Callable[[Job], tuple[bool, str]], announce: bool | None = None) -> Job | str:
+        """Runs a FINISHED job again with a new runner: a follow-up from the console continues the same
+        conversation (same id, same transcript, same zone). Returns the job or an error text."""
+        with self._lock:
+            job = self.get(job_id)
+            if job is None:
+                return f"❌ No background task #{job_id}."
+            if job.active:
+                return f"❌ Task #{job.id} is still {job.state}."
+            job.runner = runner
+            job.state = "queued"
+            job.cancel_requested = False
+            job.result = ""
+            job.finished = 0.0
+            job.started = 0.0
+            if announce is not None:
+                job.announce = announce
+            job.version += 1
+        self._emit(job)
+        self._schedule()
+        return job
 
     def get(self, job_id) -> Job | None:
         try:

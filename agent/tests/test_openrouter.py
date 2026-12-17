@@ -95,7 +95,7 @@ class ConfigTest(unittest.TestCase):
         self.assertTrue(cfg["openrouter_enabled"])
         self.assertEqual(cfg["openrouter_model"], "")
         self.assertEqual(cfg["openrouter_max_cost_usd"], 0.5)
-        self.assertEqual(cfg["openrouter_max_turns"], 30)
+        self.assertEqual(cfg["openrouter_max_turns"], 100)
 
     @unittest.skipUnless(os.name == "nt", "DPAPI is Windows-only")
     def test_openrouter_key_encrypted_at_rest(self):

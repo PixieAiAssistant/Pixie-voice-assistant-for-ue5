@@ -10,21 +10,31 @@ import tkinter as tk
 
 import customtkinter as ctk
 
-# The window style mirrors the control panel (control_pill.py): a dark macOS-style HUD,
-# "islands" with a thin border, pill buttons, an indigo accent, a status dot.
-RADIUS = 18                 # island cards
-PILL = 100                  # buttons/fields: CTk caps the radius at half the height itself -> a pill
-FONT_TITLE = ("Segoe UI Semibold", 26)
-FONT_SUBTITLE = ("Segoe UI", 14)
-FONT_LABEL = ("Segoe UI Semibold", 13)
-FONT_BODY = ("Segoe UI", 12)
-FONT_SMALL = ("Segoe UI", 11)
-FONT_BUTTON = ("Segoe UI Semibold", 13)
+# The window style mirrors the floating control panel (control_pill.py): a near-black HUD, hairline borders,
+# capsule controls, one quiet indigo accent and a soft status dot. Rules of the system:
+#   * surfaces, not boxes: content sits on rounded groups with a hairline edge, rows inside a group are split
+#     by hairlines (like macOS settings), never by nested bordered cards;
+#   * one primary action per screen (indigo capsule); everything else is a quiet secondary capsule or a link;
+#   * text is short and muted; no emoji on buttons (clean_label strips the ones the translations carry).
+RADIUS = 16                 # groups
+PILL = 100                  # buttons/fields: CTk caps the radius at half the height itself -> a capsule
+_UI = "Segoe UI"
+_UI_SEMI = "Segoe UI Semibold"
+FONT_HERO = (_UI_SEMI, 24)
+FONT_TITLE = (_UI_SEMI, 21)
+FONT_SUBTITLE = (_UI, 13)
+FONT_LABEL = (_UI_SEMI, 12)
+FONT_BODY = (_UI, 12)
+FONT_SMALL = (_UI, 11)
+FONT_CAPS = (_UI_SEMI, 10)
+FONT_BUTTON = (_UI_SEMI, 12)
 
-ACCENT = ("#5856d6", "#4846be")          # indigo, like the "Undo" button on the panel
-ACCENT_HOVER = ("#4a48c4", "#5856d6")
-ACCENT_2 = ("#5856d6", "#a78bfa")        # links
+ACCENT = ("#5856d6", "#5e5ce6")          # indigo, like the "Undo" chip on the panel
+ACCENT_HOVER = ("#4a48c4", "#6f6df0")
+ACCENT_SOFT = ("#ebebfb", "#25244a")     # selected segment / soft badges
+ACCENT_2 = ("#5856d6", "#a5a3ff")        # links
 COLOR_SUCCESS = ("#1f9d45", "#30d158")
+COLOR_WARNING = ("#c77700", "#ffb340")
 COLOR_DANGER = ("#e0352b", "#ff453a")
 COLOR_DANGER_HOVER = ("#c42b22", "#ff6259")
 COLOR_ONLINE = "#30d158"
@@ -34,14 +44,27 @@ COLOR_SPEAKING = "#a78bfa"
 
 # (light, dark): color tuples for CTk that switch automatically
 # when ctk.set_appearance_mode(...) is called, without rebuilding the window.
-COLOR_BG = ("#ececf0", "#121214")
-COLOR_CARD = ("#ffffff", "#1c1c1f")      # Pixie panel background
-COLOR_TEXT = ("#1c1c1e", "#ebebf0")
-COLOR_TEXT_DIM = ("#6e6e73", "#a0a0a6")
-COLOR_BORDER = ("#d1d1d6", "#424248")
-COLOR_ENTRY = ("#f2f2f5", "#2c2c30")
-COLOR_CONTROL = ("#e5e5ea", "#36363b")   # panel buttons
-COLOR_CONTROL_HOVER = ("#d8d8de", "#48484e")
+COLOR_BG = ("#f4f4f6", "#0e0e10")
+COLOR_CARD = ("#ffffff", "#18181b")      # groups: the panel's body color
+COLOR_TEXT = ("#1c1c1e", "#f2f2f5")
+COLOR_TEXT_DIM = ("#6e6e73", "#8e8e96")
+COLOR_TEXT_FAINT = ("#a1a1a6", "#5c5c64")
+COLOR_BORDER = ("#e2e2e7", "#27272c")    # hairlines
+COLOR_BORDER_STRONG = ("#d1d1d6", "#3a3a41")
+COLOR_ENTRY = ("#f2f2f5", "#1f1f23")
+COLOR_CONTROL = ("#ececf0", "#26262b")   # capsule buttons, like the panel's mic button
+COLOR_CONTROL_HOVER = ("#e1e1e6", "#313137")
+COLOR_HERO = ("#1c1c1f", "#1c1c1f")      # the big capsule on the home screen IS the floating panel
+COLOR_HERO_BORDER = ("#1c1c1f", "#424248")
+
+
+def clean_label(text: str) -> str:
+    """Drops leading pictographs/emoji ("▶  Start", "💾 Save", "⚙  Settings") but keeps arrows and letters."""
+    import unicodedata
+    out = str(text or "")
+    while out and (unicodedata.category(out[0]) in ("So", "Mn", "Cf", "Sk") or out[0] in " \u00a0"):
+        out = out[1:]
+    return out or str(text or "")
 
 
 def _install_ctk_theme() -> None:
@@ -57,7 +80,7 @@ def _install_ctk_theme() -> None:
                           border_color=L(COLOR_BORDER), text_color=["#ffffff", "#ffffff"],
                           text_color_disabled=["#a1a1a6", "#6e6e73"])
     t["CTkLabel"]["text_color"] = L(COLOR_TEXT)
-    t["CTkEntry"].update(corner_radius=PILL, border_width=1, fg_color=L(COLOR_ENTRY), border_color=L(COLOR_BORDER),
+    t["CTkEntry"].update(corner_radius=12, border_width=1, fg_color=L(COLOR_ENTRY), border_color=L(COLOR_BORDER),
                          text_color=L(COLOR_TEXT), placeholder_text_color=L(COLOR_TEXT_DIM))
     for name in ("CTkCheckBox", "CTkRadioButton"):
         t[name].update(fg_color=L(ACCENT), hover_color=L(ACCENT_HOVER), border_color=L(COLOR_BORDER),
@@ -74,17 +97,19 @@ def _install_ctk_theme() -> None:
     t["CTkComboBox"].update(corner_radius=PILL, fg_color=L(COLOR_ENTRY), border_color=L(COLOR_BORDER),
                             button_color=L(COLOR_CONTROL), button_hover_color=L(COLOR_CONTROL_HOVER),
                             text_color=L(COLOR_TEXT))
-    t["CTkScrollbar"].update(fg_color="transparent", button_color=L(COLOR_CONTROL),
-                             button_hover_color=L(COLOR_CONTROL_HOVER))
-    t["CTkSegmentedButton"].update(corner_radius=PILL, border_width=3, fg_color=L(COLOR_CONTROL),
+    t["CTkScrollbar"].update(fg_color="transparent", button_color=L(COLOR_BORDER),
+                             button_hover_color=L(COLOR_BORDER_STRONG))
+    t["CTkSegmentedButton"].update(corner_radius=PILL, border_width=2, fg_color=L(COLOR_CONTROL),
                                    selected_color=L(ACCENT), selected_hover_color=L(ACCENT_HOVER),
                                    unselected_color=L(COLOR_CONTROL), unselected_hover_color=L(COLOR_CONTROL_HOVER),
                                    text_color=["#1c1c1e", "#ebebf0"])
-    t["CTkTextbox"].update(corner_radius=12, fg_color=L(COLOR_ENTRY), border_color=L(COLOR_BORDER),
+    t["CTkTextbox"].update(corner_radius=12, border_width=1, fg_color=L(COLOR_ENTRY), border_color=L(COLOR_BORDER),
                            text_color=L(COLOR_TEXT))
     t["CTkScrollableFrame"]["label_fg_color"] = L(COLOR_CARD)
     t["DropdownMenu"].update(fg_color=L(COLOR_CARD), hover_color=L(COLOR_CONTROL_HOVER), text_color=L(COLOR_TEXT))
-    t["CTkFont"]["Windows"] = {"family": "Segoe UI", "size": 13, "weight": "normal"}
+    t["CTkFont"]["Windows"] = {"family": "Segoe UI", "size": 12, "weight": "normal"}
+    t["CTkOptionMenu"]["corner_radius"] = 10
+    t["CTkComboBox"]["corner_radius"] = 10
 
 
 def apply_theme(theme: str) -> None:
@@ -98,7 +123,7 @@ def apply_theme(theme: str) -> None:
 # ---------------------------------------------------------------------------
 
 def card(master, **kwargs) -> ctk.CTkFrame:
-    """Island: a dark card with a thin border and large rounding, like the Pixie panel."""
+    """A group: a rounded surface with a hairline edge (the panel's body)."""
     kwargs.setdefault("fg_color", COLOR_CARD)
     kwargs.setdefault("corner_radius", RADIUS)
     kwargs.setdefault("border_width", 1)
@@ -106,51 +131,111 @@ def card(master, **kwargs) -> ctk.CTkFrame:
     return ctk.CTkFrame(master, **kwargs)
 
 
-def button(master, text: str = "", kind: str = "primary", height: int = 40, **kwargs) -> ctk.CTkButton:
-    """Pill button. kind: primary (indigo) | secondary (like the panel buttons) | ghost | danger | link."""
-    styles = {
+group = card
+
+
+def hairline(master, padx: int = 16) -> ctk.CTkFrame:
+    """The separator between rows of one group."""
+    line = ctk.CTkFrame(master, height=1, corner_radius=0, fg_color=COLOR_BORDER)
+    line.pack(fill="x", padx=padx)
+    return line
+
+
+def caps(master, text: str) -> ctk.CTkLabel:
+    """A group caption above a group: small, uppercase, faint (like "SESSIONS" in the second-brain window)."""
+    return ctk.CTkLabel(master, text=clean_label(text).upper(), font=FONT_CAPS, text_color=COLOR_TEXT_FAINT,
+                        anchor="w", height=18)
+
+
+def autowrap(label: ctk.CTkLabel, pad: int = 0, minimum: int = 120) -> ctk.CTkLabel:
+    """Wraps a label at the width of its container (a fixed wraplength overflows narrow windows and cuts
+    words off). The container's width, not the label's own: the label shrinks when it wraps, so listening to
+    the label itself would wrap it narrower and narrower."""
+    parent = label.master
+    state = {"width": 0}
+
+    def on_resize(_event=None):
+        try:
+            width = max(minimum, int(parent.winfo_width()) - pad - 4)
+        except Exception:
+            return
+        if abs(width - state["width"]) >= 2:
+            state["width"] = width
+            label.configure(wraplength=width)
+
+    tk.Misc.bind(parent, "<Configure>", on_resize, "+")
+    label.after(50, on_resize)
+    return label
+
+
+def _button_style(kind: str) -> dict:
+    return {
         "primary": dict(fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#ffffff"),
         "secondary": dict(fg_color=COLOR_CONTROL, hover_color=COLOR_CONTROL_HOVER, text_color=COLOR_TEXT),
         "ghost": dict(fg_color="transparent", hover_color=COLOR_CONTROL, text_color=COLOR_TEXT_DIM),
         "danger": dict(fg_color=COLOR_DANGER, hover_color=COLOR_DANGER_HOVER, text_color="#ffffff"),
         "link": dict(fg_color="transparent", hover_color=COLOR_CONTROL, text_color=ACCENT_2, anchor="w"),
-    }
-    opts = dict(styles.get(kind, styles["primary"]))
+        "light": dict(fg_color=("#ffffff", "#f2f2f5"), hover_color=("#e9e9ee", "#ffffff"), text_color="#111113"),
+        "dark": dict(fg_color=("#2c2c30", "#2c2c30"), hover_color=("#3a3a40", "#3a3a40"), text_color="#f2f2f5"),
+    }.get(kind) or {}
+
+
+def button(master, text: str = "", kind: str = "primary", height: int = 36, **kwargs) -> ctk.CTkButton:
+    """Capsule button. kind: primary (indigo) | secondary (like the panel buttons) | ghost | danger | link | light."""
+    opts = dict(_button_style(kind) or _button_style("primary"))
     opts.update(corner_radius=PILL, border_width=0, height=height, font=FONT_BUTTON if kind != "link" else FONT_BODY)
     opts.update(kwargs)
-    return ctk.CTkButton(master, text=text, **opts)
+    return ctk.CTkButton(master, text=clean_label(text), **opts)
 
 
 def restyle_button(btn: ctk.CTkButton, kind: str) -> None:
-    styles = {
-        "primary": dict(fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#ffffff"),
-        "danger": dict(fg_color=COLOR_DANGER, hover_color=COLOR_DANGER_HOVER, text_color="#ffffff"),
-        "secondary": dict(fg_color=COLOR_CONTROL, hover_color=COLOR_CONTROL_HOVER, text_color=COLOR_TEXT),
-    }
-    btn.configure(**styles[kind])
+    btn.configure(**{k: v for k, v in _button_style(kind).items() if k != "anchor"})
 
 
 def option_menu(master, **kwargs) -> ctk.CTkOptionMenu:
     """Drop-down in the style of the panel buttons (colors come from the theme)."""
     for key in ("fg_color", "button_color", "button_hover_color", "corner_radius"):
         kwargs.pop(key, None)
-    kwargs.setdefault("height", 34)
+    kwargs.setdefault("height", 32)
     kwargs.setdefault("anchor", "w")
     kwargs.setdefault("font", FONT_BODY)
     kwargs.setdefault("dropdown_font", FONT_BODY)
-    return ctk.CTkOptionMenu(master, corner_radius=PILL, **kwargs)
+    return ctk.CTkOptionMenu(master, corner_radius=10, **kwargs)
+
+
+class _Segmented(ctk.CTkSegmentedButton):
+    """CTkSegmentedButton that SHOWS clean labels (no emoji) but speaks the caller's original labels:
+    set()/get()/command all use the original strings, so code comparing with its own labels keeps working."""
+
+    def __init__(self, master, values: list[str], command=None, **kwargs):
+        self._to_clean = {v: clean_label(v) for v in values}
+        self._to_orig = {c: v for v, c in self._to_clean.items()}
+        user_command = command
+
+        def relay(shown):
+            if user_command is not None:
+                user_command(self._to_orig.get(shown, shown))
+
+        super().__init__(master, values=list(self._to_clean.values()), command=relay, **kwargs)
+
+    def set(self, value, *args, **kwargs):
+        return super().set(self._to_clean.get(value, value), *args, **kwargs)
+
+    def get(self):
+        shown = super().get()
+        return self._to_orig.get(shown, shown)
 
 
 def segmented(master, values: list[str], command=None, **kwargs) -> ctk.CTkSegmentedButton:
-    """Pill toggle (theme, modes)."""
-    kwargs.setdefault("height", 32)
+    """Capsule toggle (theme, modes)."""
+    kwargs.setdefault("height", 30)
     kwargs.setdefault("font", FONT_BODY)
-    return ctk.CTkSegmentedButton(master, values=values, command=command, corner_radius=PILL, **kwargs)
+    return _Segmented(master, values=values, command=command, corner_radius=PILL, **kwargs)
 
 
 def section_title(master, text: str) -> ctk.CTkLabel:
-    """Island heading: small and muted, like "Recent actions" on the panel."""
-    return ctk.CTkLabel(master, text=text, font=FONT_LABEL, text_color=COLOR_TEXT_DIM, anchor="w")
+    """Group heading inside a group: medium weight, the main text color."""
+    return ctk.CTkLabel(master, text=clean_label(text), font=FONT_LABEL, text_color=COLOR_TEXT, anchor="w")
 
 
 class StatusOrb(tk.Canvas):

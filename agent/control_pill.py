@@ -1,12 +1,15 @@
 """control_pill.py: Pixie's compact floating panel (a "pill" on top of all windows).
 
-    ( ● )  ( 🎤 )   🔈 ━━━━━━●──────  80%
+    ( ● )  ( 🎤 ) ( ✦• )  🔈 ━━━━━━●──────  80%
 
   * the dot on the left is the state: green pulsing with the voice (listening), purple (speaking),
     red (microphone off), gray (connecting). The panel is dragged by it and by empty areas;
     the position is remembered;
   * the microphone button mutes/unmutes (the Ctrl+Alt+M hotkey and saying
     "turn off the microphone" do the same);
+  * the sparkle button opens the second-brain window (brain_console.py, also Ctrl+Alt+B); its small lamp is
+    the heavy model's state: grey (not connected), green (ready), violet pulsing (working), amber (queued),
+    red (the last task failed);
   * the speaker quickly mutes/restores Pixie's voice; the slider and the mouse wheel set the volume;
   * right click opens a menu: undo Pixie's last action, history, hotkeys, hide the panel
     (bring it back with Ctrl+Alt+P), reset the position;
@@ -39,12 +42,13 @@ from config_loader import load_config, update_config
 logger = logging.getLogger("pixie")
 
 # ---- geometry (logical pixels, multiplied by the DPI scale) ----
-PW, PH = 268, 52
+PW, PH = 312, 52
 ORB = (28, 26)
 MIC = (70, 26, 17)          # x, y, button radius
-SPK = (108, 26)
-SL_X0, SL_X1, SL_Y = 126, 206, 26
-PCT_RIGHT = 250
+BRAIN = (110, 26, 17)       # the second-brain button
+SPK = (152, 26)
+SL_X0, SL_X1, SL_Y = 170, 250, 26
+PCT_RIGHT = 294
 SS = 3                      # supersampling
 
 # ---- palette (dark macOS-style HUD) ----
@@ -59,6 +63,8 @@ RED = (255, 69, 58)
 GREEN = (48, 209, 88)
 VIOLET = (167, 139, 250)
 GREY = (142, 142, 147)
+AMBER = (255, 179, 64)
+LAMP = {"working": VIOLET, "queued": AMBER, "failed": RED, "ready": GREEN, "off": (110, 110, 116)}
 ICON = (235, 235, 240)
 ICON_DIM = (190, 190, 196)
 TRACK = (72, 72, 78)
@@ -147,6 +153,8 @@ class Pill:
         self.hwnd = 0
         self.press_xy = (0, 0)
         self.island = Island(self)
+        self.console = None         # brain_console.BrainConsole, created on first use
+        self.lamp = "off"
 
         lbl = self.label
         lbl.bind("<ButtonPress-1>", self._on_press)
@@ -222,9 +230,55 @@ class Pill:
                     self.last_topmost = now
                 self._redraw(st, now)
             self.island.update(self.shown)
+            for _request in self._brain_requests():
+                self.toggle_console()
+            self.ticks = getattr(self, "ticks", 0) + 1
+            if self.ticks % 10 == 0 and self._brain_file_request():
+                self.show_console()
         except Exception as exc:
             logger.debug("pill tick: %s", exc)
         self.root.after(50, self._tick)
+
+    @staticmethod
+    def _brain_requests():
+        try:
+            import brain_console
+            return brain_console.take_requests()
+        except Exception:
+            return []
+
+    @staticmethod
+    def _brain_file_request() -> bool:
+        try:
+            import brain_console
+            return brain_console.take_file_request()
+        except Exception:
+            return False
+
+    def show_console(self):
+        if self.console is None or not self.console.visible():
+            self.toggle_console()
+        else:
+            self.console.show()
+
+    def toggle_console(self):
+        """Shows/hides the second-brain window (the button, the hotkey, the menu)."""
+        try:
+            if self.console is None:
+                import brain_console
+                self.console = brain_console.BrainConsole(self.root, _LANG)
+                self.console.show()
+            else:
+                self.console.toggle()
+        except Exception as exc:
+            logger.warning("Second brain window: %s", exc)
+
+    def _lamp_state(self) -> str:
+        try:
+            import brain_console
+            return brain_console.lamp_state()
+        except Exception:
+            return "off"
 
     def _mode(self, st, now):
         if not st["connected"]:
@@ -243,7 +297,10 @@ class Pill:
             anim = int(st["mic_level"] * 8)
         else:
             anim = 0
-        key = (mode, anim, st["volume"], st["output_muted"], self.hover, self.press, self.drag_frac)
+        self.lamp = self._lamp_state()
+        lamp_anim = int(now * 8) % 16 if self.lamp == "working" else 0
+        key = (mode, anim, st["volume"], st["output_muted"], self.hover, self.press, self.drag_frac,
+               self.lamp, lamp_anim)
         if key == self.last_key:
             return
         self.last_key = key
@@ -300,6 +357,23 @@ class Pill:
             line(mx - 7.5, my - 8.5, mx + 7.5, my + 8.5, 4.2, fill)
             line(mx - 7.5, my - 8.5, mx + 7.5, my + 8.5, 1.8, ICON)
 
+        # --- second brain: a sparkle button with its status lamp ---
+        bx, by, br = BRAIN
+        fill = BTN_HOVER if self.hover == "brain" else BTN
+        if self.press == "brain":
+            fill = _mix(fill, (0, 0, 0), 0.15)
+        circle(bx, by, br, fill)
+        r1, k = 8.2, 2.0
+        d.polygon([(u(bx), u(by - r1)), (u(bx + k), u(by - k)), (u(bx + r1), u(by)), (u(bx + k), u(by + k)),
+                   (u(bx), u(by + r1)), (u(bx - k), u(by + k)), (u(bx - r1), u(by)), (u(bx - k), u(by - k))],
+                  fill=ICON)
+        lx, ly = bx + 11.5, by - 11.5
+        lamp = LAMP.get(self.lamp, LAMP["off"])
+        if self.lamp == "working":
+            circle(lx, ly, 6.5 + 1.6 * (0.5 + 0.5 * math.sin(now * 2 * math.pi * 1.1)), _mix(BG, lamp, 0.35))
+        circle(lx, ly, 5.2, BG)
+        circle(lx, ly, 3.6, lamp)
+
         # --- speaker ---
         sx, sy = SPK
         out_muted = st["output_muted"] or st["volume"] == 0
@@ -346,6 +420,9 @@ class Pill:
         mx, my, mr = MIC
         if (lx - mx) ** 2 + (ly - my) ** 2 <= (mr + 2) ** 2:
             return "mic"
+        bx, by, br = BRAIN
+        if (lx - bx) ** 2 + (ly - by) ** 2 <= (br + 2) ** 2:
+            return "brain"
         if abs(lx - SPK[0] + 2) <= 12 and abs(ly - SPK[1]) <= 14:
             return "spk"
         if SL_X0 - 8 <= lx <= SL_X1 + 8 and abs(ly - SL_Y) <= 14:
@@ -380,7 +457,7 @@ class Pill:
         if what == "slider":
             self.press = "slider"
             self._slider_to(e.x)
-        elif what in ("mic", "spk"):
+        elif what in ("mic", "spk", "brain"):
             self.press = what
         else:
             # Status dot: a click opens the history, movement drags the panel.
@@ -409,6 +486,8 @@ class Pill:
         elif what and self._hit(e.x, e.y) == what:
             if what == "mic":
                 audio_control.toggle_mic()
+            elif what == "brain":
+                self.toggle_console()
             elif what == "spk":
                 if audio_control.volume() == 0:
                     audio_control.set_volume(50)
@@ -437,6 +516,8 @@ class Pill:
                       command=lambda: journal.request_undo("panel"),
                       state="normal" if journal.undo_group() and not journal.undo_busy else "disabled")
         m.add_command(label=_t("pill_history"), command=self.island.toggle_history)
+        m.add_command(label=_t("pill_brain_open", hotkey=hotkeys.pretty(keys.get("brain", "ctrl+alt+b"))),
+                      command=self.toggle_console)
         m.add_separator()
         m.add_command(label=_t("pill_hotkey_mute", hotkey=hotkeys.pretty(keys["mute"])),
                       command=lambda: self._capture_hotkey("mic_mute_hotkey"))
@@ -444,6 +525,8 @@ class Pill:
                       command=lambda: self._capture_hotkey("panel_hotkey"))
         m.add_command(label=_t("pill_hotkey_undo", hotkey=hotkeys.pretty(keys["undo"])),
                       command=lambda: self._capture_hotkey("undo_hotkey"))
+        m.add_command(label=_t("pill_hotkey_brain", hotkey=hotkeys.pretty(keys.get("brain", "ctrl+alt+b"))),
+                      command=lambda: self._capture_hotkey("brain_hotkey"))
         m.add_separator()
         m.add_command(label=_t("pill_reset_pos"), command=self._reset_pos)
         m.add_command(label=_t("pill_hide", hotkey=hotkeys.pretty(keys["panel"])), command=audio_control.toggle_panel)

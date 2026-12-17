@@ -9,6 +9,7 @@ zone to lock, starts the background job of the chosen provider and reports its s
 from __future__ import annotations
 
 import re
+import time
 from typing import Any, Callable
 
 import claude_agent
@@ -129,42 +130,26 @@ def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[]
     if len(task) < 15:
         return ("❌ Give `task`: a complete brief in English (goal, exact files/assets, constraints, what done means). "
                 "The second brain cannot see this conversation.")
-    if provider_for(args, config) == "openrouter":
-        return _delegate_openrouter(args, task=task, config=config, jobs=jobs, context=context, mcp=mcp,
-                                    runner=runner, status_check=openrouter_status_check)
-    status = (status_check or claude_agent.check_status)(config)
-    if not status.ready and status_check is None:
-        # The cached answer may predate a sign-in from the Pixie home screen (another process).
-        status = claude_agent.check_status(config, use_cache=False)
-    if not status.ready:
-        return not_ready_text(status)
-    ctx = dict(context() or {})
-    project_dir = str(ctx.get("project_dir") or "")
-    zone = zone_for(args, project_dir)
-    ctx["zone"] = [resource_locks._pretty(z) for z in zone]
-    if args.get("done_when"):
-        ctx["acceptance"] = args["done_when"]
-    prompt = claude_agent.build_prompt(task, ctx)
-    title = str(args.get("title") or "").strip() or _title(task)
-    run_cfg = dict(config)
-    run_cfg.setdefault("claude_reply_language", ctx.get("reply_language") or "English")
-
-    def work(job: Job) -> tuple[bool, str]:
-        token = mcp.issue_token(job.owner) if mcp is not None else None
-        try:
-            endpoint = {"url": mcp.url, "token": token} if mcp is not None else None
-            fn = runner or claude_agent.run_task
-            return fn(job, status.cli, prompt, run_cfg, project_dir, endpoint,
-                      [d for d in (ctx.get("engine_dir"),) if d])
-        finally:
-            if token is not None:
-                mcp.revoke(token)
-
-    jobs.max_parallel["claude"] = max(1, int(config.get("claude_max_parallel") or 1))
-    job = jobs.submit("claude", title, work, resources=zone, announce=True, meta={"task": task})
-    if not isinstance(job, Job):
-        return f"❌ Could not start: {job.describe()}"
-    zone_text = ", ".join(ctx["zone"]) or "nothing (read-only analysis)"
+    provider = provider_for(args, config)
+    check = openrouter_status_check if provider == "openrouter" else status_check
+    started = start_task(provider, task, args, config=config, jobs=jobs, context=context, mcp=mcp,
+                         runner=runner, status_check=check)
+    if isinstance(started, str):
+        return started
+    job, status = started
+    title = job.title
+    zone_text = ", ".join(job.meta.get("zone_pretty") or []) or "nothing (read-only analysis)"
+    if provider == "openrouter":
+        model = status.model
+        max_cost = float(config.get("openrouter_max_cost_usd") or 0)
+        limit = f" Per-task cost limit: ${max_cost:.2f}." if max_cost > 0 else ""
+        if job.state == "queued":
+            wait = job.progress[-1] if job.progress else "another OpenRouter task is running"
+            return (f"✅ Queued for OpenRouter ({model}) as background task #{job.id} \"{title}\" — it starts by itself "
+                    f"({wait}). Zone: {zone_text}.{limit} Tell the user briefly; do not wait or poll.")
+        return (f"✅ OpenRouter ({model}) started background task #{job.id} \"{title}\". Locked zone: {zone_text}.{limit} "
+                "Tell the user in one sentence that OpenRouter is working on it in the background and they can keep "
+                "working with you; you will announce the result. Do not wait or poll.")
     billing = " (billed per token: Claude Code is signed in with an API key)" if status.code == "api_billing" else ""
     if job.state == "queued":
         wait = job.progress[-1] if job.progress else "another Claude task is running"
@@ -175,17 +160,67 @@ def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[]
             "with you; you will announce the result. Do not wait or poll.")
 
 
-def _delegate_openrouter(args: dict, *, task: str, config: dict, jobs: JobManager,
-                         context: Callable[[], dict], mcp, runner, status_check) -> str:
-    """The OpenRouter branch of claude_delegate: same zone, locks and announcements, a different runner."""
-    status = (status_check or openrouter_agent.check_status)(config)
+def _status(provider: str, config: dict, status_check=None):
+    if provider == "openrouter":
+        status = (status_check or openrouter_agent.check_status)(config)
+        if not status.ready and status_check is None:
+            status = openrouter_agent.check_status(config, use_cache=False)
+        return status, (None if status.ready else openrouter_not_ready_text(status))
+    status = (status_check or claude_agent.check_status)(config)
     if not status.ready and status_check is None:
-        status = openrouter_agent.check_status(config, use_cache=False)
-    if not status.ready:
-        return openrouter_not_ready_text(status)
+        # The cached answer may predate a sign-in from the Pixie home screen (another process).
+        status = claude_agent.check_status(config, use_cache=False)
+    return status, (None if status.ready else not_ready_text(status))
+
+
+def _make_work(provider: str, status, run_cfg: dict, ctx: dict, mcp, runner, first_prompt: str,
+               resume: str = "", history: list | None = None) -> Callable[[Job], tuple[bool, str]]:
+    """The job body for one run of a conversation. Messages typed in the console after the model already
+    finished its answer (job.inbox) are sent as a follow-up in the same run, so nothing typed is ever lost."""
+    project_dir = str(ctx.get("project_dir") or "")
+    extra_dirs = [d for d in (ctx.get("engine_dir"),) if d]
+
+    def work(job: Job) -> tuple[bool, str]:
+        token = mcp.issue_token(job.owner) if mcp is not None else None
+        try:
+            endpoint = {"url": mcp.url, "token": token} if mcp is not None else None
+            prompt, sid, past = first_prompt, resume, history
+            while True:
+                if provider == "openrouter":
+                    fn = runner or openrouter_agent.run_task
+                    extra = {"history": past} if past else {}
+                    ok, text = fn(job, status.model, prompt, run_cfg, project_dir, endpoint, extra_dirs, **extra)
+                    past = job.meta.get("_messages")
+                else:
+                    fn = runner or claude_agent.run_task
+                    extra = {"resume": sid} if sid else {}
+                    ok, text = fn(job, status.cli, prompt, run_cfg, project_dir, endpoint, extra_dirs, **extra)
+                    sid = job.meta.get("session_id") or ""
+                left = job.take_messages() if hasattr(job, "take_messages") else []
+                if not left or job.cancel_requested or (provider == "claude" and not sid) or \
+                        (provider == "openrouter" and not past):
+                    return ok, text
+                prompt = "Message from the user (typed in the Pixie console): " + "\n\n".join(left)
+        finally:
+            if token is not None:
+                mcp.revoke(token)
+
+    return work
+
+
+def start_task(provider: str, task: str, args: dict, *, config: dict, jobs: JobManager, context: Callable[[], dict],
+               mcp=None, runner=None, status_check=None, direct: bool = False):
+    """Starts a heavy job on `provider` (claude | openrouter). Returns (job, status) or an error text.
+
+    direct=True: the user typed the task in the heavy-model console themselves — the model answers them there
+    (markdown allowed), nothing is locked up front (tools lock what they touch) and nothing is announced by voice.
+    """
+    status, problem = _status(provider, config, status_check)
+    if problem:
+        return problem
     ctx = dict(context() or {})
     project_dir = str(ctx.get("project_dir") or "")
-    zone = zone_for(args, project_dir)
+    zone = zone_for(args, project_dir) if not direct else []
     ctx["zone"] = [resource_locks._pretty(z) for z in zone]
     if args.get("done_when"):
         ctx["acceptance"] = args["done_when"]
@@ -193,35 +228,110 @@ def _delegate_openrouter(args: dict, *, task: str, config: dict, jobs: JobManage
     title = str(args.get("title") or "").strip() or _title(task)
     run_cfg = dict(config)
     run_cfg.setdefault("claude_reply_language", ctx.get("reply_language") or "English")
-    run_cfg["task_files"] = _split(args.get("files"))
-    model = status.model
-
-    def work(job: Job) -> tuple[bool, str]:
-        token = mcp.issue_token(job.owner) if mcp is not None else None
-        try:
-            endpoint = {"url": mcp.url, "token": token} if mcp is not None else None
-            fn = runner or openrouter_agent.run_task
-            return fn(job, model, prompt, run_cfg, project_dir, endpoint,
-                      [d for d in (ctx.get("engine_dir"),) if d])
-        finally:
-            if token is not None:
-                mcp.revoke(token)
-
-    jobs.max_parallel["openrouter"] = max(1, int(config.get("openrouter_max_parallel") or 1))
-    job = jobs.submit("openrouter", title, work, resources=zone, announce=True,
-                      meta={"task": task, "provider": "openrouter", "model": model})
+    run_cfg["_direct"] = direct
+    meta = {"task": task, "provider": provider, "zone_pretty": ctx["zone"], "direct": direct,
+            "run_cfg": run_cfg, "ctx": ctx}
+    if provider == "openrouter":
+        run_cfg["task_files"] = _split(args.get("files"))
+        meta["model"] = status.model
+        jobs.max_parallel["openrouter"] = max(1, int(config.get("openrouter_max_parallel") or 1))
+    else:
+        jobs.max_parallel["claude"] = max(1, int(config.get("claude_max_parallel") or 1))
+    work = _make_work(provider, status, run_cfg, ctx, mcp, runner, prompt)
+    job = jobs.submit(provider, title, work, resources=zone, announce=not direct, meta=meta)
     if not isinstance(job, Job):
         return f"❌ Could not start: {job.describe()}"
-    zone_text = ", ".join(ctx["zone"]) or "nothing (read-only analysis)"
-    max_cost = float(config.get("openrouter_max_cost_usd") or 0)
-    limit = f" Per-task cost limit: ${max_cost:.2f}." if max_cost > 0 else ""
-    if job.state == "queued":
-        wait = job.progress[-1] if job.progress else "another OpenRouter task is running"
-        return (f"✅ Queued for OpenRouter ({model}) as background task #{job.id} \"{title}\" — it starts by itself "
-                f"({wait}). Zone: {zone_text}.{limit} Tell the user briefly; do not wait or poll.")
-    return (f"✅ OpenRouter ({model}) started background task #{job.id} \"{title}\". Locked zone: {zone_text}.{limit} "
-            "Tell the user in one sentence that OpenRouter is working on it in the background and they can keep "
-            "working with you; you will announce the result. Do not wait or poll.")
+    if direct and hasattr(job, "add_event"):
+        job.add_event("user", task)
+    return job, status
+
+
+# ---------------------------------------------------------------------------
+# The heavy-model console (brain_console.py): the user talks to the second brain directly
+# ---------------------------------------------------------------------------
+
+_console: dict[str, Any] = {}
+
+
+def configure_console(*, config: Callable[[], dict], jobs: JobManager, context: Callable[[], dict],
+                      mcp: Callable[[], Any]) -> None:
+    """main.py wires the live pieces once; the console thread then only calls console_send/heavy_jobs."""
+    _console.update(config=config, jobs=jobs, context=context, mcp=mcp)
+
+
+def console_ready() -> bool:
+    return bool(_console)
+
+
+def heavy_jobs(jobs: JobManager | None = None) -> list[Job]:
+    jobs = jobs or _console.get("jobs")
+    if jobs is None:
+        return []
+    return [j for j in jobs.list() if j.kind in PROVIDERS]
+
+
+def console_send(text: str, job_id: int | None = None, provider: str | None = None):
+    """A message typed in the console. Returns (ok, info text, job or None).
+
+    * no job / a new chat → a new direct task on the selected (or given) provider;
+    * a running job → the message goes into its inbox: the model reads it at its next step;
+    * a finished job → the same conversation continues (Claude: --resume, OpenRouter: the saved history).
+    """
+    text = str(text or "").strip()
+    if not text:
+        return False, "empty", None
+    if not _console:
+        return False, "Pixie is still starting: the console is not connected yet.", None
+    jobs: JobManager = _console["jobs"]
+    config = dict(_console["config"]() or {})
+    job = jobs.get(job_id) if job_id else None
+    if job is not None and job.active:
+        job.push_message(text)
+        return True, "sent", job
+    mcp = _console["mcp"]()
+    if job is not None:
+        meta = job.meta
+        provider = job.kind
+        run_cfg = dict(meta.get("run_cfg") or config)
+        run_cfg["_direct"] = True
+        ctx = dict(meta.get("ctx") or _console["context"]() or {})
+        status, problem = _status(provider, config)
+        if problem:
+            return False, problem, job
+        if provider == "openrouter":
+            history = meta.get("_messages")
+            if not history:
+                return False, "This OpenRouter task kept no conversation to continue: start a new chat.", job
+            work = _make_work(provider, status, run_cfg, ctx, mcp, None, text, history=history)
+        else:
+            sid = str(meta.get("session_id") or "")
+            if not sid:
+                return False, "This Claude task has no session to continue: start a new chat.", job
+            work = _make_work(provider, status, run_cfg, ctx, mcp, None, text, resume=sid)
+        job.add_event("user", text)
+        resumed = jobs.resume(job.id, work, announce=False)
+        if isinstance(resumed, str):
+            return False, resumed, job
+        return True, "resumed", job
+    chosen = provider if provider in PROVIDERS else provider_for({}, config)
+    started = start_task(chosen, text, {"kind": "analysis"}, config=config, jobs=jobs, context=_console["context"],
+                         mcp=mcp, direct=True)
+    if isinstance(started, str):
+        return False, started, None
+    return True, "started", started[0]
+
+
+def heavy_state(config: dict | None = None) -> str:
+    """The second-brain lamp on the floating panel: working | ready | failed | off."""
+    jobs_list = heavy_jobs()
+    if any(j.state == "running" for j in jobs_list):
+        return "working"
+    if any(j.state == "queued" for j in jobs_list):
+        return "queued"
+    last = jobs_list[-1] if jobs_list else None
+    if last is not None and last.state == "failed" and last.finished and time.time() - last.finished < 120:
+        return "failed"
+    return "ready"
 
 
 def _title(task: str) -> str:

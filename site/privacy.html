@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Privacy Policy — Pixie</title>
 <style>
-  body { background:#0d0f14; color:#e5e7eb; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; line-height:1.7; max-width:760px; margin:0 auto; padding:60px 24px; }
+  body { background:#0b0b0d; color:#f2f2f5; font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",Roboto,sans-serif; -webkit-font-smoothing:antialiased; line-height:1.7; max-width:760px; margin:0 auto; padding:60px 24px; }
   h1 { margin-bottom:8px; }
   h2 { margin-top:36px; margin-bottom:8px; font-size:1.25rem; }
-  p, li { color:#c9ced9; }
-  a { color:#22d3ee; }
+  p, li { color:#a1a1a9; } h1 { letter-spacing:-0.03em; font-size:2.4rem; } h2 { letter-spacing:-0.01em; }
+  a { color:#a78bfa; } code { background:#16161a; border:1px solid #232328; border-radius:6px; padding:1px 6px; }
   .updated { color:#9ca3af; font-size:0.9rem; margin-bottom:32px; }
 </style>
 </head>
@@ -17,7 +17,7 @@
 <h1>Privacy Policy</h1>
 <p class="updated">Last updated: December 2026</p>
 
-<p><strong>Changes in this revision:</strong> added the optional Claude Code integration (section 1 and section 5) and a note that the hardware identifier is kept in the Windows registry.</p>
+<p><strong>Changes in this revision:</strong> added the optional OpenRouter integration (section 1 and section 5); the previous revision added the optional Claude Code integration and a note that the hardware identifier is kept in the Windows registry.</p>
 
 <p>This Privacy Policy describes how Pixie ("we", "us") collects, uses and protects information when you use
 the Pixie desktop application (the "App") and this website.</p>
@@ -54,6 +54,12 @@ the Pixie desktop application (the "App") and this website.</p>
     under <a href="https://www.anthropic.com/legal/privacy" target="_blank" rel="noopener">Anthropic's privacy policy</a>
     and Claude Code's terms. Your Gemini API key is never passed to Claude or to the commands it runs. Pixie
     does not receive this data; task results stay on your computer.</li>
+  <li><strong>Optional OpenRouter integration:</strong> if you choose OpenRouter as the second brain and enter
+    your own OpenRouter API key, the brief you gave Pixie, messages you type in the second-brain window and the
+    contents of project files and tool results the model works with are sent to OpenRouter and the model provider
+    you selected, under <a href="https://openrouter.ai/privacy" target="_blank" rel="noopener">OpenRouter's privacy policy</a>
+    and terms. Your OpenRouter key stays on your computer, encrypted with Windows DPAPI. Pixie does not receive
+    this data; task results stay on your computer.</li>
   <li><strong>Telemetry:</strong> the App currently sends <strong>no</strong> analytics, crash reports or
     usage telemetry. The <code>"telemetry"</code> setting in <code>config.json</code> is reserved for the
     future, is off by default and has no effect today. If this changes, we will update this policy first and
@@ -94,6 +100,7 @@ note that this will invalidate your license.</p>
   <li><a href="https://360.yandex.com/mail/" target="_blank" rel="noopener">Yandex Mail</a> — transactional email delivery</li>
   <li><a href="https://ai.google.dev" target="_blank" rel="noopener">Google Gemini API</a> — voice, screen and text AI processing (with your own API key)</li>
   <li><a href="https://www.anthropic.com/claude-code" target="_blank" rel="noopener">Anthropic Claude Code</a> — optional background coding tasks (with your own Claude subscription)</li>
+  <li><a href="https://openrouter.ai" target="_blank" rel="noopener">OpenRouter</a> — optional background coding tasks (with your own OpenRouter key)</li>
 </ul>
 
 <h2>6. Contact</h2>

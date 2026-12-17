@@ -1,7 +1,9 @@
 """hotkeys.py: Pixie's global hotkeys (they work on top of UE and any other window).
 
   * mic_mute_hotkey (Ctrl+Alt+M by default): turn the microphone off/on;
-  * panel_hotkey    (Ctrl+Alt+P by default): show/hide the floating panel.
+  * panel_hotkey    (Ctrl+Alt+P by default): show/hide the floating panel;
+  * undo_hotkey     (Ctrl+Alt+Z by default): undo Pixie's last action;
+  * brain_hotkey    (Ctrl+Alt+B by default): show/hide the second-brain window.
 
 WinAPI RegisterHotKey in a separate thread with its own message queue: no
 third-party libraries and no hooking of the whole keyboard. The shortcuts are changed in the panel menu
@@ -36,7 +38,7 @@ _NAMED_KEYS = {
 for _i in range(1, 25):
     _NAMED_KEYS[f"f{_i}"] = 0x70 + _i - 1
 
-_ACTIONS = {1: "mute", 2: "panel", 3: "undo"}
+_ACTIONS = {1: "mute", 2: "panel", 3: "undo", 4: "brain"}
 _thread: threading.Thread | None = None
 _thread_id = 0
 _status: dict[str, str] = {}   # action -> "" (ok) or an error text (taken by another application)
@@ -76,7 +78,7 @@ def _register_all(user32) -> None:
         user32.UnregisterHotKey(None, hk_id)
     combos = audio_control.hotkeys()
     for hk_id, action in _ACTIONS.items():
-        combo = combos[action]
+        combo = combos.get(action, "")
         parsed = parse(combo)
         if not parsed:
             _status[action] = f"invalid hotkey '{combo}'"
@@ -113,6 +115,12 @@ def _loop() -> None:
                     journal.request_undo("hotkey")
                 except Exception as exc:
                     logger.warning("Undo by hotkey: %s", exc)
+            elif action == "brain":
+                try:
+                    import brain_console
+                    brain_console.request_toggle()
+                except Exception as exc:
+                    logger.warning("Second brain window by hotkey: %s", exc)
         elif msg.message == WM_APP_RELOAD:
             _register_all(user32)
     for hk_id in _ACTIONS:

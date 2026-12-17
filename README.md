@@ -14,7 +14,7 @@ Every change it makes can be undone.
 [![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
 [![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
-[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-1310)
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-140)
 
 <img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
@@ -53,9 +53,10 @@ A small always-on-top panel shows what Pixie is doing without getting in your wa
 * **Last action** with a one-click **Undo** chip. Several changes from one request are undone together.
 * **Recent actions:** click the dot to see the history.
 * Mic mute, speaker volume and output device controls.
-* Global hotkeys: **Ctrl+Alt+M** mutes the mic, **Ctrl+Alt+P** shows or hides the panel. You can change both from the panel's right-click menu.
+* **Second brain button** (the sparkle) with its own status lamp: violet while a heavy task works, green when ready, red if the last task failed. Click it to open the second-brain window.
+* Global hotkeys: **Ctrl+Alt+M** mutes the mic, **Ctrl+Alt+P** shows or hides the panel, **Ctrl+Alt+B** opens the second-brain window. You can change them from the panel's right-click menu.
 
-The main window, settings and first-run wizard use the same look: rounded "islands", pill buttons and an indigo accent. The light theme is the default; a dark theme is one click away.
+The main window, settings and first-run wizard follow the panel's look: a quiet near-white (or near-black) background, hairline-separated groups, capsule buttons, one dark status capsule with the Start button, and an indigo accent. The light theme is the default; the moon/sun button in the corner switches it.
 
 <p align="center">
   <img src="docs/images/app-onboarding.png" width="520" alt="First-run wizard" />
@@ -116,6 +117,16 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
+
+## What's new in 1.4.0
+
+* **The second-brain window:** a Claude-Code-style window for the heavy model, Claude or OpenRouter alike. A session list on the left (with state dots), and the live transcript of the selected task: the model's thinking, every tool call (green or red by its result) with its output, its answers in light markdown, cost and elapsed time. Open it with the new sparkle button on the floating panel, **Ctrl+Alt+B**, or **Second brain ↗** on the home screen.
+* **Talk to the heavy model directly:** type into the window while a task works — the message reaches the model at its next step (Claude through `--input-format stream-json`, OpenRouter before its next request), and nothing typed is lost if the model was just finishing. A finished task continues as a chat in the same session (Claude `--resume`, OpenRouter keeps its conversation). **New chat** starts a task of your own without going through Pixie's voice. For Claude, **Open in Claude Code ↗** opens the real CLI on that session, with Pixie's Unreal tools attached.
+* **The second brain is no longer boxed in:** Claude Code gets its full tool set (files, search, web fetch/search, subagents, Pixie's Unreal MCP tools, and the shell when allowed). OpenRouter gets `find_files` (glob) and `fetch_url` (documentation pages as text), 100 steps per task instead of 30 (existing configs are migrated; the per-task cost limit remains the brake), and long tasks no longer overflow the model's context (old tool outputs are shortened).
+* **How it reaches Unreal:** both brains call the running editor through Pixie's own MCP endpoint (`ue_*`, `ue_bp_*`, `execute_unreal_python`…) with a per-task token and Pixie's resource locks — the same tools and the same undo history as Pixie's voice.
+* **A new look for the whole app:** the home screen, settings, the first-run wizard and the Claude/OpenRouter pages are rebuilt in the floating panel's style — one dark status capsule with Start/Stop, hairline groups, capsule buttons, emoji-free labels, wrapped status texts that are never cut off, and a theme toggle in the corner.
+* **A new website:** pixie-ai.pro is one calm scrolling page in the same style, with a live CSS model of the floating panel, the second-brain window and the same pricing, download, lost-key and FAQ sections. The privacy policy now describes the optional OpenRouter integration.
+* **Tests:** 31 new tests (job transcripts and inboxes, console follow-ups for both brains, Claude stream-json follow-ups and the interactive window, OpenRouter inbox/history/new tools/context trimming, config migration, the hotkey, translations); 348 in total.
 
 ## What's new in 1.3.13
 

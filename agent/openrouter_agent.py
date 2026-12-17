@@ -42,31 +42,8 @@ APP_TITLE = "Pixie"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 REQUEST_TIMEOUT = 300.0          # one chat completion request, seconds
 TOOL_RESULT_LIMIT = 12000        # characters of one tool result that go back to the model
-SYSTEM_PROMPT = """You are the heavy-lifting partner of Pixie, a voice assistant for Unreal Engine game developers.
-Pixie (a real-time voice model) handles simple requests herself and delegated THIS task to you ({model}) because it needs
-deep work: C++, complex logic, debugging, refactoring, builds or checks. The user talks to Pixie, not to you,
-and does not watch your console. Work autonomously; never wait for input.
-
-Your tools:
-- Files: list_dir, read_file, write_file, edit_file, search_files. Paths are relative to the project folder.
-- Shell: run_command (cmd.exe inside the project folder): builds, compiles, git status, checks.
-- Running Unreal Editor: the `pixie` tools (names starting with ue_, plus execute_unreal_python): Blueprint graphs,
-  variables, assets, Python in the editor, compile. Prefer them over guessing; read before you edit.
-  Every edit you make there is one undoable step in the editor ("{agent_label} task #{task_id}").
-
-Rules:
-- Stay inside the task's zone (the files, folders and assets listed in the task). Pixie has locked that zone for you
-  and keeps the user away from it. Writes outside the zone or the project folder are refused by your tools:
-  then finish what you can and explain what is left.
-- The engine folder is READ-ONLY reference (headers, sources): never edit, write or delete files there.
-- C++ changes: keep them compiling. If you build, use the project's own engine (path in the task). If the editor is
-  open, prefer Live Coding (ue_run_console "LiveCoding.Compile") or explain that the editor must be closed to build.
-- Do not commit, push, delete user data or touch anything outside the project unless the task explicitly says so.
-- FINAL MESSAGE: when the work is done, answer WITHOUT calling any more tools. Pixie reads your final message out
-  loud: write it in {language}, plain spoken words, at most 6 short sentences: what you changed (file / asset names),
-  whether it compiles/works, and what the user must do next (if anything). No code blocks, no markdown tables,
-  no long lists."""
-
+EVENT_TEXT_LIMIT = 6000         # characters of one tool result kept in the console transcript
+CONTEXT_BUDGET = 240000          # characters of history before old tool results are trimmed
 
 # ---------------------------------------------------------------------------
 # Errors and the raw HTTP layer (urllib only: no requests/httpx dependency)
@@ -447,15 +424,19 @@ def check_status(config: dict | None, use_cache: bool = True, max_age: float = 1
 
 SYSTEM_PROMPT = """You are the heavy-lifting partner of Pixie, a voice assistant for Unreal Engine game developers.
 Pixie (a real-time voice model) handles simple requests herself and delegated THIS task to you ({model}) because it needs
-deep work: C++, complex logic, debugging, refactoring, builds or checks. The user talks to Pixie, not to you,
-and does not watch your console. Work autonomously; never wait for input.
+deep work: C++, complex logic, debugging, refactoring, builds or checks. Work autonomously; never stop to ask for
+permission. The user can watch your work live in the Pixie console and may type messages to you there: a message
+from the user in the middle of the task is a correction or an extra instruction, follow it.
 
 Your tools:
-- Files: list_dir, read_file, write_file, edit_file, search_files. Paths are relative to the project folder.
-- Shell: run_command (cmd.exe inside the project folder): builds, compiles, git status, checks.
-- Running Unreal Editor: the `pixie` tools (names starting with ue_, plus execute_unreal_python): Blueprint graphs,
-  variables, assets, Python in the editor, compile. Prefer them over guessing; read before you edit.
-  Every edit you make there is one undoable step in the editor ("{agent_label} task #{task_id}").
+- Files: list_dir, find_files (glob), read_file, write_file, edit_file, search_files. Paths are relative to the
+  project folder; the engine folder can be read with absolute paths.
+- Shell: run_command (cmd.exe inside the project folder): builds, compiles, git status, checks, scripts.
+- Web: fetch_url reads documentation pages (Unreal docs, API references, error messages).
+- Running Unreal Editor: the `pixie` tools (names starting with ue_, plus execute_unreal_python): actors, levels,
+  Blueprint graphs, variables, materials, input, assets, Python in the editor, compile. They are the same tools
+  Pixie herself uses: prefer them over guessing; read before you edit. execute_unreal_python can do anything the
+  editor's Python API can. Every edit you make there is one undoable step in the editor ("{agent_label} task #{task_id}").
 
 Rules:
 - Stay inside the task's zone (the files, folders and assets listed in the task). Pixie has locked that zone for you
@@ -465,10 +446,15 @@ Rules:
 - C++ changes: keep them compiling. If you build, use the project's own engine (path in the task). If the editor is
   open, prefer Live Coding (ue_run_console "LiveCoding.Compile") or explain that the editor must be closed to build.
 - Do not commit, push, delete user data or touch anything outside the project unless the task explicitly says so.
-- FINAL MESSAGE: when the work is done, answer WITHOUT calling any more tools. Pixie reads your final message out
-  loud: write it in {language}, plain spoken words, at most 6 short sentences: what you changed (file / asset names),
-  whether it compiles/works, and what the user must do next (if anything). No code blocks, no markdown tables,
-  no long lists."""
+- {final_rule}"""
+
+FINAL_SPOKEN = ("FINAL MESSAGE: when the work is done, answer WITHOUT calling any more tools. Pixie reads your final "
+                "message out loud: write it in {language}, plain spoken words, at most 6 short sentences: what you "
+                "changed (file / asset names), whether it compiles/works, and what the user must do next (if "
+                "anything). No code blocks, no markdown tables, no long lists.")
+FINAL_DIRECT = ("The user is talking to you DIRECTLY in the Pixie console (not through Pixie's voice). When the work "
+                "is done, answer WITHOUT calling any more tools, in {language}: a clear, compact report (markdown is "
+                "fine): what you changed, whether it works, what is left.")
 
 
 def _message_text(content: Any) -> str:
@@ -517,6 +503,7 @@ def extract_completion(data: Any) -> dict:
         "tool_calls": calls,
         "finish_reason": str(choice.get("finish_reason") or ""),
         "usage": usage,
+        "reasoning": _message_text(message.get("reasoning") or message.get("reasoning_content")),
     }
 
 
@@ -655,6 +642,14 @@ LOCAL_TOOLS: list[dict] = [
          "path": {"type": "string", "description": "Folder or file to search; default is the project root."},
          "max_results": {"type": "integer", "description": "Maximum matches to return (default 50, max 200)."}},
         ["query"]),
+    _fn("find_files", "Find files by a glob pattern, e.g. **/*.cpp or Source/**/Hero*.h (relative to the project).",
+        {"pattern": {"type": "string", "description": "Glob pattern; ** matches any folders."},
+         "path": {"type": "string", "description": "Folder to search in; default is the project root."}},
+        ["pattern"]),
+    _fn("fetch_url", "Read a web page (documentation, API reference, an error message search result) as plain text.",
+        {"url": {"type": "string", "description": "http(s) address."},
+         "max_chars": {"type": "integer", "description": "Maximum characters to return (default 12000)."}},
+        ["url"]),
     _fn("run_command", "Run a shell command (cmd.exe) inside the project folder: builds, compiles, checks.",
         {"command": {"type": "string", "description": "Command line to run."},
          "timeout": {"type": "integer", "description": "Seconds before the command is stopped (default 120, max 600)."}},
@@ -895,6 +890,48 @@ class Toolbox:
                 continue
         return "\n".join(matches) or "No matches."
 
+    def tool_find_files(self, args: dict) -> str:
+        import fnmatch
+        pattern = str(args.get("pattern") or "").strip().replace("\\", "/")
+        if not pattern:
+            raise _ToolError("Give pattern: a glob such as **/*.cpp.")
+        base = self._resolve_read(args.get("path") or ".")
+        if not os.path.isdir(base):
+            raise _ToolError(f"Not a folder: {self._rel(base)}")
+        bare = "/" not in pattern
+        found: list[str] = []
+        for folder, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(d for d in dirnames if d.lower() not in _SKIP_DIRS)
+            for name in sorted(filenames):
+                rel = os.path.relpath(os.path.join(folder, name), base).replace("\\", "/")
+                if fnmatch.fnmatch(name if bare else rel, pattern) or (
+                        pattern.startswith("**/") and fnmatch.fnmatch(rel, pattern[3:])):
+                    found.append(self._rel(os.path.join(folder, name)))
+                    if len(found) >= 300:
+                        return "\n".join(found) + "\n… (more than 300 files: narrow the pattern)"
+        return "\n".join(found) or "No files match."
+
+    def tool_fetch_url(self, args: dict) -> str:
+        url = str(args.get("url") or "").strip()
+        if not re.match(r"^https?://", url, re.IGNORECASE):
+            raise _ToolError("Give an http(s) URL.")
+        limit = max(500, min(40000, _as_int(args.get("max_chars"), 12000)))
+        request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Pixie heavy agent)",
+                                                       "Accept": "text/html,text/plain,application/json"})
+        try:
+            with _urlopen(request, 30.0) as response:
+                raw = response.read(3_000_000)
+                ctype = str(response.headers.get("Content-Type") or "") if hasattr(response, "headers") else ""
+        except urllib.error.HTTPError as exc:
+            raise _ToolError(f"HTTP {exc.code} for {url}")
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise _ToolError(f"Could not open {url}: {getattr(exc, 'reason', exc)}")
+        text = raw.decode("utf-8", "replace")
+        if "html" in ctype.lower() or "<html" in text[:2000].lower():
+            text = html_to_text(text)
+        text = text.strip()
+        return (text[:limit] + "\n… (truncated)") if len(text) > limit else (text or "(empty page)")
+
     def tool_run_command(self, args: dict) -> str:
         command = str(args.get("command") or "").strip()
         if not command:
@@ -963,6 +1000,18 @@ class Toolbox:
             except Exception as exc:
                 return f"❌ {name}: {exc}"
         return f"❌ Unknown tool: {name}"
+
+
+def html_to_text(html: str) -> str:
+    """A web page → readable text: scripts/styles dropped, tags removed, entities decoded, blank runs squeezed."""
+    import html as _html
+    text = re.sub(r"(?is)<(script|style|noscript|svg|head)\b.*?</\1>", " ", html)
+    text = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h[1-6]|tr|pre|section|article)>", "\n", text)
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    text = _html.unescape(text)
+    text = re.sub(r"[ \t\r\f\v]+", " ", text)
+    text = re.sub(r"\n\s*\n+", "\n\n", text)
+    return text.strip()
 
 
 def _kill_tree(proc) -> None:
@@ -1041,11 +1090,53 @@ def _spoken_error(exc: OpenRouterError, model: str) -> str:
     return messages.get(exc.code, f"OpenRouter error: {exc.message}")
 
 
+def _event(job, kind: str, text: str = "", **extra) -> None:
+    """Transcript entry for the console; a job without add_event (old tests, fakes) is simply skipped."""
+    add = getattr(job, "add_event", None)
+    if callable(add):
+        try:
+            add(kind, text, **extra)
+        except Exception:
+            pass
+
+
+def _inbox(job) -> list[str]:
+    take = getattr(job, "take_messages", None)
+    if callable(take):
+        try:
+            return list(take())
+        except Exception:
+            return []
+    return []
+
+
+def compact_history(messages: list[dict], budget: int = CONTEXT_BUDGET, keep_recent: int = 8) -> int:
+    """Keeps a long task inside the model's context: once the history is bigger than `budget` characters,
+    old tool results (all but the last `keep_recent`) are cut down to their head. Returns how many were trimmed."""
+    def size() -> int:
+        return sum(len(str(m.get("content") or "")) + len(json.dumps(m.get("tool_calls") or "")) for m in messages)
+
+    if size() <= budget:
+        return 0
+    tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    trimmed = 0
+    for i in tool_indexes[:-keep_recent] if keep_recent else tool_indexes:
+        content = str(messages[i].get("content") or "")
+        if len(content) > 700 and not content.endswith("[trimmed to save context]"):
+            messages[i]["content"] = content[:600] + "\n… [trimmed to save context]"
+            trimmed += 1
+            if size() <= budget:
+                break
+    return trimmed
+
+
 def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | None,
-             add_dirs: list[str] | None = None) -> tuple[bool, str]:
+             add_dirs: list[str] | None = None, history: list[dict] | None = None) -> tuple[bool, str]:
     """Runs one delegated task on OpenRouter. mcp = {"url":..., "token":...} or None.
 
-    Returns (ok, spoken summary) exactly like claude_agent.run_task.
+    `history`: the messages of an earlier run of the same conversation (a follow-up typed in the console);
+    `prompt` is then the user's new message. Returns (ok, spoken summary) exactly like claude_agent.run_task.
+    The whole conversation is kept in job.meta["_messages"] so the console can continue it later.
     """
     cfg = dict(config or {})
     model = str(model or cfg.get("openrouter_model") or "").strip()
@@ -1059,10 +1150,11 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
     language = str(cfg.get("claude_reply_language") or cfg.get("openrouter_reply_language") or "English")
     timeout_min = max(0.05, float(cfg.get("openrouter_timeout_min") or cfg.get("claude_timeout_min") or 60))
     deadline = time.monotonic() + timeout_min * 60
-    max_turns = int(cfg.get("openrouter_max_turns") or 30)
+    max_turns = int(cfg.get("openrouter_max_turns") or 100)
     if max_turns <= 0:
-        max_turns = 30
+        max_turns = 100
     max_cost = max(0.0, float(cfg.get("openrouter_max_cost_usd") or 0))
+    direct = bool(cfg.get("_direct"))
 
     mcp_client: McpClient | None = None
     mcp_failed = False
@@ -1076,34 +1168,58 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
     toolbox = Toolbox(cwd, config=cfg, add_dirs=add_dirs, mcp=mcp_client,
                       task_files=list(cfg.get("task_files") or []), job=job)
     tools = list(LOCAL_TOOLS) + (list(mcp_client.tools) if mcp_client else [])
-    system = SYSTEM_PROMPT.format(language=language, model=model, agent_label="OpenRouter",
-                                  task_id=getattr(job, "id", 0))
+    final_rule = (FINAL_DIRECT if direct else FINAL_SPOKEN).format(language=language)
+    system = SYSTEM_PROMPT.format(model=model, agent_label="OpenRouter", task_id=getattr(job, "id", 0),
+                                  final_rule=final_rule)
     user_text = prompt
     if mcp_failed:
         user_text += ("\nNOTE: the Unreal editor tools are not available in this task (Pixie's MCP endpoint did "
                       "not answer).\n")
-    messages: list[dict] = [{"role": "system", "content": system}, {"role": "user", "content": user_text}]
+    if history:
+        messages = [dict(m) for m in history if isinstance(m, dict)]
+        if messages and messages[0].get("role") == "system":
+            messages[0] = {"role": "system", "content": system}
+        else:
+            messages.insert(0, {"role": "system", "content": system})
+        messages.append({"role": "user", "content": user_text})
+    else:
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user_text}]
+    tool_count = len(mcp_client.tool_names) if mcp_client else 0
+    _event(job, "system", f"{model} · " + (f"{len(LOCAL_TOOLS)} local tools + {tool_count} Unreal tools"
+                                          if mcp_client else f"{len(LOCAL_TOOLS)} local tools, Unreal tools offline"))
 
+    meta = getattr(job, "meta", None)
+    if not isinstance(meta, dict):
+        meta = {}
     total_cost = 0.0
     prompt_tokens = completion_tokens = 0
     turns = 0
 
     def save_meta() -> None:
         try:
-            job.meta.update(model=model, cost_usd=round(total_cost, 6) if total_cost else None,
-                            prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, turns=turns)
+            meta["_messages"] = messages
+            meta.update(model=model, prompt_tokens=int(meta.get("prompt_tokens") or 0) + prompt_tokens,
+                        completion_tokens=int(meta.get("completion_tokens") or 0) + completion_tokens,
+                        turns=int(meta.get("turns") or 0) + turns)
+            spent = float(meta.get("cost_usd") or 0) + total_cost
+            meta["cost_usd"] = round(spent, 6) if spent else None
         except Exception:
             pass
 
+    def stop(ok: bool, text: str) -> tuple[bool, str]:
+        save_meta()
+        return ok, text
+
     while turns < max_turns:
         if getattr(job, "cancel_requested", False):
-            save_meta()
-            return False, "cancelled by the user"
+            return stop(False, "cancelled by the user")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            save_meta()
-            return False, (f"OpenRouter did not finish in {int(timeout_min)} minutes and was stopped. "
-                           f"Last step: {_last_step(job)}.")
+            return stop(False, f"OpenRouter did not finish in {int(timeout_min)} minutes and was stopped. "
+                               f"Last step: {_last_step(job)}.")
+        for text in _inbox(job):
+            messages.append({"role": "user", "content": "Message from the user (typed in the Pixie console): " + text})
+        compact_history(messages)
         turns += 1
         try:
             data = chat_completion(model, messages, tools, key, timeout=min(remaining, REQUEST_TIMEOUT))
@@ -1111,24 +1227,34 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
         except OpenRouterError as exc:
             if exc.code == "auth":
                 forget_status()
-            save_meta()
-            return False, _spoken_error(exc, model)
+            spoken = _spoken_error(exc, model)
+            _event(job, "error", spoken)
+            return stop(False, spoken)
         usage = result["usage"]
         prompt_tokens += _as_int(usage.get("prompt_tokens"), 0)
         completion_tokens += _as_int(usage.get("completion_tokens"), 0)
         cost = usage.get("cost")
         if isinstance(cost, (int, float)) and cost > 0:
             total_cost += float(cost)
+        if result.get("reasoning"):
+            _event(job, "thinking", result["reasoning"][:EVENT_TEXT_LIMIT])
 
         calls, content = result["tool_calls"], result["content"]
         if not calls:
-            save_meta()
+            if getattr(job, "inbox", None):
+                # The user typed something while the model was writing its final answer: keep going.
+                messages.append({"role": "assistant", "content": content or ""})
+                _event(job, "assistant", content)
+                continue
             final = content.strip() or "OpenRouter finished without a summary."
             if result["finish_reason"] == "length":
                 final += " (The answer hit the model's length limit.)"
             if mcp_failed:
                 final += " (The Unreal tools were not available to OpenRouter in this task.)"
-            return True, final
+            messages.append({"role": "assistant", "content": content or final})
+            return stop(True, final)
+        if content.strip():
+            _event(job, "assistant", content.strip())
         assistant_calls = [{
             "id": call["id"] or f"call_{turns}_{index}", "type": "function",
             "function": {"name": call["name"], "arguments": _args_text(call["arguments"])},
@@ -1136,8 +1262,7 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
         messages.append({"role": "assistant", "content": content or None, "tool_calls": assistant_calls})
         for call in assistant_calls:
             if getattr(job, "cancel_requested", False):
-                save_meta()
-                return False, "cancelled by the user"
+                return stop(False, "cancelled by the user")
             name = call["function"]["name"]
             args, arg_error = _parse_arguments(call["function"]["arguments"])
             step = _describe_call(name, args)
@@ -1146,14 +1271,15 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
                     job.add_progress(step)
                 except Exception:
                     pass
+            _event(job, "tool", step or name, name=name, args=_args_text(args)[:EVENT_TEXT_LIMIT])
             text = arg_error or toolbox.call(name, args)
+            text = str(text)
+            _event(job, "tool_result", text[:EVENT_TEXT_LIMIT], name=name,
+                   error=text.lstrip().startswith(("❌", "⛔")))
             messages.append({"role": "tool", "tool_call_id": call["id"], "name": name,
-                             "content": str(text)[:TOOL_RESULT_LIMIT]})
+                             "content": text[:TOOL_RESULT_LIMIT]})
         if max_cost > 0 and total_cost >= max_cost:
-            save_meta()
-            return False, (f"OpenRouter stopped the task: the per-task cost limit of ${max_cost:.2f} was reached "
-                           f"after {turns} steps. Last step: {_last_step(job)}.")
-    save_meta()
-    return False, (f"OpenRouter stopped after {max_turns} steps without a final answer. "
-                   f"Last step: {_last_step(job)}.")
-
+            return stop(False, f"OpenRouter stopped the task: the per-task cost limit of ${max_cost:.2f} was reached "
+                               f"after {turns} steps. Last step: {_last_step(job)}.")
+    return stop(False, f"OpenRouter stopped after {max_turns} steps without a final answer. "
+                       f"Last step: {_last_step(job)}.")

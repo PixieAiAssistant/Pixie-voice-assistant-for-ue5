@@ -28,6 +28,7 @@ _LOCK = threading.Lock()
 DEFAULT_MUTE_HOTKEY = "ctrl+alt+m"
 DEFAULT_PANEL_HOTKEY = "ctrl+alt+p"
 DEFAULT_UNDO_HOTKEY = "ctrl+alt+z"
+DEFAULT_BRAIN_HOTKEY = "ctrl+alt+b"     # the second-brain window (brain_console.py)
 
 
 def _clamp_volume(value) -> int:
@@ -179,6 +180,7 @@ def hotkeys() -> dict:
         "mute": str(cfg.get("mic_mute_hotkey") or DEFAULT_MUTE_HOTKEY),
         "panel": str(cfg.get("panel_hotkey") or DEFAULT_PANEL_HOTKEY),
         "undo": str(cfg.get("undo_hotkey") or DEFAULT_UNDO_HOTKEY),
+        "brain": str(cfg.get("brain_hotkey") or DEFAULT_BRAIN_HOTKEY),
     }
 
 

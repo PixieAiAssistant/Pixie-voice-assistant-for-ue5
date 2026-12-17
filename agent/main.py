@@ -7,7 +7,7 @@ import queue
 import tempfile
 
 # App version
-APP_VERSION = "1.3.13"
+APP_VERSION = "1.4.0"
 
 
 # =========================================================================
@@ -982,6 +982,7 @@ import claude_agent
 import claude_tools
 import resource_locks
 from job_manager import HEAVY_JOB_LABELS, jobs
+import tool_router
 from tool_router import ToolRouter
 from pixie_mcp_http import McpServer, declaration_to_tool
 import ue_material_tools
@@ -2028,6 +2029,7 @@ def _on_job_event(job) -> None:
 
 
 jobs.subscribe(_on_job_event)
+claude_tools.configure_console(config=load_config, jobs=jobs, context=_claude_context, mcp=lambda: _MCP)
 
 
 async def background_notifier(session, stop_event):
@@ -2858,6 +2860,9 @@ async def main():
         _MCP = McpServer(lambda n, a, o: ROUTER.call_from_thread(_loop, n, a, o), lambda: MCP_TOOLS, APP_VERSION)
         _MCP.start()
         logger.info("Pixie MCP endpoint for Claude: %s", _MCP.url)
+        # Interactive Claude Code windows (home screen, heavy-model console) get the Unreal tools too:
+        # their calls run as Pixie's own (journaled, undoable, checked against the background tasks' locks).
+        claude_agent.publish_console_mcp(_MCP.url, _MCP.issue_token(tool_router.PIXIE))
     except Exception as exc:
         _MCP = None
         logger.warning("MCP endpoint not started (Claude will work without the Unreal tools): %s", exc)
@@ -3032,6 +3037,7 @@ async def main():
     finally:
         try:
             jobs.shutdown()          # stop background Claude/shell processes together with the agent
+            claude_agent.remove_console_mcp()
             if _MCP is not None:
                 _MCP.stop()
         except Exception:

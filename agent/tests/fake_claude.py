@@ -10,7 +10,20 @@ import time
 
 argv = sys.argv[1:]
 mode = argv[argv.index("--model") + 1] if "--model" in argv else "ok"
-prompt = sys.stdin.read()
+STREAM = "--input-format" in argv and argv[argv.index("--input-format") + 1] == "stream-json"
+
+
+def _read_message():
+    """stream-json input: one JSON user message per line; None at EOF."""
+    line = sys.stdin.readline()
+    if not line:
+        return None
+    data = json.loads(line)
+    return "".join(p.get("text", "") for p in data["message"]["content"])
+
+
+prompt = _read_message() if STREAM else sys.stdin.read()
+followups = []
 mcp = None
 if "--mcp-config" in argv:
     with open(argv[argv.index("--mcp-config") + 1], encoding="utf-8") as f:
@@ -25,7 +38,8 @@ if log:
         json.dump({"argv": argv, "prompt": prompt, "mcp": mcp, "system": system,
                    "has_api_key": "ANTHROPIC_API_KEY" in os.environ,
                    "task_id": os.environ.get("PIXIE_TASK_ID"),
-                   "idle_timeout": os.environ.get("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT")}, f)
+                   "idle_timeout": os.environ.get("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"),
+                   "stream": STREAM}, f)
 
 
 def emit(ev):
@@ -55,3 +69,19 @@ if mode == "auth":
 denials = [{"tool_name": "Bash", "tool_input": {}}] if mode == "denied" else []
 emit({"type": "result", "subtype": "success", "is_error": False, "result": "Added fall damage to BP_Hero. It compiles.",
       "total_cost_usd": 0.12, "num_turns": 7, "session_id": "s-1", "permission_denials": denials})
+if STREAM:
+    # Further user messages: one short turn each, until Pixie closes stdin.
+    while True:
+        extra = _read_message()
+        if extra is None:
+            break
+        followups.append(extra)
+        emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "Got it: " + extra}]}})
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": "Follow-up done: " + extra,
+              "session_id": "s-1", "num_turns": 1})
+    if log and followups:
+        with open(log, encoding="utf-8") as f:
+            data = json.load(f)
+        data["followups"] = followups
+        with open(log, "w", encoding="utf-8") as f:
+            json.dump(data, f)

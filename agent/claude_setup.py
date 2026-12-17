@@ -134,12 +134,12 @@ class ClaudeSetupPage(ctk.CTkFrame):
         top.pack(fill="x")
         theme.button(top, self._t("claude_setup_back"), "link", height=30, command=self._back).pack(side="left")
 
-        head = theme.card(self)
-        head.pack(fill="x", pady=(6, 10))
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.pack(fill="x", pady=(8, 14))
         ctk.CTkLabel(head, text=self._t("claude_setup_title"), font=theme.FONT_TITLE,
-                     text_color=theme.COLOR_TEXT, anchor="w").pack(fill="x", padx=16, pady=(12, 2))
+                     text_color=theme.COLOR_TEXT, anchor="w").pack(fill="x", padx=4, pady=(0, 4))
         self._wrap_label(head, self._t("claude_setup_subtitle"), theme.FONT_BODY, theme.COLOR_TEXT_DIM,
-                         HEAD_WRAP_PAD, fill="x", padx=16, pady=(0, 12))
+                         HEAD_WRAP_PAD, fill="x", padx=4)
 
         self._body = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self._body.pack(fill="both", expand=True)

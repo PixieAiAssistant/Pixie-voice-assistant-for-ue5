@@ -54,7 +54,7 @@ DEFAULT_LIVE_MODEL = "gemini-4-live"
 # Defaults of older Pixie versions: a config that still holds one of them was never chosen by hand
 # (the wizard always saved the default), so it moves to the new default once (see _migrate).
 _OLD_DEFAULT_MODELS = ("gemini-3.1-flash-live-preview",)
-CONFIG_VERSION = 2
+CONFIG_VERSION = 3
 
 
 def resolve_live_model(value: Any) -> str:
@@ -125,7 +125,7 @@ DEFAULTS: dict[str, Any] = {
     "openrouter_allow_shell": True,     # builds and checks need the shell
     "openrouter_max_parallel": 1,
     "openrouter_timeout_min": 60,
-    "openrouter_max_turns": 30,         # model ↔ tool round trips per task
+    "openrouter_max_turns": 100,        # model ↔ tool round trips per task (the cost limit is the real brake)
     "openrouter_max_cost_usd": 0.5,     # per task, USD; 0 = no limit
     "claude_enabled": True,             # used only when the CLI is installed and signed in
     "claude_auth": "subscription",      # subscription: API keys are hidden from the CLI | api_key: pass them through
@@ -211,6 +211,14 @@ def _migrate(data: dict[str, Any]) -> bool:
         if not data.get("live_model_user_set") and data.get("live_model") in _OLD_DEFAULT_MODELS:
             data["live_model"] = DEFAULT_LIVE_MODEL
         data["config_version"] = 2
+        version = 2
+        changed = True
+    if version < 3:
+        # 1.3.11–1.3.13 saved 30 OpenRouter steps per task: too few for real C++/Blueprint work (Claude has no
+        # step limit). The per-task cost limit stays the brake on spending.
+        if data.get("openrouter_max_turns") in (30, "30"):
+            data["openrouter_max_turns"] = 100
+        data["config_version"] = 3
         changed = True
     return changed
 
