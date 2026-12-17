@@ -196,7 +196,7 @@ class Dashboard(ctk.CTk):
         # The home column scrolls: a connection page (Claude or OpenRouter) replaces it, and a short window
         # scrolls it instead of cutting a group off.
         self._setup_page = None
-        self._home = _ScrollArea(self)
+        self._home = _ScrollArea(self, scrollbar=False)   # wheel scrolling only: no bar along the edge
         self._home.pack(fill="both", expand=True, **HOME_PAD)
         outer = self._home
         name = self.data.get("assistant_name", "Pixie")
@@ -246,8 +246,10 @@ class Dashboard(ctk.CTk):
 
         details = _loc("details_line", self._lang,
                        voice=self.data.get('voice_name', 'Aoede'),
-                       personality=personality_label(self.data.get("personality", ""), self._lang),
-                       project=project_label(self.data.get("project_type", ""), self._lang),
+                       # Labels without their emoji: Tk draws colour emoji off the text baseline (the 🎮 sat
+                       # higher than the words next to it).
+                       personality=theme.clean_label(personality_label(self.data.get("personality", ""), self._lang)),
+                       project=theme.clean_label(project_label(self.data.get("project_type", ""), self._lang)),
                        )   # two lines (voice · personality / project): one long line broke mid-phrase
         theme.autowrap(ctk.CTkLabel(outer, text=details, font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_FAINT,
                                     justify="center")).pack(fill="x", pady=(10, 6))

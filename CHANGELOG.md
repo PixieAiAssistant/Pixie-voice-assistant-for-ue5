@@ -2,6 +2,16 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.5.2
+
+* **Second-brain window on 4K / high-DPI screens:** the window now scales with Windows (200 % and up). Before, the text grew but the message box, chips and margins kept their 100 % size, so the hint under the box ran under the send button and got cut off.
+* **A clearer message box:** a blinking caret shows where you type, the hint text disappears with the first character (also on paste), and an empty box can no longer be "selected" into a blue bar.
+* **Resizable sidebar:** drag the edge between the sessions list and the chat to make it wider or narrower; click it to collapse or expand the sidebar.
+* **Crisp icons:** the send arrow, the status lamp, the sparkle and the session dots are drawn smoothly (antialiased) instead of with jagged edges. A long task title no longer squeezes the Stop button.
+* **A proper drop-down list:** the UE version picker and every list in Settings open Pixie's own rounded popup with hover and the current value highlighted, instead of the plain system menu with a white frame.
+* **Home screen:** no scrollbar along the window edge (the mouse wheel still scrolls); the voice / personality line no longer has an emoji sitting off the text line.
+* **Pixie Pro is cheaper:** $10 / month or $100 / year.
+
 ## 1.5.1
 
 * **Follows the Windows theme:** a new **System** option next to Light and Dark (first-run wizard and Settings). New installs start with it and match the Windows app mode; a theme you already picked stays.

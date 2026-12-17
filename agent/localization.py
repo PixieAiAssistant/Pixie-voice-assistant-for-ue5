@@ -2992,7 +2992,7 @@ _BRAIN: dict[str, dict[str, str]] = {
     "en": {
         "brain_window_title": "Pixie — Second brain", "brain_title": "Second brain", "brain_new_chat": "New chat",
         "brain_sessions": "Sessions", "brain_open_cli": "Open in Claude Code",
-        "brain_hotkey_hint": "{hotkey} shows or hides this window.", "brain_stop": "Stop",
+        "brain_hotkey_hint": "{hotkey} shows or hides this window.", "brain_resize_tip": "Drag to resize, click to collapse", "brain_stop": "Stop",
         "brain_empty_title": "What should we build?",
         "brain_empty_sub_ready": "{who} works in your project and in the open Unreal Editor. Tasks Pixie hands over appear on the left — open one to watch it live and steer it.",
         "brain_empty_sub_off": "The second brain is not connected. Connect Claude Code or OpenRouter on the Pixie home screen.",
@@ -3014,7 +3014,7 @@ _BRAIN: dict[str, dict[str, str]] = {
     "ru": {
         "brain_window_title": "Pixie — Второй мозг", "brain_title": "Второй мозг", "brain_new_chat": "Новый чат",
         "brain_sessions": "Сессии", "brain_open_cli": "Открыть в Claude Code",
-        "brain_hotkey_hint": "{hotkey} — показать или скрыть это окно.", "brain_stop": "Остановить",
+        "brain_hotkey_hint": "{hotkey} — показать или скрыть это окно.", "brain_resize_tip": "Перетащите, чтобы изменить ширину, или нажмите, чтобы свернуть", "brain_stop": "Остановить",
         "brain_empty_title": "Что будем делать?",
         "brain_empty_sub_ready": "{who} работает в вашем проекте и в открытом Unreal Editor. Задачи, которые передаёт Pixie, появляются слева — откройте любую, чтобы следить за ней вживую и поправлять.",
         "brain_empty_sub_off": "Второй мозг не подключён. Подключите Claude Code или OpenRouter на главном экране Pixie.",
@@ -3036,7 +3036,7 @@ _BRAIN: dict[str, dict[str, str]] = {
     "uk": {
         "brain_window_title": "Pixie — Другий мозок", "brain_title": "Другий мозок", "brain_new_chat": "Новий чат",
         "brain_sessions": "Сесії", "brain_open_cli": "Відкрити в Claude Code",
-        "brain_hotkey_hint": "{hotkey} — показати або сховати це вікно.", "brain_stop": "Зупинити",
+        "brain_hotkey_hint": "{hotkey} — показати або сховати це вікно.", "brain_resize_tip": "Перетягніть, щоб змінити ширину, або натисніть, щоб згорнути", "brain_stop": "Зупинити",
         "brain_empty_title": "Що будемо робити?",
         "brain_empty_sub_ready": "{who} працює у вашому проєкті та у відкритому Unreal Editor. Завдання, які передає Pixie, з'являються ліворуч — відкрийте будь-яке, щоб стежити наживо й виправляти.",
         "brain_empty_sub_off": "Другий мозок не підключено. Підключіть Claude Code або OpenRouter на головному екрані Pixie.",
@@ -3058,7 +3058,7 @@ _BRAIN: dict[str, dict[str, str]] = {
     "es": {
         "brain_window_title": "Pixie — Segundo cerebro", "brain_title": "Segundo cerebro", "brain_new_chat": "Nuevo chat",
         "brain_sessions": "Sesiones", "brain_open_cli": "Abrir en Claude Code",
-        "brain_hotkey_hint": "{hotkey} muestra u oculta esta ventana.", "brain_stop": "Detener",
+        "brain_hotkey_hint": "{hotkey} muestra u oculta esta ventana.", "brain_resize_tip": "Arrastra para cambiar el ancho o haz clic para contraer", "brain_stop": "Detener",
         "brain_empty_title": "¿Qué construimos?",
         "brain_empty_sub_ready": "{who} trabaja en tu proyecto y en el Unreal Editor abierto. Las tareas que Pixie delega aparecen a la izquierda: abre una para verla en vivo y corregirla.",
         "brain_empty_sub_off": "El segundo cerebro no está conectado. Conecta Claude Code u OpenRouter en la pantalla principal de Pixie.",
@@ -3080,7 +3080,7 @@ _BRAIN: dict[str, dict[str, str]] = {
     "zh": {
         "brain_window_title": "Pixie — 第二大脑", "brain_title": "第二大脑", "brain_new_chat": "新对话",
         "brain_sessions": "会话", "brain_open_cli": "在 Claude Code 中打开",
-        "brain_hotkey_hint": "{hotkey} 显示或隐藏此窗口。", "brain_stop": "停止",
+        "brain_hotkey_hint": "{hotkey} 显示或隐藏此窗口。", "brain_resize_tip": "拖动可调整宽度，单击可折叠", "brain_stop": "停止",
         "brain_empty_title": "我们要做什么？",
         "brain_empty_sub_ready": "{who} 在你的项目和打开的 Unreal Editor 中工作。Pixie 交出的任务显示在左侧——打开任意一个即可实时查看并纠正。",
         "brain_empty_sub_off": "第二大脑未连接。请在 Pixie 主屏幕上连接 Claude Code 或 OpenRouter。",
@@ -3102,7 +3102,7 @@ _BRAIN: dict[str, dict[str, str]] = {
     "hi": {
         "brain_window_title": "Pixie — दूसरा दिमाग", "brain_title": "दूसरा दिमाग", "brain_new_chat": "नई चैट",
         "brain_sessions": "सत्र", "brain_open_cli": "Claude Code में खोलें",
-        "brain_hotkey_hint": "{hotkey} यह विंडो दिखाता या छिपाता है।", "brain_stop": "रोकें",
+        "brain_hotkey_hint": "{hotkey} यह विंडो दिखाता या छिपाता है।", "brain_resize_tip": "चौड़ाई बदलने के लिए खींचें, छिपाने के लिए क्लिक करें", "brain_stop": "रोकें",
         "brain_empty_title": "क्या बनाएँ?",
         "brain_empty_sub_ready": "{who} आपके प्रोजेक्ट और खुले Unreal Editor में काम करता है। Pixie द्वारा सौंपे गए कार्य बाईं ओर दिखते हैं — किसी को खोलकर लाइव देखें और सुधारें।",
         "brain_empty_sub_off": "दूसरा दिमाग कनेक्ट नहीं है। Pixie होम स्क्रीन पर Claude Code या OpenRouter कनेक्ट करें।",
@@ -3124,7 +3124,7 @@ _BRAIN: dict[str, dict[str, str]] = {
     "fr": {
         "brain_window_title": "Pixie — Second cerveau", "brain_title": "Second cerveau", "brain_new_chat": "Nouvelle discussion",
         "brain_sessions": "Sessions", "brain_open_cli": "Ouvrir dans Claude Code",
-        "brain_hotkey_hint": "{hotkey} affiche ou masque cette fenêtre.", "brain_stop": "Arrêter",
+        "brain_hotkey_hint": "{hotkey} affiche ou masque cette fenêtre.", "brain_resize_tip": "Faites glisser pour redimensionner, cliquez pour replier", "brain_stop": "Arrêter",
         "brain_empty_title": "Que construit-on ?",
         "brain_empty_sub_ready": "{who} travaille dans votre projet et dans l'Unreal Editor ouvert. Les tâches confiées par Pixie s'affichent à gauche : ouvrez-en une pour la suivre en direct et la corriger.",
         "brain_empty_sub_off": "Le second cerveau n'est pas connecté. Connectez Claude Code ou OpenRouter sur l'écran d'accueil de Pixie.",
@@ -3146,7 +3146,7 @@ _BRAIN: dict[str, dict[str, str]] = {
     "de": {
         "brain_window_title": "Pixie — Zweites Gehirn", "brain_title": "Zweites Gehirn", "brain_new_chat": "Neuer Chat",
         "brain_sessions": "Sitzungen", "brain_open_cli": "In Claude Code öffnen",
-        "brain_hotkey_hint": "{hotkey} blendet dieses Fenster ein oder aus.", "brain_stop": "Stoppen",
+        "brain_hotkey_hint": "{hotkey} blendet dieses Fenster ein oder aus.", "brain_resize_tip": "Ziehen zum Ändern der Breite, klicken zum Einklappen", "brain_stop": "Stoppen",
         "brain_empty_title": "Was bauen wir?",
         "brain_empty_sub_ready": "{who} arbeitet in deinem Projekt und im geöffneten Unreal Editor. Aufgaben, die Pixie übergibt, erscheinen links – öffne eine, um sie live zu verfolgen und zu korrigieren.",
         "brain_empty_sub_off": "Das zweite Gehirn ist nicht verbunden. Verbinde Claude Code oder OpenRouter auf dem Pixie-Startbildschirm.",

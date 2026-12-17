@@ -116,6 +116,122 @@ def round_rect(canvas: tk.Canvas, x0, y0, x1, y1, r, **kw):
     return canvas.create_polygon(pts, smooth=True, splinesteps=24, **kw)
 
 
+# ---------------------------------------------------------------------------
+# Antialiased marks (Pillow, supersampled). Tk's canvas draws ovals, lines and polygons without smoothing:
+# small round shapes came out as jagged blobs, worse on a 4K screen. Every mark is drawn SS times bigger on
+# the known background colour and scaled down with LANCZOS, like the floating panel (control_pill.py).
+# ---------------------------------------------------------------------------
+
+SS = 4
+
+
+def _rgb(color: str) -> tuple:
+    return tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def _layer(size: int):
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (size * SS, size * SS), (0, 0, 0, 0))
+    return img, ImageDraw.Draw(img)
+
+
+def _flatten(layer, bg: str, size):
+    """An RGBA layer composited over the solid background, downsampled to `size` (w, h)."""
+    from PIL import Image
+    base = Image.new("RGBA", layer.size, _rgb(bg) + (255,))
+    base.alpha_composite(layer)
+    return base.convert("RGB").resize(size, Image.LANCZOS)
+
+
+def dot_image(d: int, color: str, bg: str):
+    """A crisp status dot of diameter d (sessions list, state chip)."""
+    layer, dr = _layer(d)
+    S = d * SS
+    dr.ellipse((S * 0.06, S * 0.06, S * 0.94, S * 0.94), fill=_rgb(color) + (255,))
+    return _flatten(layer, bg, (d, d))
+
+
+def lamp_image(d: int, color: str, bg: str, glow: float = 0.0):
+    """The status lamp: a soft halo, a rim one shade darker, the core and a small highlight (a glass bead)."""
+    from PIL import ImageDraw, ImageFilter
+    layer, _dr = _layer(d)
+    S = d * SS
+    c = S / 2
+    rgb = _rgb(color)
+    halo, hd = _layer(d)
+    hr = S * (0.30 + 0.12 * glow)
+    hd.ellipse((c - hr, c - hr, c + hr, c + hr), fill=rgb + (int(70 + 80 * glow),))
+    layer.alpha_composite(halo.filter(ImageFilter.GaussianBlur(S * 0.09)))
+    dr = ImageDraw.Draw(layer)
+    r = S * 0.25
+    dr.ellipse((c - r, c - r, c + r, c + r), fill=_rgb(_blend(color, "#000000", 0.28)) + (255,))
+    ri = r - max(SS, S * 0.035)
+    dr.ellipse((c - ri, c - ri, c + ri, c + ri), fill=rgb + (255,))
+    shine, sd = _layer(d)
+    hx, hy, hr2 = c - r * 0.32, c - r * 0.36, r * 0.38
+    sd.ellipse((hx - hr2, hy - hr2, hx + hr2, hy + hr2), fill=(255, 255, 255, 120))
+    layer.alpha_composite(shine.filter(ImageFilter.GaussianBlur(S * 0.03)))
+    return _flatten(layer, bg, (d, d))
+
+
+def sparkle_image(d: int, color: str, bg: str):
+    """The second brain's mark: a four-point star with smoothly curved (concave) sides, a soft glow and a
+    lighter heart."""
+    from PIL import ImageDraw, ImageFilter
+    S = d * SS
+    c = S / 2
+
+    def star(radius: float, pinch: float):
+        tips = [(c, c - radius), (c + radius, c), (c, c + radius), (c - radius, c)]
+        pts = []
+        for i in range(4):
+            (ax, ay), (bx, by) = tips[i], tips[(i + 1) % 4]
+            qx, qy = c + (ax + bx - 2 * c) * pinch, c + (ay + by - 2 * c) * pinch
+            for k in range(32):
+                t = k / 32
+                pts.append(((1 - t) ** 2 * ax + 2 * (1 - t) * t * qx + t * t * bx,
+                            (1 - t) ** 2 * ay + 2 * (1 - t) * t * qy + t * t * by))
+        return pts
+
+    rgb = _rgb(color)
+    layer, _dr = _layer(d)
+    glow, gd = _layer(d)
+    gd.polygon(star(S * 0.40, 0.16), fill=rgb + (110,))
+    layer.alpha_composite(glow.filter(ImageFilter.GaussianBlur(S * 0.06)))
+    dr = ImageDraw.Draw(layer)
+    dr.polygon(star(S * 0.42, 0.14), fill=rgb + (255,))
+    heart, hd = _layer(d)
+    hr = S * 0.10
+    hd.ellipse((c - hr, c - hr, c + hr, c + hr), fill=_rgb(_blend(color, "#ffffff", 0.6)) + (170,))
+    layer.alpha_composite(heart.filter(ImageFilter.GaussianBlur(S * 0.05)))
+    return _flatten(layer, bg, (d, d))
+
+
+def send_image(d: int, active: bool, bg: str):
+    """The send button: a filled circle with an up arrow (round caps and a round joint)."""
+    layer, dr = _layer(d)
+    S = d * SS
+    dr.ellipse((0, 0, S - 1, S - 1), fill=_rgb(ACCENT if active else SURFACE_HI) + (255,))
+    col = _rgb("#ffffff" if active else TEXT_DIM) + (255,)
+    w = max(SS, S * 0.085)
+    cx, top, bot, arm = S / 2, S * 0.29, S * 0.71, S * 0.19
+    for seg in ((cx, bot, cx, top), (cx - arm, top + arm, cx, top), (cx, top, cx + arm, top + arm)):
+        dr.line(seg, fill=col, width=int(w))
+    for x, y in ((cx, bot), (cx, top), (cx - arm, top + arm), (cx + arm, top + arm)):
+        dr.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=col)
+    return _flatten(layer, bg, (d, d))
+
+
+def box_image(w: int, h: int, r: int, fill: str, outline: str, bg: str, line: int = 1):
+    """A rounded box with a hairline edge (the composer), smooth corners."""
+    from PIL import Image, ImageDraw
+    k = 3
+    img = Image.new("RGB", (w * k, h * k), _rgb(bg))
+    ImageDraw.Draw(img).rounded_rectangle((0, 0, w * k - 1, h * k - 1), radius=r * k, fill=_rgb(fill),
+                                          outline=_rgb(outline), width=max(1, line * k))
+    return img.resize((w, h), Image.LANCZOS)
+
+
 def _dark_title_bar(win: tk.Misc) -> None:
     """Windows 10/11: a dark caption bar to match the window (DWMWA_USE_IMMERSIVE_DARK_MODE)."""
     try:
@@ -199,8 +315,9 @@ def lamp_state() -> str:
 # ---------------------------------------------------------------------------
 
 class SlimScrollbar(tk.Canvas):
-    def __init__(self, master, command, bg=BG, **kw):
-        super().__init__(master, width=10, bg=bg, highlightthickness=0, bd=0, **kw)
+    def __init__(self, master, command, bg=BG, scale=1.0, **kw):
+        self.s = scale
+        super().__init__(master, width=round(10 * scale), bg=bg, highlightthickness=0, bd=0, **kw)
         self.command = command
         self.first, self.last = 0.0, 1.0
         self.hover = False
@@ -225,10 +342,12 @@ class SlimScrollbar(tk.Canvas):
         if self.last - self.first >= 0.999:
             return
         h = self.winfo_height()
-        y0, y1 = self.first * h, max(self.first * h + 24, self.last * h)
-        w = 6 if self.hover or self.drag_y is not None else 4
-        x = (10 - w) / 2
-        round_rect(self, x, y0 + 2, x + w, y1 - 2, w / 2, fill=BORDER_HI if self.hover else BORDER, outline="")
+        s = self.s
+        y0, y1 = self.first * h, max(self.first * h + 24 * s, self.last * h)
+        w = (6 if self.hover or self.drag_y is not None else 4) * s
+        x = (10 * s - w) / 2
+        round_rect(self, x, y0 + 2 * s, x + w, y1 - 2 * s, w / 2, fill=BORDER_HI if self.hover else BORDER,
+                   outline="")
 
     def _press(self, e):
         self.drag_y = (e.y, self.first)
@@ -254,7 +373,17 @@ class BrainConsole:
         self.win.withdraw()
         self.win.title(_t("brain_window_title"))
         self.win.configure(bg=BG)
-        self.win.minsize(720, 480)
+        # Geometry below is in logical pixels × this scale. Tk already scales point-sized fonts by the
+        # monitor's DPI, but not pixel sizes: at 200 % (4K) the text grew while the composer, the chips and
+        # the margins stayed 1080p-sized, so captions ran under the send button and got cut off.
+        try:
+            self.s = max(1.0, float(self.win.winfo_fpixels("1i")) / 96.0)
+        except Exception:
+            self.s = 1.0
+        self._photos: dict = {}              # antialiased images by key (Tk drops an image nobody refers to)
+        self.side_w = self.px(250)           # the sidebar's width: dragged by the splitter, 0 = collapsed
+        self.side_open = True
+        self.win.minsize(self.px(720), self.px(480))
         self.win.protocol("WM_DELETE_WINDOW", self.hide)
         try:
             from ui_theme import set_window_icon   # finds icon.ico in the build (_internal) or next to the exe
@@ -288,76 +417,111 @@ class BrainConsole:
         _dark_title_bar(self.win)
         self._poll()
 
+    # ------------------------------------------------------------------ scaling and images
+    def px(self, value: float) -> int:
+        """Logical pixels → physical pixels on this monitor."""
+        return int(round(value * self.s))
+
+    def _photo(self, key, make):
+        """A cached PhotoImage (antialiased mark); None when Pillow is missing (the caller falls back)."""
+        photo = self._photos.get(key)
+        if photo is None:
+            try:
+                from PIL import ImageTk
+                photo = ImageTk.PhotoImage(make(), master=self.win)
+            except Exception as exc:
+                logger.debug("brain image %s: %s", key, exc)
+                return None
+            if len(self._photos) > 400:
+                self._photos.clear()
+            self._photos[key] = photo
+        return photo
+
+    def _dot(self, d: int, color: str, bg: str):
+        return self._photo(("dot", d, color, bg), lambda: dot_image(d, color, bg))
+
     # ------------------------------------------------------------------ layout
     def _geometry(self):
         try:
             sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
-            w, h = min(1080, int(sw * 0.62)), min(760, int(sh * 0.74))
+            w, h = min(self.px(1080), int(sw * 0.62)), min(self.px(760), int(sh * 0.74))
             self.win.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(20, (sh - h) // 2 - 30)}")
         except Exception:
             self.win.geometry("1000x700")
 
     def _build(self):
         w = self.win
+        px = self.px
         # ---- sidebar ----
-        self.side = tk.Frame(w, bg=SIDEBAR, width=250)
+        self.side = tk.Frame(w, bg=SIDEBAR, width=self.side_w)
         self.side.pack(side="left", fill="y")
         self.side.pack_propagate(False)
         head = tk.Frame(self.side, bg=SIDEBAR)
-        head.pack(fill="x", padx=16, pady=(18, 4))
-        self.side_lamp = tk.Canvas(head, width=14, height=14, bg=SIDEBAR, highlightthickness=0)
-        self.side_lamp.pack(side="left", pady=(2, 0))
-        tk.Label(head, text=_t("brain_title"), bg=SIDEBAR, fg=TEXT, font=self.f_h).pack(side="left", padx=(8, 0))
+        head.pack(fill="x", padx=px(14), pady=(px(18), px(4)))
+        self._lamp_key = None
+        self.side_lamp = tk.Label(head, bg=SIDEBAR, fg=GREEN, bd=0, highlightthickness=0, padx=0, pady=0)
+        self.side_lamp.pack(side="left")
+        tk.Label(head, text=_t("brain_title"), bg=SIDEBAR, fg=TEXT, font=self.f_h).pack(side="left", padx=(px(6), 0))
         self.provider_lbl = tk.Label(self.side, text="", bg=SIDEBAR, fg=TEXT_DIM, font=self.f_small, anchor="w",
-                                     justify="left", wraplength=218)
-        self.provider_lbl.pack(fill="x", padx=16, pady=(0, 14))
+                                     justify="left", wraplength=self.side_w - px(32))
+        self.provider_lbl.pack(fill="x", padx=px(16), pady=(0, px(14)))
         self.new_btn = self._side_button(self.side, "＋  " + _t("brain_new_chat"), self._new_chat, primary=True)
-        self.new_btn.pack(fill="x", padx=12, pady=(0, 14))
+        self.new_btn.pack(fill="x", padx=px(12), pady=(0, px(14)))
         tk.Label(self.side, text=_t("brain_sessions").upper(), bg=SIDEBAR, fg=TEXT_FAINT,
-                 font=(self.f_small[0], 8, "bold"), anchor="w").pack(fill="x", padx=18, pady=(0, 6))
+                 font=(self.f_small[0], 8, "bold"), anchor="w").pack(fill="x", padx=px(18), pady=(0, px(6)))
         self.list_frame = tk.Frame(self.side, bg=SIDEBAR)
-        self.list_frame.pack(fill="both", expand=True, padx=8)
+        self.list_frame.pack(fill="both", expand=True, padx=px(8))
         foot = tk.Frame(self.side, bg=SIDEBAR)
-        foot.pack(fill="x", side="bottom", padx=12, pady=14)
+        foot.pack(fill="x", side="bottom", padx=px(12), pady=px(14))
         self.cli_btn = self._side_button(foot, _t("brain_open_cli") + "  ↗", self._open_cli)
         self.cli_btn.pack(fill="x")
-        self.hint_lbl = tk.Label(foot, text=_t("brain_hotkey_hint", hotkey=_brain_hotkey()), bg=SIDEBAR, fg=TEXT_FAINT, font=self.f_small,
-                                 anchor="w", justify="left", wraplength=218)
-        self.hint_lbl.pack(fill="x", pady=(10, 0))
-        tk.Frame(w, bg=BORDER, width=1).pack(side="left", fill="y")
+        self.hint_lbl = tk.Label(foot, text=_t("brain_hotkey_hint", hotkey=_brain_hotkey()), bg=SIDEBAR, fg=TEXT_FAINT,
+                                 font=self.f_small, anchor="w", justify="left", wraplength=self.side_w - px(32))
+        self.hint_lbl.pack(fill="x", pady=(px(10), 0))
+        self._build_splitter()
 
         # ---- main column ----
         main = tk.Frame(w, bg=BG)
         main.pack(side="left", fill="both", expand=True)
         self.main = main
-        top = tk.Frame(main, bg=BG, height=56)
+        top = tk.Frame(main, bg=BG, height=px(56))
         top.pack(fill="x")
         top.pack_propagate(False)
         self.title_lbl = tk.Label(top, text="", bg=BG, fg=TEXT, font=self.f_title, anchor="w")
-        self.title_lbl.pack(side="left", padx=(24, 10))
-        self.chip = tk.Canvas(top, height=24, width=110, bg=BG, highlightthickness=0)
+        self.title_lbl.pack(side="left", padx=(px(24), px(10)))
+        self.chip = tk.Canvas(top, height=px(24), width=px(110), bg=BG, highlightthickness=0)
         self.chip.pack(side="left")
         self.stop_btn = self._pill_button(top, "■  " + _t("brain_stop"), self._stop)
         self.meta_lbl = tk.Label(top, text="", bg=BG, fg=TEXT_FAINT, font=self.f_small)
-        self.meta_lbl.pack(side="right", padx=(0, 20))
-        tk.Frame(main, bg=BORDER, height=1).pack(fill="x")
+        self.meta_lbl.pack(side="right", padx=(0, px(20)))
+        tk.Frame(main, bg=BORDER, height=max(1, px(1))).pack(fill="x")
 
         # composer (packed first at the bottom so the transcript takes the rest)
-        self.composer = tk.Canvas(main, bg=BG, highlightthickness=0, height=118)
+        self.composer = tk.Canvas(main, bg=BG, highlightthickness=0, height=px(118))
         self.composer.pack(side="bottom", fill="x")
-        self.input = tk.Text(self.composer, bg=SURFACE, fg=TEXT, insertbackground=TEXT, relief="flat", bd=0,
-                             highlightthickness=0, font=self.f_body, wrap="word", height=3, undo=True,
-                             selectbackground=ACCENT, selectforeground="#ffffff", padx=2, pady=2)
+        # The caret: a 2 px violet bar that blinks while the field has focus, so it is clear typing goes here.
+        self.input = tk.Text(self.composer, bg=SURFACE, fg=TEXT, insertbackground=VIOLET, insertwidth=max(2, px(2)),
+                             insertontime=550, insertofftime=450, relief="flat", bd=0, highlightthickness=0,
+                             font=self.f_body, wrap="word", height=3, undo=True, cursor="xterm",
+                             selectbackground=ACCENT, selectforeground="#ffffff", inactiveselectbackground=SURFACE,
+                             padx=px(2), pady=px(2))
         self.input_win = self.composer.create_window(0, 0, anchor="nw", window=self.input)
-        self.placeholder = tk.Label(self.composer, text="", bg=SURFACE, fg=TEXT_FAINT, font=self.f_body, anchor="w")
+        # The hint over an empty field: a plain label (never part of the text, so it cannot be selected or
+        # copied). It starts right of the caret and disappears with the first typed character.
+        self.placeholder = tk.Label(self.composer, text="", bg=SURFACE, fg=TEXT_FAINT, font=self.f_body, anchor="w",
+                                    padx=0, pady=0, bd=0, cursor="xterm")
         self.placeholder_win = self.composer.create_window(0, 0, anchor="nw", window=self.placeholder)
-        self.placeholder.bind("<Button-1>", lambda _e: self.input.focus_set())
+        self.placeholder.bind("<Button-1>", self._focus_input)
         self.composer.bind("<Configure>", lambda _e: self._draw_composer())
         self.composer.tag_bind("send", "<Button-1>", lambda _e: self._send())
         self.composer.tag_bind("send", "<Enter>", lambda _e: self.composer.configure(cursor="hand2"))
         self.composer.tag_bind("send", "<Leave>", lambda _e: self.composer.configure(cursor=""))
         self.input.bind("<Return>", self._on_return)
-        self.input.bind("<KeyRelease>", lambda _e: self._update_placeholder())
+        self.input.bind("<KeyPress>", lambda _e: self.input.after_idle(self._update_placeholder), "+")
+        self.input.bind("<<Modified>>", self._on_modified)
+        self.input.bind("<<Selection>>", self._no_empty_selection)
+        self.input.bind("<B1-Motion>", lambda _e: "break" if self._input_empty() else None)
+        self.input.bind("<Double-Button-1>", lambda _e: "break" if self._input_empty() else None)
         self.input.bind("<FocusIn>", lambda _e: self._draw_composer())
         self.input.bind("<FocusOut>", lambda _e: self._draw_composer())
         self._enable_clipboard(self.input)
@@ -365,11 +529,11 @@ class BrainConsole:
         body = tk.Frame(main, bg=BG)
         body.pack(fill="both", expand=True)
         self.text = tk.Text(body, bg=BG, fg=TEXT, relief="flat", bd=0, highlightthickness=0, wrap="word",
-                            font=self.f_body, cursor="arrow", padx=0, pady=18, spacing1=2, spacing3=2,
+                            font=self.f_body, cursor="arrow", padx=0, pady=px(18), spacing1=px(2), spacing3=px(2),
                             selectbackground=ACCENT, selectforeground="#ffffff", insertwidth=0)
-        self.scroll = SlimScrollbar(body, self.text.yview)
+        self.scroll = SlimScrollbar(body, self.text.yview, scale=self.s)
         self.text.configure(yscrollcommand=self.scroll.set)
-        self.scroll.pack(side="right", fill="y", padx=(0, 4))
+        self.scroll.pack(side="right", fill="y", padx=(0, px(4)))
         self.text.pack(side="left", fill="both", expand=True)
         self.text.bind("<Key>", self._readonly_key)
         self.text.bind("<Configure>", lambda _e: self._apply_margins())
@@ -378,46 +542,159 @@ class BrainConsole:
         self.empty = tk.Frame(body, bg=BG)       # the "new chat" welcome, placed over the transcript
         self._build_empty()
 
+    # ---- the splitter between the sidebar and the chat: drag to resize, click to collapse/expand ----
+    SIDE_MIN, SIDE_MAX, MAIN_MIN = 190, 460, 440
+
+    def _build_splitter(self):
+        px = self.px
+        self.splitter = tk.Frame(self.win, bg=BG, width=px(7), cursor="sb_h_double_arrow")
+        self.splitter.pack(side="left", fill="y")
+        self.splitter.pack_propagate(False)
+        self.split_line = tk.Frame(self.splitter, bg=BORDER, width=max(1, px(1)))
+        self.split_line.pack(side="left", fill="y")
+        self._split_drag = None
+        self._split_tip = None
+        self._split_tip_job = None
+        for widget in (self.splitter, self.split_line):
+            widget.bind("<Enter>", self._split_enter)
+            widget.bind("<Leave>", self._split_leave)
+            widget.bind("<ButtonPress-1>", self._split_press)
+            widget.bind("<B1-Motion>", self._split_motion)
+            widget.bind("<ButtonRelease-1>", self._split_release)
+
+    def _split_enter(self, _e=None):
+        self.split_line.configure(bg=ACCENT, width=max(2, self.px(2)))
+        if self._split_tip_job is None and self._split_tip is None:
+            self._split_tip_job = self.win.after(600, self._split_show_tip)
+
+    def _split_leave(self, _e=None):
+        if self._split_drag is None:
+            self.split_line.configure(bg=BORDER, width=max(1, self.px(1)))
+        self._split_hide_tip()
+
+    def _split_show_tip(self):
+        self._split_tip_job = None
+        try:
+            x, y = self.win.winfo_pointerxy()
+            tip = tk.Toplevel(self.win)
+            tip.wm_overrideredirect(True)
+            tip.attributes("-topmost", True)
+            tk.Label(tip, text=_t("brain_resize_tip"), bg=SURFACE_HI, fg=TEXT, font=self.f_small,
+                     padx=self.px(10), pady=self.px(5)).pack()
+            tip.geometry(f"+{x + self.px(14)}+{y + self.px(12)}")
+            self._split_tip = tip
+        except tk.TclError:
+            self._split_tip = None
+
+    def _split_hide_tip(self):
+        if self._split_tip_job is not None:
+            try:
+                self.win.after_cancel(self._split_tip_job)
+            except tk.TclError:
+                pass
+            self._split_tip_job = None
+        if self._split_tip is not None:
+            try:
+                self._split_tip.destroy()
+            except tk.TclError:
+                pass
+            self._split_tip = None
+
+    def _split_press(self, e):
+        self._split_hide_tip()
+        self._split_drag = (e.x_root, self.side_w if self.side_open else 0, False)
+
+    def _split_motion(self, e):
+        if self._split_drag is None:
+            return
+        x0, start, moved = self._split_drag
+        dx = e.x_root - x0
+        if not moved and abs(dx) < self.px(4):
+            return
+        self._split_drag = (x0, start, True)
+        width = start + dx
+        if width < self.px(self.SIDE_MIN) * 0.6:
+            self._set_side(None)               # dragged far left: collapse, like the Claude app
+            return
+        limit = max(self.px(self.SIDE_MIN), min(self.px(self.SIDE_MAX),
+                                                self.win.winfo_width() - self.px(self.MAIN_MIN)))
+        self._set_side(max(self.px(self.SIDE_MIN), min(limit, width)))
+
+    def _split_release(self, _e=None):
+        drag, self._split_drag = self._split_drag, None
+        if drag is not None and not drag[2]:
+            self._set_side(None if self.side_open else self.side_w)    # a click: collapse / expand
+        self.split_line.configure(bg=BORDER, width=max(1, self.px(1)))
+
+    def _set_side(self, width):
+        """width: the sidebar's new width in physical px, or None to collapse it."""
+        if width is None:
+            if self.side_open:
+                self.side.pack_forget()
+                self.side_open = False
+            return
+        width = int(width)
+        changed = width != self.side_w
+        self.side_w = width
+        self.side.configure(width=width)
+        if not self.side_open:
+            self.side.pack(side="left", fill="y", before=self.splitter)
+            self.side_open = True
+            changed = True
+        if changed:
+            wrap = max(self.px(80), width - self.px(32))
+            self.provider_lbl.configure(wraplength=wrap)
+            self.hint_lbl.configure(wraplength=wrap)
+            self.list_sig = None               # re-ellipsize the session titles for the new width
+
     def _side_button(self, master, text, command, primary=False):
         bg, hover = (SURFACE_HI, BORDER_HI) if primary else (SIDEBAR, SURFACE)
-        lbl = tk.Label(master, text=text, bg=bg, fg=TEXT, font=self.f_body, anchor="w", padx=12, pady=7,
-                       cursor="hand2")
+        lbl = tk.Label(master, text=text, bg=bg, fg=TEXT, font=self.f_body, anchor="w", padx=self.px(12),
+                       pady=self.px(7), cursor="hand2")
         lbl.bind("<Enter>", lambda _e: lbl.configure(bg=hover))
         lbl.bind("<Leave>", lambda _e: lbl.configure(bg=bg))
         lbl.bind("<Button-1>", lambda _e: command())
         return lbl
 
     def _pill_button(self, master, text, command):
-        lbl = tk.Label(master, text=text, bg=SURFACE_HI, fg=TEXT, font=self.f_small, padx=12, pady=4, cursor="hand2")
+        lbl = tk.Label(master, text=text, bg=SURFACE_HI, fg=TEXT, font=self.f_small, padx=self.px(12),
+                       pady=self.px(4), cursor="hand2")
         lbl.bind("<Enter>", lambda _e: lbl.configure(bg=BORDER_HI))
         lbl.bind("<Leave>", lambda _e: lbl.configure(bg=SURFACE_HI))
         lbl.bind("<Button-1>", lambda _e: command())
         return lbl
 
     def _build_empty(self):
+        px = self.px
         box = tk.Frame(self.empty, bg=BG)
         box.place(relx=0.5, rely=0.42, anchor="center")
-        star = tk.Canvas(box, width=56, height=56, bg=BG, highlightthickness=0)
-        star.pack()
-        self._sparkle(star, 28, 28, 22, VIOLET)
-        tk.Label(box, text=_t("brain_empty_title"), bg=BG, fg=TEXT, font=(self.f_title[0], 17, "bold")).pack(pady=(12, 4))
-        self.empty_sub = tk.Label(box, text="", bg=BG, fg=TEXT_DIM, font=self.f_body, wraplength=460,
+        d = px(60)
+        star_img = self._photo(("sparkle", d), lambda: sparkle_image(d, VIOLET, BG))
+        if star_img is not None:
+            tk.Label(box, image=star_img, bg=BG, bd=0).pack()
+        else:
+            star = tk.Canvas(box, width=d, height=d, bg=BG, highlightthickness=0)
+            star.pack()
+            self._sparkle(star, d / 2, d / 2, d * 0.4, VIOLET)
+        tk.Label(box, text=_t("brain_empty_title"), bg=BG, fg=TEXT,
+                 font=(self.f_title[0], 17, "bold")).pack(pady=(px(12), px(4)))
+        self.empty_sub = tk.Label(box, text="", bg=BG, fg=TEXT_DIM, font=self.f_body, wraplength=px(460),
                                   justify="center")
         self.empty_sub.pack()
         chips = tk.Frame(box, bg=BG)
-        chips.pack(pady=(18, 0))
+        chips.pack(pady=(px(18), 0))
         for key in ("brain_suggest_1", "brain_suggest_2", "brain_suggest_3"):
             text = _t(key)
-            chip = tk.Label(chips, text=text, bg=SURFACE, fg=TEXT_DIM, font=self.f_small, padx=12, pady=6,
+            chip = tk.Label(chips, text=text, bg=SURFACE, fg=TEXT_DIM, font=self.f_small, padx=px(12), pady=px(6),
                             cursor="hand2")
-            chip.pack(side="left", padx=4)
+            chip.pack(side="left", padx=px(4))
             chip.bind("<Enter>", lambda _e, c=chip: c.configure(bg=SURFACE_HI, fg=TEXT))
             chip.bind("<Leave>", lambda _e, c=chip: c.configure(bg=SURFACE, fg=TEXT_DIM))
             chip.bind("<Button-1>", lambda _e, t=text: self._prefill(t))
 
     @staticmethod
     def _sparkle(canvas, cx, cy, r, color):
-        """The second brain's mark: a four-point star (the same one as on the panel button)."""
+        """Fallback without Pillow: the four-point star as a plain polygon."""
         k = r * 0.22
         pts = [cx, cy - r, cx + k, cy - k, cx + r, cy, cx + k, cy + k, cx, cy + r, cx - k, cy + k, cx - r, cy,
                cx - k, cy - k]
@@ -425,29 +702,30 @@ class BrainConsole:
 
     def _tags(self):
         t = self.text
-        t.tag_configure("user", background=SURFACE, foreground=TEXT, spacing1=10, spacing3=10,
+        px = self.px
+        t.tag_configure("user", background=SURFACE, foreground=TEXT, spacing1=px(10), spacing3=px(10),
                         lmargincolor=BG, rmargincolor=BG)
-        t.tag_configure("user_label", foreground=TEXT_FAINT, font=(self.f_small[0], 8, "bold"), spacing1=14)
-        t.tag_configure("assistant", foreground=TEXT, spacing1=4, spacing3=4)
+        t.tag_configure("user_label", foreground=TEXT_FAINT, font=(self.f_small[0], 8, "bold"), spacing1=px(14))
+        t.tag_configure("assistant", foreground=TEXT, spacing1=px(4), spacing3=px(4))
         t.tag_configure("bold", font=self.f_bold)
-        t.tag_configure("h", font=self.f_h, spacing1=10, spacing3=4)
+        t.tag_configure("h", font=self.f_h, spacing1=px(10), spacing3=px(4))
         t.tag_configure("code", font=self.f_mono, foreground="#d8d8f0", background=SURFACE)
         t.tag_configure("codeblock", font=self.f_mono, foreground="#d8d8f0", background=CODE_BG, spacing1=0,
                         spacing3=0, lmargincolor=BG, rmargincolor=BG)
-        t.tag_configure("thinking", foreground=TEXT_FAINT, font=(self.f_body[0], 10, "italic"), spacing3=6)
-        t.tag_configure("think_label", foreground=TEXT_FAINT, font=(self.f_small[0], 9, "bold"), spacing1=8)
-        t.tag_configure("tool", foreground=TEXT, font=self.f_mono, spacing1=8)
+        t.tag_configure("thinking", foreground=TEXT_FAINT, font=(self.f_body[0], 10, "italic"), spacing3=px(6))
+        t.tag_configure("think_label", foreground=TEXT_FAINT, font=(self.f_small[0], 9, "bold"), spacing1=px(8))
+        t.tag_configure("tool", foreground=TEXT, font=self.f_mono, spacing1=px(8))
         t.tag_configure("tool_dot", foreground=VIOLET, font=self.f_mono)
         t.tag_configure("tool_dot_ok", foreground=GREEN, font=self.f_mono)
         t.tag_configure("tool_dot_err", foreground=RED, font=self.f_mono)
         t.tag_configure("tool_name", foreground=TEXT, font=(self.f_mono[0], 10, "bold"))
-        t.tag_configure("tool_out", foreground=TEXT_DIM, font=self.f_mono_small, spacing3=2)
-        t.tag_configure("tool_err", foreground="#ff8a80", font=self.f_mono_small, spacing3=2)
-        t.tag_configure("system", foreground=TEXT_FAINT, font=self.f_small, spacing1=2, spacing3=8)
-        t.tag_configure("error", foreground=RED, spacing1=6, spacing3=6)
-        t.tag_configure("done", foreground=GREEN, font=self.f_small, spacing1=12, spacing3=14)
-        t.tag_configure("failed", foreground=RED, font=self.f_small, spacing1=12, spacing3=14)
-        t.tag_configure("pending", foreground=TEXT_FAINT, font=self.f_small, spacing1=10)
+        t.tag_configure("tool_out", foreground=TEXT_DIM, font=self.f_mono_small, spacing3=px(2))
+        t.tag_configure("tool_err", foreground="#ff8a80", font=self.f_mono_small, spacing3=px(2))
+        t.tag_configure("system", foreground=TEXT_FAINT, font=self.f_small, spacing1=px(2), spacing3=px(8))
+        t.tag_configure("error", foreground=RED, spacing1=px(6), spacing3=px(6))
+        t.tag_configure("done", foreground=GREEN, font=self.f_small, spacing1=px(12), spacing3=px(14))
+        t.tag_configure("failed", foreground=RED, font=self.f_small, spacing1=px(12), spacing3=px(14))
+        t.tag_configure("pending", foreground=TEXT_FAINT, font=self.f_small, spacing1=px(10))
         self._apply_margins()
 
     def _apply_margins(self):
@@ -455,43 +733,59 @@ class BrainConsole:
             width = self.text.winfo_width()
         except tk.TclError:
             return
-        side = max(28, (width - COLUMN) // 2)
+        px = self.px
+        side = max(px(28), (width - px(COLUMN)) // 2)
         t = self.text
         for tag in ("assistant", "h", "thinking", "think_label", "tool", "system", "error", "done", "failed",
                     "pending", "user_label"):
             t.tag_configure(tag, lmargin1=side, lmargin2=side, rmargin=side)
-        t.tag_configure("bullet", lmargin1=side, lmargin2=side + 18, rmargin=side)
-        t.tag_configure("tool_out", lmargin1=side + 22, lmargin2=side + 40, rmargin=side)
-        t.tag_configure("tool_err", lmargin1=side + 22, lmargin2=side + 40, rmargin=side)
-        t.tag_configure("user", lmargin1=side + 16, lmargin2=side + 16, rmargin=side + 16)
-        t.tag_configure("codeblock", lmargin1=side + 14, lmargin2=side + 14, rmargin=side)
+        t.tag_configure("bullet", lmargin1=side, lmargin2=side + px(18), rmargin=side)
+        t.tag_configure("tool_out", lmargin1=side + px(22), lmargin2=side + px(40), rmargin=side)
+        t.tag_configure("tool_err", lmargin1=side + px(22), lmargin2=side + px(40), rmargin=side)
+        t.tag_configure("user", lmargin1=side + px(16), lmargin2=side + px(16), rmargin=side + px(16))
+        t.tag_configure("codeblock", lmargin1=side + px(14), lmargin2=side + px(14), rmargin=side)
         self._draw_composer()
 
     def _draw_composer(self):
         c = self.composer
+        px = self.px
         c.delete("bg")
         c.delete("send")
-        width = max(200, c.winfo_width())
-        side = max(28, (width - COLUMN) // 2)
-        x0, x1, y0, y1 = side - 8, width - side + 8, 10, 104
-        focus = self.win.focus_get() is self.input if self.win.winfo_exists() else False
-        round_rect(c, x0, y0, x1, y1, 18, fill=SURFACE, outline=BORDER_HI if focus else BORDER, width=1, tags="bg")
+        width = max(px(200), c.winfo_width())
+        side = max(px(28), (width - px(COLUMN)) // 2)
+        x0, x1, y0, y1 = side - px(8), width - side + px(8), px(10), px(104)
+        try:
+            focus = self.win.focus_get() is self.input
+        except (tk.TclError, KeyError):
+            focus = False
+        edge = BORDER_HI if focus else BORDER
+        bw, bh = x1 - x0, y1 - y0
+        box = self._photo(("box", bw, bh, edge), lambda: box_image(bw, bh, px(18), SURFACE, edge, BG, px(1)))
+        if box is not None:
+            c.create_image(x0, y0, image=box, anchor="nw", tags="bg")
+        else:
+            round_rect(c, x0, y0, x1, y1, px(18), fill=SURFACE, outline=edge, width=1, tags="bg")
         c.tag_lower("bg")
-        c.coords(self.input_win, x0 + 16, y0 + 12)
-        c.itemconfigure(self.input_win, width=x1 - x0 - 72, height=y1 - y0 - 40)
-        c.coords(self.placeholder_win, x0 + 18, y0 + 13)
+        tx, ty = x0 + px(16), y0 + px(12)
+        c.coords(self.input_win, tx, ty)
+        c.itemconfigure(self.input_win, width=bw - px(72), height=bh - px(44))
+        # Right of the caret (padx + caret width + a gap): the caret stays visible over an empty field.
+        c.coords(self.placeholder_win, tx + px(2) + max(2, px(2)) + px(4), ty + px(2))
         # send button
-        has_text = bool(self.input.get("1.0", "end").strip())
-        bx, by, r = x1 - 26, y1 - 24, 15
-        fill = ACCENT if has_text and not self.sending else SURFACE_HI
-        c.create_oval(bx - r, by - r, bx + r, by + r, fill=fill, outline="", tags="send")
-        col = "#ffffff" if has_text else TEXT_FAINT
-        c.create_line(bx, by + 6, bx, by - 6, fill=col, width=2, capstyle="round", tags="send")
-        c.create_line(bx - 5, by - 1, bx, by - 6, bx + 5, by - 1, fill=col, width=2, capstyle="round",
-                      joinstyle="round", tags="send")
-        # under the input: which brain answers, and the Enter hint
-        c.create_text(x0 + 18, y1 - 22, text=self._composer_caption(), anchor="w", fill=TEXT_FAINT,
-                      font=self.f_small, tags="bg")
+        active = bool(self.input.get("1.0", "end").strip()) and not self.sending
+        d = px(30)
+        bx, by = x1 - px(26), y1 - px(24)
+        send = self._photo(("send", d, active), lambda: send_image(d, active, SURFACE))
+        if send is not None:
+            c.create_image(bx, by, image=send, anchor="center", tags="send")
+        else:
+            r = d / 2
+            c.create_oval(bx - r, by - r, bx + r, by + r, fill=ACCENT if active else SURFACE_HI, outline="",
+                          tags="send")
+        # under the input: which brain answers, and the Enter hint — cut to the space left of the button
+        cap_x = x0 + px(18)
+        caption = self._fit(self._composer_caption(), self.f_small, max(px(40), bx - d // 2 - px(14) - cap_x))
+        c.create_text(cap_x, y1 - px(22), text=caption, anchor="w", fill=TEXT_FAINT, font=self.f_small, tags="bg")
 
     def _composer_caption(self) -> str:
         job = self._job()
@@ -539,7 +833,7 @@ class BrainConsole:
         if sig != self.list_sig:
             self.list_sig = sig
             self._render_list(jobs)
-        self._draw_lamp(self.side_lamp, 7, 7, lamp_state(), SIDEBAR)
+        self._set_lamp(lamp_state())
         self.provider_lbl.configure(text=status.label + ("" if status.ready else "  ·  " + _t("brain_not_ready")))
         job = self._job()
         if self.selected is not None and job is None:
@@ -556,13 +850,22 @@ class BrainConsole:
                                              who=status.label or "—"))
         else:
             self.empty.place_forget()
-            self.title_lbl.configure(text=self._fit(job.title, self.f_title, max(200, self.main.winfo_width() - 420)))
             self._draw_chip(job.state)
             if job.active:
-                self.stop_btn.pack(side="right", padx=(0, 16))
+                self.stop_btn.pack(side="right", padx=(0, self.px(16)))
             else:
                 self.stop_btn.pack_forget()
-            self.meta_lbl.configure(text=self._meta_text(job))
+            # The header shares one row: the title gets what the chip, Stop and the meta leave (pack squeezed
+            # the Stop button to "Stop…" under a long title). On a narrow window the model name goes first.
+            px = self.px
+            reserve = px(24 + 10 + 20 + 12) + int(self.chip.cget("width")) + (
+                self.stop_btn.winfo_reqwidth() + px(16) if job.active else 0)
+            meta = self._meta_text(job)
+            if self.main.winfo_width() - reserve - self._measure(meta, self.f_small) < px(220):
+                meta = self._meta_text(job, with_model=False)
+            self.meta_lbl.configure(text=meta)
+            room = self.main.winfo_width() - reserve - self._measure(meta, self.f_small)
+            self.title_lbl.configure(text=self._fit(job.title, self.f_title, max(px(120), room)))
             if job.version != self.rendered_version:
                 self._render_events(job)
         claude_here = (job.kind == "claude") if job is not None else status.provider == "claude"
@@ -574,9 +877,18 @@ class BrainConsole:
         self._update_placeholder()
         self._draw_composer()
 
-    def _meta_text(self, job) -> str:
+    def _measure(self, text: str, font) -> int:
+        try:
+            f = self._fonts.get(font)
+            if f is None:
+                f = self._fonts[font] = tkfont.Font(root=self.win, font=font)
+            return int(f.measure(text))
+        except Exception:
+            return len(text) * self.px(7)
+
+    def _meta_text(self, job, with_model: bool = True) -> str:
         parts = []
-        if job.meta.get("model"):
+        if with_model and job.meta.get("model"):
             parts.append(str(job.meta["model"]))
         if job.started:
             parts.append(_duration(job.elapsed()))
@@ -590,40 +902,67 @@ class BrainConsole:
         c.delete("all")
         color = STATE_COLORS.get(state, TEXT_FAINT)
         text = _t("brain_state_" + state)
-        width = int(self.chip.tk.call("font", "measure", self.f_small, text)) + 30
-        c.configure(width=width)
-        round_rect(c, 1, 2, width - 1, 22, 10, fill=SURFACE_HI, outline="")
-        c.create_oval(10, 8, 18, 16, fill=color, outline="")
-        c.create_text(23, 12, text=text, anchor="w", fill=TEXT_DIM, font=self.f_small)
+        px = self.px
+        h = px(24)
+        width = int(self.chip.tk.call("font", "measure", self.f_small, text)) + px(32)
+        c.configure(width=width, height=h)
+        pill = self._photo(("chip", width, h), lambda: box_image(width, h - px(2), (h - px(2)) // 2, SURFACE_HI,
+                                                                 SURFACE_HI, BG))
+        if pill is not None:
+            c.create_image(0, px(1), image=pill, anchor="nw")
+        else:
+            round_rect(c, 1, 2, width - 1, h - 2, h / 2 - 2, fill=SURFACE_HI, outline="")
+        dot = self._dot(px(8), color, SURFACE_HI)
+        if dot is not None:
+            c.create_image(px(14), h // 2, image=dot, anchor="center")
+        else:
+            c.create_oval(px(10), h / 2 - px(4), px(18), h / 2 + px(4), fill=color, outline="")
+        c.create_text(px(24), h // 2, text=text, anchor="w", fill=TEXT_DIM, font=self.f_small)
 
-    @staticmethod
-    def _draw_lamp(canvas, cx, cy, state, bg):
-        canvas.delete("all")
+    def _set_lamp(self, state: str):
+        """The sidebar's status lamp: green ready, violet breathing while working, amber queued, red failed."""
         color = {"working": VIOLET, "queued": AMBER, "failed": RED, "ready": GREEN}.get(state, "#6e6e73")
+        glow = 0.0
         if state == "working":
-            k = 0.5 + 0.5 * abs(((time.time() * 1.2) % 2) - 1)
-            g = 5 + 2 * k
-            canvas.create_oval(cx - g, cy - g, cx + g, cy + g, fill=_blend(bg, color, 0.3), outline="")
-        canvas.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill=color, outline="")
+            glow = round((0.5 + 0.5 * abs(((time.time() * 1.2) % 2) - 1)) * 8) / 8
+        elif state == "ready":
+            glow = 0.4
+        d = self.px(18)
+        key = ("lamp", d, color, glow)
+        if key == self._lamp_key:
+            return
+        img = self._photo(key, lambda: lamp_image(d, color, SIDEBAR, glow))
+        if img is not None:
+            self.side_lamp.configure(image=img)
+        else:
+            self.side_lamp.configure(text="●", fg=color, font=self.f_body)
+        self._lamp_key = key
 
     def _render_list(self, jobs):
         for child in self.list_frame.winfo_children():
             child.destroy()
+        px = self.px
         if not jobs:
             tk.Label(self.list_frame, text=_t("brain_no_sessions"), bg=SIDEBAR, fg=TEXT_FAINT, font=self.f_small,
-                     anchor="w", justify="left", wraplength=210).pack(fill="x", padx=10, pady=4)
+                     anchor="w", justify="left", wraplength=max(px(80), self.side_w - px(40))).pack(
+                fill="x", padx=px(10), pady=px(4))
             return
         for job in reversed(jobs[-30:]):
             selected = job.id == self.selected
             bg = SURFACE_HI if selected else SIDEBAR
             row = tk.Frame(self.list_frame, bg=bg, cursor="hand2")
             row.pack(fill="x", pady=1)
-            dot = tk.Canvas(row, width=10, height=10, bg=bg, highlightthickness=0)
-            dot.create_oval(1, 1, 9, 9, fill=STATE_COLORS.get(job.state, TEXT_FAINT), outline="")
-            dot.pack(side="left", padx=(10, 8), pady=(0, 0))
+            color = STATE_COLORS.get(job.state, TEXT_FAINT)
+            d = px(9)
+            dot_img = self._dot(d, color, bg)
+            if dot_img is not None:
+                dot = tk.Label(row, image=dot_img, bg=bg, bd=0)
+            else:
+                dot = tk.Label(row, text="●", fg=color, bg=bg, font=self.f_small)
+            dot.pack(side="left", padx=(px(10), px(8)))
             texts = tk.Frame(row, bg=bg)
-            texts.pack(side="left", fill="x", expand=True, pady=6)
-            title = self._fit(job.title, self.f_body, 196)
+            texts.pack(side="left", fill="x", expand=True, pady=px(6))
+            title = self._fit(job.title, self.f_body, max(px(60), self.side_w - px(54)))
             t1 = tk.Label(texts, text=title, bg=bg, fg=TEXT if selected else "#cfcfd6", font=self.f_body, anchor="w")
             t1.pack(fill="x")
             who = "Claude" if job.kind == "claude" else "OpenRouter"
@@ -632,11 +971,19 @@ class BrainConsole:
             t2 = tk.Label(texts, text=sub, bg=bg, fg=TEXT_FAINT, font=self.f_small, anchor="w")
             t2.pack(fill="x")
             widgets = (row, dot, texts, t1, t2)
+
+            def paint(new_bg, ws=widgets, dot=dot, d=d, color=color):
+                for x in ws:
+                    x.configure(bg=new_bg)
+                img = self._dot(d, color, new_bg)
+                if img is not None:
+                    dot.configure(image=img)
+
             for wdg in widgets:
                 wdg.bind("<Button-1>", lambda _e, i=job.id: self.select(i))
                 if not selected:
-                    wdg.bind("<Enter>", lambda _e, ws=widgets: [x.configure(bg=SURFACE) for x in ws])
-                    wdg.bind("<Leave>", lambda _e, ws=widgets: [x.configure(bg=SIDEBAR) for x in ws])
+                    wdg.bind("<Enter>", lambda _e, p=paint: p(SURFACE))
+                    wdg.bind("<Leave>", lambda _e, p=paint: p(SIDEBAR))
 
     def _fit(self, text: str, font, px: int) -> str:
         """Ellipsize by real pixel width (titles of any script fit the sidebar)."""
@@ -859,8 +1206,30 @@ class BrainConsole:
             self._flash(_t("brain_cli_unavailable"))
 
     # ------------------------------------------------------------------ input helpers
+    def _input_empty(self) -> bool:
+        return self.input.get("1.0", "end-1c") == ""
+
+    def _focus_input(self, _e=None):
+        self.input.focus_set()
+        self.input.mark_set("insert", "end-1c")
+        return "break"
+
+    def _on_modified(self, _e=None):
+        """Any change of the text (a typed key, paste, undo, delete): the hint hides/returns at once."""
+        try:
+            self.input.edit_modified(False)
+        except tk.TclError:
+            return
+        self._update_placeholder()
+        self._draw_composer()
+
+    def _no_empty_selection(self, _e=None):
+        """An empty field has nothing to select: Tk would paint its line end blue on a drag."""
+        if self._input_empty() and self.input.tag_ranges("sel"):
+            self.input.tag_remove("sel", "1.0", "end")
+
     def _update_placeholder(self):
-        empty = not self.input.get("1.0", "end").strip()
+        empty = self._input_empty()
         job = self._job()
         if job is None:
             key = "brain_placeholder_new"
@@ -896,7 +1265,8 @@ class BrainConsole:
                 widget.event_generate(action)
                 return "break"
             if e.keycode == 65:
-                widget.tag_add("sel", "1.0", "end")
+                if widget.get("1.0", "end-1c"):
+                    widget.tag_add("sel", "1.0", "end-1c")
                 return "break"
             return None
         widget.bind("<Control-KeyPress>", on_ctrl)

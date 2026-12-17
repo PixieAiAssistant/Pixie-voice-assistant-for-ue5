@@ -311,7 +311,157 @@ def option_menu(master, **kwargs) -> ctk.CTkOptionMenu:
     kwargs.setdefault("dynamic_resizing", False)
     kwargs.setdefault("font", FONT_BODY)
     kwargs.setdefault("dropdown_font", FONT_BODY)
-    return ctk.CTkOptionMenu(master, corner_radius=10, **kwargs)
+    return _PopupOptionMenu(master, corner_radius=10, **kwargs)
+
+
+class _PopupOptionMenu(ctk.CTkOptionMenu):
+    """CTkOptionMenu whose list is Pixie's own popup instead of the native Win32 menu.
+
+    The native menu (CTk's DropdownMenu is a tk.Menu) had a white system border, square corners and
+    edge-to-edge rows. This popup is a rounded card in the theme's colours: rows with hover, the current
+    value highlighted, a scrolled list when there are many values, and it closes on Esc, a
+    click outside, or when the window moves.
+    """
+
+    MAX_ROWS = 9
+    ROW_H = 32
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._popup = None
+        self._popup_closed_at = 0.0
+
+    # CTk calls these two on a click
+    def _clicked(self, event=0):
+        import time
+        if self._popup is not None:
+            self._close_popup()
+            return
+        if time.monotonic() - self._popup_closed_at < 0.25:
+            return              # this click is the one that just closed the list (focus left it)
+        if self._state is not tk.DISABLED and len(self._values) > 0:
+            self._open_dropdown_menu()
+
+    def _open_dropdown_menu(self):
+        try:
+            self._show_popup()
+        except Exception:
+            self._close_popup()
+            super()._open_dropdown_menu()       # never leave the user without a working list
+
+    def _show_popup(self):
+        scale = float(self._get_widget_scaling() or 1.0)
+        dark = ctk.get_appearance_mode() == "Dark"
+        card_bg = "#1f1f23" if dark else "#ffffff"
+        edge = "#34343b" if dark else "#d9d9de"
+        pop = tk.Toplevel(self)
+        pop.withdraw()
+        pop.overrideredirect(True)
+        pop.attributes("-topmost", True)
+        pop.configure(bg=edge)
+        self._popup = pop
+
+        rows = len(self._values)
+        visible = min(rows, self.MAX_ROWS)
+        width_lg = max(int(self.winfo_width() / scale), 120)
+        frame_kw = dict(corner_radius=10, fg_color=card_bg, border_width=0)
+        if rows > self.MAX_ROWS:
+            body = ctk.CTkScrollableFrame(pop, width=width_lg - 20, height=visible * self.ROW_H,
+                                          scrollbar_button_color=COLOR_CONTROL_HOVER,
+                                          scrollbar_button_hover_color=COLOR_BORDER_STRONG, **frame_kw)
+        else:
+            body = ctk.CTkFrame(pop, width=40, height=10, **frame_kw)
+        body.pack(fill="both", expand=True, padx=1, pady=1)
+
+        current = self.get()
+        selected_row = None
+        for value in self._values:
+            chosen = value == current
+            row = ctk.CTkButton(
+                body, text=str(value), anchor="w", height=self.ROW_H - 4, width=40,
+                corner_radius=8, border_width=0, font=FONT_BODY,
+                fg_color=ACCENT_SOFT if chosen else "transparent", hover_color=COLOR_CONTROL_HOVER,
+                text_color=ACCENT_2 if chosen else COLOR_TEXT,
+                command=lambda v=value: self._pick(v))
+            row.pack(fill="x", padx=5, pady=1)
+            if chosen:
+                selected_row = row
+
+        pop.update_idletasks()
+        w = max(self.winfo_width(), pop.winfo_reqwidth())
+        h = pop.winfo_reqheight()
+        x = self.winfo_rootx() + self.winfo_width() - w       # right edges line up (it never sticks out)
+        y = self.winfo_rooty() + self.winfo_height() + round(4 * scale)
+        screen_bottom = self.winfo_vrooty() + self.winfo_screenheight()
+        if y + h > screen_bottom - 8:                       # no room below: open upwards
+            y = self.winfo_rooty() - h - round(4 * scale)
+        x = max(0, min(x, self.winfo_screenwidth() - w - 4))
+        pop.geometry(f"{w}x{h}+{x}+{y}")
+        pop.deiconify()
+        _round_window(pop, edge)
+        if selected_row is not None and rows > self.MAX_ROWS:
+            index = list(self._values).index(current)
+            pop.after(30, lambda: body._parent_canvas.yview_moveto(max(0.0, (index - 2) / rows)))
+        pop.focus_force()
+        pop.bind("<Escape>", lambda _e: self._close_popup())
+        pop.bind("<FocusOut>", self._on_popup_focus_out)
+        top = self.winfo_toplevel()
+        self._move_bind = top.bind("<Configure>", lambda _e: self._close_popup(), "+")
+
+    def _on_popup_focus_out(self, _event=None):
+        # Focus moves between the popup's own widgets too: close only when it left the popup.
+        def check():
+            pop = self._popup
+            if pop is None:
+                return
+            try:
+                focus = pop.focus_get()
+            except (KeyError, tk.TclError):
+                focus = None
+            if focus is None or str(focus) != str(pop) and not str(focus).startswith(str(pop) + "."):
+                self._close_popup()
+        self.after(10, check)
+
+    def _pick(self, value):
+        self._close_popup()
+        self._dropdown_callback(value)
+
+    def _close_popup(self):
+        import time
+        pop, self._popup = self._popup, None
+        if pop is None:
+            return
+        self._popup_closed_at = time.monotonic()
+        try:
+            bind_id = getattr(self, "_move_bind", None)
+            if bind_id:
+                self.winfo_toplevel().unbind("<Configure>", bind_id)
+        except tk.TclError:
+            pass
+        self._move_bind = None
+        try:
+            pop.destroy()
+        except tk.TclError:
+            pass
+
+    def destroy(self):
+        self._close_popup()
+        super().destroy()
+
+
+def _round_window(win, border_hex: str) -> None:
+    """Windows 11: native rounded corners and a 1 px border colour for a borderless popup (no-op elsewhere)."""
+    try:
+        import ctypes
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+        pref = ctypes.c_int(3)          # DWMWCP_ROUNDSMALL
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+        r, g, b = (int(border_hex[i:i + 2], 16) for i in (1, 3, 5))
+        color = ctypes.c_int(r | (g << 8) | (b << 16))
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(color), ctypes.sizeof(color))
+    except Exception:
+        pass
 
 
 class _Segmented(ctk.CTkSegmentedButton):
@@ -350,14 +500,25 @@ class ScrollArea(ctk.CTkScrollableFrame):
     CustomTkinter registers a CTkScrollableFrame for light/dark switches but never repaints its
     canvas, so the area around the content would keep the old theme's colour. This subclass
     recolours it (the frame is transparent: the canvas shows the window background).
-    The scrollbar is invisible until hovered (it takes the background colour).
+    The scrollbar is invisible until hovered (it takes the background colour). scrollbar=False drops it
+    altogether: the column still scrolls with the mouse wheel (the short home screen — a gray bar along the
+    whole window edge looked like a stray line next to the cards).
     """
 
-    def __init__(self, master, **kwargs):
+    def __init__(self, master, scrollbar: bool = True, **kwargs):
+        self._show_scrollbar = scrollbar
         kwargs.setdefault("fg_color", "transparent")
         kwargs.setdefault("scrollbar_button_color", COLOR_BG)
         kwargs.setdefault("scrollbar_button_hover_color", COLOR_CONTROL_HOVER)
         super().__init__(master, **kwargs)
+
+    def _create_grid(self):
+        super()._create_grid()
+        if not getattr(self, "_show_scrollbar", True):
+            try:
+                self._scrollbar.grid_remove()
+            except Exception:
+                pass
 
     def _set_appearance_mode(self, mode_string: str):
         super()._set_appearance_mode(mode_string)

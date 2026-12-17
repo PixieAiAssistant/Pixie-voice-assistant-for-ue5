@@ -14,7 +14,7 @@ Every change it makes can be undone.
 [![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
 [![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
-[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-151)
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-152)
 
 <img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
@@ -134,13 +134,15 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
-## What's new in 1.5.1
+## What's new in 1.5.2
 
-* **Follows the Windows theme:** a new **System** option next to Light and Dark (first-run wizard and Settings). New installs start with it and match the Windows app mode; a theme you already picked stays.
-* **Windows open in the middle of the screen:** the home screen, the wizard and Settings used to appear in the top-left corner. On a small or high-DPI screen (760 px at 150 % on a 1080p laptop) a window is shrunk to fit above the taskbar.
-* **No more text running off the edge:** at 125 % / 150 % Windows scaling wrapped texts were twice scaled and ran past the right side of their cards — fixed everywhere. Also: the status line in the dark capsule wraps instead of being cut off, a long assistant name no longer pushes the Start button out, the update banner and the loading screen fit the window, long microphone/speaker names no longer widen the settings, key/license/path fields stretch with the window, long project paths wrap in the wizard summary.
-* **Update banner at the top:** it used to sit under Exit and scrolled the home screen away from the Start button on launch.
-* **Small things that were missing:** Ctrl+S saves and Esc closes Settings, closing Settings with unsaved changes asks first, Enter activates a license key, Enter is "Next" in the wizard, Esc leaves the Claude/OpenRouter page, a hint on the theme button, the theme in the wizard summary, the Pixie icon on every window (it was Tk's feather), language names without the stray "GB"/"RU" letters, the Settings list repaints when the theme is switched, Back/Next and Save/Close never leave a short window.
+* **Second-brain window on 4K / high-DPI screens:** the window now scales with Windows (200 % and up). Before, the text grew but the message box, chips and margins kept their 100 % size, so the hint under the box ran under the send button and got cut off.
+* **A clearer message box:** a blinking caret shows where you type, the hint text disappears with the first character (also on paste), and an empty box can no longer be "selected" into a blue bar.
+* **Resizable sidebar:** drag the edge between the sessions list and the chat to make it wider or narrower; click it to collapse or expand the sidebar.
+* **Crisp icons:** the send arrow, the status lamp, the sparkle and the session dots are drawn smoothly (antialiased) instead of with jagged edges. A long task title no longer squeezes the Stop button.
+* **A proper drop-down list:** the UE version picker and every list in Settings open Pixie's own rounded popup with hover and the current value highlighted, instead of the plain system menu with a white frame.
+* **Home screen:** no scrollbar along the window edge (the mouse wheel still scrolls); the voice / personality line no longer has an emoji sitting off the text line.
+* **Pixie Pro is cheaper:** $10 / month or $100 / year.
 
 Older releases: [CHANGELOG.md](CHANGELOG.md).
 
