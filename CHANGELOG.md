@@ -2,6 +2,15 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.5.3
+
+* **Drop-down lists open again:** in 1.5.2 the UE version picker and the lists in Settings closed the moment they opened (Windows handed the focus back to the window when the mouse button went up). They now close on a click outside, Esc, moving the window or switching to another app.
+* **The home window fits its content:** no empty band under Exit; it grows when the update banner appears, and a size you set by hand stays. The second-brain card no longer has an empty gap while Claude is being checked.
+* **Starting Pixie shows only the loading card:** a rounded card in the middle of the screen (it can be dragged) instead of a whole window with the card inside; the home window comes back when Pixie is ready.
+* **Light theme:** the Pixie capsule is indigo. The theme button shows a crisp drawn sun / moon instead of blurry font glyphs.
+* **Crisp status dots:** the dot in the Pixie capsule, the second-brain lamp (Claude and OpenRouter) and the wizard's dot are drawn smoothly, with a halo, a rim and a highlight.
+* **Emoji in lists:** personalities like "🎮 Witty Gamer Buddy" show a sharp colour icon level with the text, in the field and in the open list.
+
 ## 1.5.2
 
 * **Second-brain window on 4K / high-DPI screens:** the window now scales with Windows (200 % and up). Before, the text grew but the message box, chips and margins kept their 100 % size, so the hint under the box ran under the send button and got cut off.

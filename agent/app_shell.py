@@ -160,7 +160,8 @@ class Dashboard(ctk.CTk):
         # --- Agent state ---
         self._agent_proc: subprocess.Popen | None = None
         self._agent_pid: int | None = None
-        self._loading: ctk.CTkFrame | None = None
+        self._loading = None                # the loading card (a borderless window) while Pixie starts
+        self._loading_hid_home = False
         self._loading_started = 0.0
         self._loading_wall_start = 0.0
 
@@ -174,6 +175,12 @@ class Dashboard(ctk.CTk):
         theme.bind_shortcut(self, "<Escape>", self._on_escape)
 
         self._build_ui()
+        self._user_resized = False
+        self._fit_size = None               # (w, h) in physical px the window was last fitted to
+        self._fit_job = None
+        tkinter.Misc.bind(self, "<Configure>", self._on_window_configure, "+")
+        tkinter.Misc.bind(self._home, "<Configure>", lambda _e: self._schedule_fit(), "+")
+        self.after(120, self._fit_height)
         self._refresh_agent_state()
         self._refresh_update_banner(fetch_app=True)
         self._sync_openrouter_prices()
@@ -191,6 +198,41 @@ class Dashboard(ctk.CTk):
             openrouter_agent.sync_models()
         except Exception:
             pass        # offline: the model picker keeps the prices of the last successful sync
+
+    # ------------------------------------------------------------------
+    # Window height follows the home column: no empty band under "Exit" (760 px was fixed for the tallest
+    # case). Once the user resizes the window by hand, their size wins.
+    # ------------------------------------------------------------------
+    def _schedule_fit(self):
+        if self._fit_job is None:
+            self._fit_job = self.after(150, self._fit_height)
+
+    def _on_window_configure(self, event):
+        if event.widget is not self or self._fit_size is None:
+            return
+        w, h = int(event.width), int(event.height)
+        if abs(w - self._fit_size[0]) > 3 or abs(h - self._fit_size[1]) > 3:
+            self._user_resized = True
+
+    def _fit_height(self):
+        self._fit_job = None
+        if self._user_resized or self._setup_page is not None or not self.winfo_exists():
+            return
+        try:
+            self.update_idletasks()
+            scale = float(self._get_window_scaling() or 1.0)
+            content = self._home.winfo_reqheight() / scale          # the column's frame: its whole content
+            pad = HOME_PAD["pady"][0] + HOME_PAD["pady"][1] + 8
+            _left, top, _right, bottom = theme._work_area(self)
+            room = (bottom - max(top, self.winfo_rooty())) / scale - 16
+            height = int(max(560, min(WINDOW_H, content + pad, room)))
+            width = int(round(self.winfo_width() / scale)) if self.winfo_width() > 1 else WINDOW_W
+            if self._fit_size is not None and abs(round(height * scale) - self._fit_size[1]) <= 2:
+                return
+            self._fit_size = (round(width * scale), round(height * scale))
+            self.geometry(f"{width}x{height}")
+        except Exception:
+            pass
 
     def _build_ui(self):
         # The home column scrolls: a connection page (Claude or OpenRouter) replaces it, and a short window
@@ -211,7 +253,10 @@ class Dashboard(ctk.CTk):
                      font=theme.FONT_SMALL, height=24, corner_radius=12,
                      fg_color=theme.ACCENT_SOFT if is_pro else theme.COLOR_CONTROL,
                      text_color=theme.ACCENT_2 if is_pro else theme.COLOR_TEXT_DIM).pack(side="left", ipadx=10)
+        # A drawn sun/moon picture (CTk swaps it with the theme): the ☀/☾ font glyphs were blurry.
+        self._theme_icon = theme.theme_toggle_icon(16)
         self.theme_switch = ctk.CTkButton(top, text="", width=30, height=30, corner_radius=15,
+                                          image=self._theme_icon,
                                           fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER,
                                           text_color=theme.COLOR_TEXT, font=("Segoe UI Symbol", 13),
                                           command=self._toggle_theme)
@@ -241,7 +286,7 @@ class Dashboard(ctk.CTk):
                      height=22).pack(anchor="w", fill="x")
         self.subtitle_label = theme.autowrap(ctk.CTkLabel(
             titles, text=_loc("subtitle_ready", self._lang), font=theme.FONT_SMALL,
-            text_color="#9a9aa2", anchor="w", justify="left"), minimum=90)
+            text_color=theme.COLOR_HERO_TEXT_DIM, anchor="w", justify="left"), minimum=90)
         self.subtitle_label.pack(anchor="w", fill="x")
 
         details = _loc("details_line", self._lang,
@@ -717,7 +762,7 @@ class Dashboard(ctk.CTk):
                                   self._lang),
             font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w"), pad=26)
         self.heavy_status_label.pack(side="left", fill="x", expand=True, padx=(8, 0))
-        self.heavy_actions = ctk.CTkFrame(card, fg_color="transparent")
+        self.heavy_actions = ctk.CTkFrame(card, fg_color="transparent", height=1)   # empty while checking: not 200 px
         self.heavy_actions.pack(fill="x", padx=12, pady=(6, 12))
         self.heavy_btn = theme.button(self.heavy_actions, "", "secondary", height=30, command=self._on_heavy_action)
         self.heavy_window_btn = theme.button(self.heavy_actions, _loc("brain_title", self._lang) + "  ↗", "secondary",
@@ -900,6 +945,7 @@ class Dashboard(ctk.CTk):
         self._close_setup_page()
         self.data = load_config()      # the page saved a new key/provider/model: pick it up
         self._home.pack(fill="both", expand=True, **HOME_PAD)
+        self._schedule_fit()
         self._refresh_heavy(use_cache=False)
 
     def _on_theme_pick(self, new_theme: str):
@@ -917,7 +963,8 @@ class Dashboard(ctk.CTk):
 
     def _refresh_theme_buttons(self):
         """The theme button shows the theme it switches TO (a moon in light mode, a sun in dark mode)."""
-        self.theme_switch.configure(text="☀" if theme.effective_theme() == "dark" else "☾")
+        if self._theme_icon is None:      # no Pillow: the font glyphs
+            self.theme_switch.configure(text="☀" if theme.effective_theme() == "dark" else "☾")
         for orb in (getattr(self, "orb", None), getattr(self, "heavy_lamp", None)):
             if orb is not None:
                 orb.set_state(orb._state)   # repaint the dot background for the theme
@@ -1021,16 +1068,27 @@ class Dashboard(ctk.CTk):
     # to Gemini Live). Until it has written AGENT_READY_FILE, play the animation.
     # ------------------------------------------------------------------
     def _show_loading(self):
+        """The loading card alone, without the window around it: the home window hides while Pixie starts
+        and comes back when it is ready (or failed, or Stop was pressed)."""
         self._hide_loading()
         self._loading_started = time.monotonic()
         self._loading_wall_start = time.time()
-        overlay = ctk.CTkFrame(self, fg_color=theme.COLOR_BG, corner_radius=0)
-        overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
-        box = theme.card(overlay)
-        box.place(relx=0.5, rely=0.45, anchor="center")
-        self._spinner = theme.LoadingSpinner(box, size=110)
-        self._spinner.configure(bg=theme.current_color(theme.COLOR_CARD))
-        self._spinner._bg = theme.current_color(theme.COLOR_CARD)
+        try:
+            scale = float(self._get_window_scaling() or 1.0)
+        except Exception:
+            scale = 1.0
+        card_bg = theme.current_color(theme.COLOR_CARD)
+        edge = theme.current_color(theme.COLOR_BORDER_STRONG)
+        pop = tkinter.Toplevel(self)
+        pop.withdraw()
+        pop.overrideredirect(True)
+        pop.configure(bg=card_bg)
+        theme.set_window_icon(pop)
+        box = ctk.CTkFrame(pop, fg_color=theme.COLOR_CARD, corner_radius=0, border_width=0)
+        box.pack(fill="both", expand=True)
+        self._spinner = theme.LoadingSpinner(box, size=round(110 * scale))
+        self._spinner.configure(bg=card_bg)
+        self._spinner._bg = card_bg
         self._spinner.pack(padx=40, pady=(34, 18))
         self._spinner.start()
         ctk.CTkLabel(
@@ -1044,16 +1102,71 @@ class Dashboard(ctk.CTk):
         self._loading_step.pack(padx=30, pady=(8, 20))
         theme.button(box, _loc("stop_btn", self._lang), "secondary", width=180, height=34,
                      command=self._stop_agent).pack(pady=(0, 26))
-        self._loading = overlay
+
+        # Centred where the home window is, then the window itself goes away.
+        pop.update_idletasks()
+        w, h = pop.winfo_reqwidth(), pop.winfo_reqheight()
+        cx = self.winfo_rootx() + self.winfo_width() // 2
+        cy = self.winfo_rooty() + self.winfo_height() // 2
+        left, top, right, bottom = theme._work_area(self)
+        x = max(left, min(cx - w // 2, right - w))
+        y = max(top, min(cy - h // 2, bottom - h))
+        pop.geometry(f"{w}x{h}+{x}+{y}")
+        pop.deiconify()
+        theme._round_window(pop, edge, large=True)
+        pop.lift()
+        pop.focus_force()
+
+        # The card has no title bar: it can be dragged by any empty spot.
+        drag = {}
+
+        def press(e):
+            drag["xy"] = (e.x_root - pop.winfo_x(), e.y_root - pop.winfo_y())
+
+        def move(e):
+            if "xy" in drag:
+                dx, dy = drag["xy"]
+                pop.geometry(f"+{e.x_root - dx}+{e.y_root - dy}")
+
+        for widget in (box, self._spinner):
+            tkinter.Misc.bind(widget, "<ButtonPress-1>", press, "+")
+            tkinter.Misc.bind(widget, "<B1-Motion>", move, "+")
+
+        self._loading = pop
+        self._loading_hid_home = True
+        self.withdraw()
 
     def _hide_loading(self):
         if self._loading is not None:
+            pop, self._loading = self._loading, None
             try:
                 self._spinner.stop()
-                self._loading.destroy()
             except Exception:
                 pass
-            self._loading = None
+            # The home window returns where the card was (the user may have moved it).
+            try:
+                if getattr(self, "_loading_hid_home", False):
+                    cx = pop.winfo_rootx() + pop.winfo_width() // 2
+                    cy = pop.winfo_rooty() + pop.winfo_height() // 2
+                    w, h = self.winfo_width(), self.winfo_height()
+                    left, top, right, bottom = theme._work_area(self)
+                    x = max(left, min(cx - w // 2, right - w))
+                    y = max(top, min(cy - h // 2, bottom - h))
+                    self.geometry(f"+{x}+{y}")
+            except Exception:
+                pass
+            try:
+                pop.destroy()
+            except Exception:
+                pass
+        if getattr(self, "_loading_hid_home", False):
+            self._loading_hid_home = False
+            try:
+                self.deiconify()
+                self.lift()
+                self.focus_force()
+            except Exception:
+                pass
 
     def _agent_is_ready(self) -> bool:
         # The file is deleted before launch, so it is enough that it appeared after

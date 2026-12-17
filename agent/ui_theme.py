@@ -54,8 +54,9 @@ COLOR_BORDER_STRONG = ("#d1d1d6", "#3a3a41")
 COLOR_ENTRY = ("#f2f2f5", "#1f1f23")
 COLOR_CONTROL = ("#ececf0", "#26262b")   # capsule buttons, like the panel's mic button
 COLOR_CONTROL_HOVER = ("#e1e1e6", "#313137")
-COLOR_HERO = ("#1c1c1f", "#1c1c1f")      # the big capsule on the home screen IS the floating panel
-COLOR_HERO_BORDER = ("#1c1c1f", "#424248")
+COLOR_HERO = ("#5856d6", "#1c1c1f")      # the big capsule on the home screen: indigo in light mode, the panel in dark
+COLOR_HERO_TEXT_DIM = ("#e2e1ff", "#9a9aa2")
+COLOR_HERO_BORDER = ("#5856d6", "#424248")
 
 
 def clean_label(text: str) -> str:
@@ -327,9 +328,64 @@ class _PopupOptionMenu(ctk.CTkOptionMenu):
     ROW_H = 32
 
     def __init__(self, *args, **kwargs):
+        self._emoji_photo = None
         super().__init__(*args, **kwargs)
         self._popup = None
         self._popup_closed_at = 0.0
+        self._decorate()
+
+    # ---- a value with a leading emoji ("🎮 Witty gamer"): the emoji is a crisp picture centred on the text
+    # line. As text, Tk drew it as a blurry glyph sitting above the words.
+    def _decorate(self):
+        label = getattr(self, "_text_label", None)
+        if label is None:
+            return
+        value = str(getattr(self, "_current_value", "") or "")
+        emoji, rest = split_emoji(value)
+        photo = None
+        if emoji:
+            try:
+                from PIL import ImageTk
+                scale = float(self._get_widget_scaling() or 1.0)
+                size = max(12, round(16 * scale))
+                bg = self._apply_appearance_mode(self._fg_color)
+                pil = emoji_image(emoji, size * 4)
+                if pil is not None:
+                    photo = ImageTk.PhotoImage(_on_background(pil, bg, size), master=self)
+            except Exception:
+                photo = None
+        try:
+            if photo is not None:
+                label.configure(text=" " + rest, image=photo, compound="left")
+            else:
+                label.configure(image="", compound="none")
+        except tk.TclError:
+            return
+        self._emoji_photo = photo
+
+    def set(self, value: str):
+        super().set(value)
+        self._decorate()
+
+    def _dropdown_callback(self, value: str):
+        super()._dropdown_callback(value)
+        self._decorate()
+
+    def _variable_callback(self, var_name, index, mode):
+        super()._variable_callback(var_name, index, mode)
+        self._decorate()
+
+    def configure(self, require_redraw=False, **kwargs):
+        super().configure(require_redraw=require_redraw, **kwargs)
+        self._decorate()
+
+    def _set_appearance_mode(self, mode_string):
+        super()._set_appearance_mode(mode_string)
+        self._decorate()
+
+    def _set_scaling(self, *args, **kwargs):
+        super()._set_scaling(*args, **kwargs)
+        self._decorate()
 
     # CTk calls these two on a click
     def _clicked(self, event=0):
@@ -377,8 +433,15 @@ class _PopupOptionMenu(ctk.CTkOptionMenu):
         selected_row = None
         for value in self._values:
             chosen = value == current
+            emoji, rest = split_emoji(str(value))
+            icon = None
+            if emoji:
+                pil = emoji_image(emoji, 64)
+                if pil is not None:
+                    icon = ctk.CTkImage(light_image=pil, dark_image=pil, size=(16, 16))
             row = ctk.CTkButton(
-                body, text=str(value), anchor="w", height=self.ROW_H - 4, width=40,
+                body, text=("  " + rest) if icon is not None else str(value), image=icon, compound="left",
+                anchor="w", height=self.ROW_H - 4, width=40,
                 corner_radius=8, border_width=0, font=FONT_BODY,
                 fg_color=ACCENT_SOFT if chosen else "transparent", hover_color=COLOR_CONTROL_HOVER,
                 text_color=ACCENT_2 if chosen else COLOR_TEXT,
@@ -402,25 +465,55 @@ class _PopupOptionMenu(ctk.CTkOptionMenu):
         if selected_row is not None and rows > self.MAX_ROWS:
             index = list(self._values).index(current)
             pop.after(30, lambda: body._parent_canvas.yview_moveto(max(0.0, (index - 2) / rows)))
-        pop.focus_force()
-        pop.bind("<Escape>", lambda _e: self._close_popup())
-        pop.bind("<FocusOut>", self._on_popup_focus_out)
+        # Closing: a click anywhere outside the list, Esc, the window moving, or another app coming to the
+        # front. Not on focus loss: Windows hands the focus back to the main window when the mouse button
+        # that opened the list goes up, which closed the list the moment it appeared.
         top = self.winfo_toplevel()
-        self._move_bind = top.bind("<Configure>", lambda _e: self._close_popup(), "+")
+        self._popup_top = top
+        self._popup_geom = (top.winfo_rootx(), top.winfo_rooty(), top.winfo_width(), top.winfo_height())
+        self._popup_binds = [
+            ("<ButtonPress>", top.bind("<ButtonPress>", self._on_outside_press, "+")),
+            ("<Escape>", top.bind("<Escape>", lambda _e: self._close_popup(), "+")),
+            ("<Configure>", top.bind("<Configure>", self._on_top_configure, "+")),
+            ("<Unmap>", top.bind("<Unmap>", lambda _e: self._close_popup(), "+")),
+        ]
+        pop.bind("<Escape>", lambda _e: self._close_popup())
+        self._watch_foreground()
 
-    def _on_popup_focus_out(self, _event=None):
-        # Focus moves between the popup's own widgets too: close only when it left the popup.
-        def check():
-            pop = self._popup
-            if pop is None:
+    def _on_outside_press(self, event=None):
+        # Clicks on the option menu itself are handled by _clicked (it runs first and toggles the list).
+        try:
+            if event is not None and str(event.widget).startswith(str(self)):
                 return
-            try:
-                focus = pop.focus_get()
-            except (KeyError, tk.TclError):
-                focus = None
-            if focus is None or str(focus) != str(pop) and not str(focus).startswith(str(pop) + "."):
+        except Exception:
+            pass
+        self._close_popup()
+
+    def _on_top_configure(self, event=None):
+        top = getattr(self, "_popup_top", None)
+        if top is None or event is None or event.widget is not top:
+            return          # a child widget was resized: not a reason to close
+        geom = (top.winfo_rootx(), top.winfo_rooty(), top.winfo_width(), top.winfo_height())
+        if geom != self._popup_geom:
+            self._close_popup()
+
+    def _watch_foreground(self):
+        """Closes the list when another application is brought to the front (Alt+Tab, a click elsewhere)."""
+        if self._popup is None:
+            return
+        try:
+            import ctypes
+            import os
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetForegroundWindow()
+            pid = ctypes.c_ulong(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if hwnd and pid.value and pid.value != os.getpid():
                 self._close_popup()
-        self.after(10, check)
+                return
+        except Exception:
+            pass
+        self.after(200, self._watch_foreground)
 
     def _pick(self, value):
         self._close_popup()
@@ -432,13 +525,11 @@ class _PopupOptionMenu(ctk.CTkOptionMenu):
         if pop is None:
             return
         self._popup_closed_at = time.monotonic()
-        try:
-            bind_id = getattr(self, "_move_bind", None)
-            if bind_id:
-                self.winfo_toplevel().unbind("<Configure>", bind_id)
-        except tk.TclError:
-            pass
-        self._move_bind = None
+        top = getattr(self, "_popup_top", None)
+        for sequence, funcid in getattr(self, "_popup_binds", []):
+            _unbind_one(top, sequence, funcid)
+        self._popup_binds = []
+        self._popup_top = None
         try:
             pop.destroy()
         except tk.TclError:
@@ -449,13 +540,74 @@ class _PopupOptionMenu(ctk.CTkOptionMenu):
         super().destroy()
 
 
-def _round_window(win, border_hex: str) -> None:
+def split_emoji(text: str) -> tuple[str, str]:
+    """'🎮 Witty gamer' -> ('🎮', 'Witty gamer'); text without a leading emoji -> ('', text)."""
+    text = str(text or "")
+    rest = clean_label(text)
+    if rest == text:
+        return "", text
+    prefix = text[:len(text) - len(rest)].strip()
+    return (prefix, rest) if prefix else ("", text)
+
+
+_EMOJI_CACHE: dict = {}
+
+
+def emoji_image(emoji: str, size: int):
+    """A colour emoji (Segoe UI Emoji) as a size×size RGBA picture, centred; None when it cannot be drawn."""
+    key = (emoji, size)
+    if key in _EMOJI_CACHE:
+        return _EMOJI_CACHE[key]
+    img = None
+    try:
+        import os
+        from PIL import Image, ImageDraw, ImageFont
+        path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "seguiemj.ttf")
+        font = ImageFont.truetype(path, int(size * 0.8))
+        canvas = Image.new("RGBA", (size * 2, size * 2), (0, 0, 0, 0))
+        ImageDraw.Draw(canvas).text((size, size), emoji, font=font, embedded_color=True, anchor="mm")
+        box = canvas.getbbox()
+        if box:
+            glyph = canvas.crop(box)
+            side = max(glyph.size)
+            img = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+            img.paste(glyph, ((side - glyph.size[0]) // 2, (side - glyph.size[1]) // 2))
+            img = img.resize((size, size), Image.LANCZOS)
+    except Exception:
+        img = None
+    _EMOJI_CACHE[key] = img
+    return img
+
+
+def _on_background(rgba, bg: str, size: int):
+    """An RGBA picture flattened on a solid colour and scaled to size×size (a plain tk.Label has no alpha)."""
+    from PIL import Image
+    base = Image.new("RGBA", rgba.size, _hex_to_rgb(bg) + (255,))
+    base.alpha_composite(rgba)
+    return base.convert("RGB").resize((size, size), Image.LANCZOS)
+
+
+def _unbind_one(widget, sequence: str, funcid) -> None:
+    """Removes ONE handler added with bind(..., "+"). tkinter's unbind(sequence, funcid) on Python < 3.13
+    drops every handler of that sequence on the widget (other code's <Configure> on the window too)."""
+    if widget is None or not funcid:
+        return
+    try:
+        script = widget.bind(sequence) or ""
+        kept = "\n".join(line for line in script.split("\n") if funcid not in line)
+        widget.bind(sequence, kept)
+        widget.deletecommand(funcid)
+    except Exception:
+        pass
+
+
+def _round_window(win, border_hex: str, large: bool = False) -> None:
     """Windows 11: native rounded corners and a 1 px border colour for a borderless popup (no-op elsewhere)."""
     try:
         import ctypes
         win.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
-        pref = ctypes.c_int(3)          # DWMWCP_ROUNDSMALL
+        pref = ctypes.c_int(2 if large else 3)          # DWMWCP_ROUND / DWMWCP_ROUNDSMALL
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
         r, g, b = (int(border_hex[i:i + 2], 16) for i in (1, 3, 5))
         color = ctypes.c_int(r | (g << 8) | (b << 16))
@@ -611,26 +763,68 @@ def section_title(master, text: str) -> ctk.CTkLabel:
     return ctk.CTkLabel(master, text=clean_label(text), font=FONT_LABEL, text_color=COLOR_TEXT, anchor="w")
 
 
+def orb_image(size: int, color: str, bg: str, glow: float, lit: bool = True):
+    """The status dot as a glass bead: a soft halo, a rim one shade darker, the core with a light-to-dark
+    fall-off and a small highlight. Drawn 4× and scaled down, so it is smooth at any size and DPI."""
+    from PIL import Image, ImageDraw, ImageFilter
+    k = 4
+    S = size * k
+    c = S / 2
+    rgb = _hex_to_rgb(color)
+    layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    if lit:
+        halo = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+        hr = S * (0.30 + 0.12 * glow)
+        ImageDraw.Draw(halo).ellipse((c - hr, c - hr, c + hr, c + hr), fill=rgb + (int(60 + 90 * glow),))
+        layer.alpha_composite(halo.filter(ImageFilter.GaussianBlur(S * 0.08)))
+    r = S * 0.24
+    draw = ImageDraw.Draw(layer)
+    draw.ellipse((c - r, c - r, c + r, c + r), fill=_hex_to_rgb(_blend(color, "#000000", 0.30)) + (255,))
+    # the core: concentric rings from the edge colour to a lighter centre shifted up-left (a lit sphere)
+    ri = r - max(k, S * 0.03)
+    steps = 14
+    for i in range(steps):
+        t = i / (steps - 1)
+        rr = ri * (1 - 0.55 * t)
+        ox, oy = -ri * 0.18 * t, -ri * 0.22 * t
+        col = _blend(color, "#ffffff", 0.32 * t)
+        draw.ellipse((c + ox - rr, c + oy - rr, c + ox + rr, c + oy + rr), fill=_hex_to_rgb(col) + (255,))
+    shine = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    sx, sy, sr = c - ri * 0.36, c - ri * 0.42, ri * 0.30
+    ImageDraw.Draw(shine).ellipse((sx - sr, sy - sr, sx + sr, sy + sr), fill=(255, 255, 255, 150))
+    layer.alpha_composite(shine.filter(ImageFilter.GaussianBlur(S * 0.025)))
+    base = Image.new("RGBA", (S, S), _hex_to_rgb(bg) + (255,))
+    base.alpha_composite(layer)
+    return base.convert("RGB").resize((size, size), Image.LANCZOS)
+
+
 class StatusOrb(tk.Canvas):
     """Status dot with a soft glow: the same one as on the left of the Pixie panel.
 
     state: offline (gray) | starting (indigo, pulsing) | online (green, breathing) | error (red).
+    `size` is in logical pixels (scaled by the window's DPI). Drawn with Pillow (antialiased); plain canvas
+    ovals are the fallback when Pillow is missing.
     """
 
-    COLORS = {"offline": COLOR_OFFLINE, "starting": "#5856d6", "online": COLOR_ONLINE, "error": "#ff453a"}
+    COLORS = {"offline": COLOR_OFFLINE, "starting": "#6d6bf0", "online": COLOR_ONLINE, "error": "#ff453a"}
+    LEVELS = 12                 # glow steps of the animation (pictures are cached per step)
 
     def __init__(self, master, size: int = 22, bg_pair=None, **kwargs):
         self._bg_pair = bg_pair or COLOR_CARD
-        super().__init__(master, width=size, height=size, highlightthickness=0, bd=0,
+        try:
+            scale = float(ctk.ScalingTracker.get_widget_scaling(master) or 1.0)
+        except Exception:
+            scale = 1.0
+        px = max(8, round(size * scale))
+        super().__init__(master, width=px, height=px, highlightthickness=0, bd=0,
                          bg=current_color(self._bg_pair), **kwargs)
-        self._size = size
+        self._size = px
         self._state = "offline"
         self._phase = 0.0
         self._job = None
-        c = size / 2
-        self._glow = self.create_oval(0, 0, size, size, outline="", fill=self["bg"])
-        r = size * 0.23
-        self._core = self.create_oval(c - r, c - r, c + r, c + r, outline="", fill=COLOR_OFFLINE)
+        self._photos: dict = {}
+        self._shown = None
+        self._item = self.create_image(px // 2, px // 2, anchor="center")
         self._draw()
 
     def set_state(self, state: str) -> None:
@@ -649,12 +843,30 @@ class StatusOrb(tk.Canvas):
         elif self._state == "online":
             k = 0.5 + 0.5 * math.sin(self._phase * 2 * math.pi * 0.5)
         else:
-            k = 0.4
-        c = self._size / 2
-        g = self._size * (0.36 + 0.14 * k)
-        self.coords(self._glow, c - g, c - g, c + g, c + g)
-        self.itemconfigure(self._glow, fill=_blend(bg, color, 0.18 + 0.10 * k))
-        self.itemconfigure(self._core, fill=color)
+            k = 0.0
+        level = round(k * (self.LEVELS - 1))
+        key = (color, bg, level, self._state != "offline")
+        if key == self._shown:
+            return
+        photo = self._photos.get(key)
+        if photo is None:
+            try:
+                from PIL import ImageTk
+                img = orb_image(self._size, color, bg, level / (self.LEVELS - 1), lit=self._state != "offline")
+                photo = ImageTk.PhotoImage(img, master=self)
+            except Exception:
+                photo = None
+            if photo is not None:
+                if len(self._photos) > 120:
+                    self._photos.clear()
+                self._photos[key] = photo
+        if photo is not None:
+            self.itemconfigure(self._item, image=photo)
+        else:
+            self.delete("fallback")
+            c, r = self._size / 2, self._size * 0.23
+            self.create_oval(c - r, c - r, c + r, c + r, outline="", fill=color, tags="fallback")
+        self._shown = key
 
     def _animate(self) -> None:
         if self._state not in ("online", "starting"):
@@ -673,6 +885,55 @@ class StatusOrb(tk.Canvas):
                 pass
             self._job = None
         super().destroy()
+
+
+def _icon_layer(size: int):
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    return img, ImageDraw.Draw(img)
+
+
+def sun_icon(size: int = 96, color: str = "#f2f2f5"):
+    """A sun: a disc and eight rounded rays (the theme button in dark mode)."""
+    import math
+    img, d = _icon_layer(size)
+    c = size / 2
+    rgb = _hex_to_rgb(color) + (255,)
+    r = size * 0.19
+    d.ellipse((c - r, c - r, c + r, c + r), fill=rgb)
+    w = size * 0.085
+    for i in range(8):
+        a = math.pi / 4 * i
+        x0, y0 = c + math.cos(a) * size * 0.31, c + math.sin(a) * size * 0.31
+        x1, y1 = c + math.cos(a) * size * 0.43, c + math.sin(a) * size * 0.43
+        d.line((x0, y0, x1, y1), fill=rgb, width=int(w))
+        for x, y in ((x0, y0), (x1, y1)):
+            d.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=rgb)
+    return img
+
+
+def moon_icon(size: int = 96, color: str = "#1c1c1e"):
+    """A crescent moon (the theme button in light mode)."""
+    from PIL import Image, ImageChops, ImageDraw
+    c = size / 2
+    r = size * 0.36
+    disc = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(disc).ellipse((c - r, c - r, c + r, c + r), fill=255)
+    bite = Image.new("L", (size, size), 0)
+    bx, by, br = c + size * 0.17, c - size * 0.14, r * 0.86
+    ImageDraw.Draw(bite).ellipse((bx - br, by - br, bx + br, by + br), fill=255)
+    mask = ImageChops.subtract(disc, bite)
+    img = Image.new("RGBA", (size, size), _hex_to_rgb(color) + (0,))
+    img.putalpha(mask)
+    return img
+
+
+def theme_toggle_icon(px: int = 16):
+    """One CTkImage for the theme button: a moon in light mode, a sun in dark mode (CTk swaps them itself)."""
+    try:
+        return ctk.CTkImage(light_image=moon_icon(96, "#1c1c1e"), dark_image=sun_icon(96, "#f2f2f5"), size=(px, px))
+    except Exception:
+        return None
 
 
 def toggle_theme(current: str) -> str:

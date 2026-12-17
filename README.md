@@ -14,7 +14,7 @@ Every change it makes can be undone.
 [![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
 [![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
-[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-152)
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-153)
 
 <img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
@@ -134,15 +134,14 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
-## What's new in 1.5.2
+## What's new in 1.5.3
 
-* **Second-brain window on 4K / high-DPI screens:** the window now scales with Windows (200 % and up). Before, the text grew but the message box, chips and margins kept their 100 % size, so the hint under the box ran under the send button and got cut off.
-* **A clearer message box:** a blinking caret shows where you type, the hint text disappears with the first character (also on paste), and an empty box can no longer be "selected" into a blue bar.
-* **Resizable sidebar:** drag the edge between the sessions list and the chat to make it wider or narrower; click it to collapse or expand the sidebar.
-* **Crisp icons:** the send arrow, the status lamp, the sparkle and the session dots are drawn smoothly (antialiased) instead of with jagged edges. A long task title no longer squeezes the Stop button.
-* **A proper drop-down list:** the UE version picker and every list in Settings open Pixie's own rounded popup with hover and the current value highlighted, instead of the plain system menu with a white frame.
-* **Home screen:** no scrollbar along the window edge (the mouse wheel still scrolls); the voice / personality line no longer has an emoji sitting off the text line.
-* **Pixie Pro is cheaper:** $10 / month or $100 / year.
+* **Drop-down lists open again:** in 1.5.2 the UE version picker and the lists in Settings closed the moment they opened (Windows handed the focus back to the window when the mouse button went up). They now close on a click outside, Esc, moving the window or switching to another app.
+* **The home window fits its content:** no empty band under Exit; it grows when the update banner appears, and a size you set by hand stays. The second-brain card no longer has an empty gap while Claude is being checked.
+* **Starting Pixie shows only the loading card:** a rounded card in the middle of the screen (it can be dragged) instead of a whole window with the card inside; the home window comes back when Pixie is ready.
+* **Light theme:** the Pixie capsule is indigo. The theme button shows a crisp drawn sun / moon instead of blurry font glyphs.
+* **Crisp status dots:** the dot in the Pixie capsule, the second-brain lamp (Claude and OpenRouter) and the wizard's dot are drawn smoothly, with a halo, a rim and a highlight.
+* **Emoji in lists:** personalities like "🎮 Witty Gamer Buddy" show a sharp colour icon level with the text, in the field and in the open list.
 
 Older releases: [CHANGELOG.md](CHANGELOG.md).
 
