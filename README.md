@@ -35,7 +35,7 @@ You say *"put a point light above the table and make it warmer"*, and Pixie does
 | ↩️ **Undo for every action** | Each change is one step in the editor's own undo history. Undo it by voice, from the panel, or with Ctrl+Z. |
 | 🛡 **Guard rails** | Names are checked against the engine and close matches are suggested for typos. Graph edits are atomic, so a batch either applies in full or not at all. Dangerous Python and shell commands are blocked. |
 | 🖥 **Windows helper** | Opens installed apps and websites, switches windows, types text into the right window, presses shortcuts, manages files, runs safe terminal commands. |
-| 🖱 **Real mouse cursor** | `mouse_control` moves, clicks, double-clicks, right-clicks, drags and scrolls the actual cursor for interfaces that have no dedicated tool — with scale-free coordinates (0..1000 of the visible screen) that are correct on 4K / DPI-scaled and multi-monitor desktops, and a read-back of where the cursor really is. |
+| 🖱 **Real mouse cursor** | `mouse_control` moves, clicks, double-clicks, right-clicks, drags and scrolls the actual cursor for interfaces that have no dedicated tool — with scale-free coordinates (0..1000 of the visible screen) that are correct on 4K / DPI-scaled desktops, monitor targeting (`monitor=N`), a whole-desktop grid (`space="desktop"`), exact pixels (`space="pixels"`) and a read-back of where the cursor really is. `action="screens"` lists every display. |
 | 📄 **Knows your game** | Attach your design document (PDF, TXT or Markdown). Pixie reads it and searches it when needed. |
 | 🤝 **Second brain for heavy tasks** (optional) | Connect **Claude Code** (your Claude Pro/Max subscription) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more, pay per use) and hand off C++, refactoring, debugging, builds and complex Windows work. It works across the whole Windows PC like a desktop IDE agent — files, PowerShell, programs, windows, processes — not only in Unreal, while you keep talking to Pixie. |
 | 🌍 **8 languages** | English, Русский, Українська, Español, 中文, हिन्दी, Français, Deutsch. |
@@ -139,6 +139,20 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
+## What's new in 1.6.2
+
+* **Mouse control reworked for real multi-monitor / mixed-DPI desktops:** `mouse_control` gained an explicit display model.
+  * The video frame and the 0..1000 grid are now guaranteed to be the same screen: `mss.monitors[1]` is only the first *enumerated* display (Windows does not promise it is the primary one — on a multi-monitor PC the video could show one screen while the coordinates aimed at another). The video stream now picks the primary display by the Windows `MONITORINFOF_PRIMARY` flag, and all geometry comes from `EnumDisplayMonitors`.
+  * New spaces: `space="percent"` (default, 0..1000 of the primary screen as before), `space="percent"` + `monitor=N` (0..1000 inside any monitor from the new `action="screens"` list), `space="desktop"` (0..1000 over the whole multi-monitor desktop, the picture a full-desktop screenshot shows) and `space="pixels"` (exact desktop pixels, negative left of the primary).
+  * A point that falls in a gap between displays of different size/placement is refused with a clear error instead of dropping the cursor on the nearest edge; a pixel outside every monitor too.
+  * Results name the monitor the cursor is on and its 0..1000 position on *that* monitor (previously a cursor on a secondary display was reported as `(0,y)` of the primary grid).
+  * DPI: every mouse operation switches the calling *thread* to per-monitor-v2 awareness for its duration (and restores it), so coordinates stay physical even if the process awareness could not be set early (window existed first, system-aware manifest) — verified live from a DPI-unaware thread. `position` reports the active awareness.
+  * Refused input is never a fake ✅: when Windows refuses `SendInput` (an elevated window in front, a UAC prompt / secure desktop), click / drag / scroll / move answer ⚠️ explaining the cause and the fix; a drag never starts when the button could not be pressed, and the button is always released.
+  * Movement verification polls the cursor for a few tens of milliseconds (RDP / mouse hooks move it asynchronously) and the double-click gap follows the system double-click time.
+  * The second brain's `screenshot` tool now says how the image maps to desktop pixels (it captures all monitors), so coordinates taken from the PNG line up with `mouse_control`.
+  * Prompts of Pixie and both second brains describe the new spaces, `screens`, `monitor=N` and the refused-input meaning.
+  * Tests: 32 mouse tests (16 new: monitor numbering, monitor targeting, desktop grid, gap refusal, video-monitor pick for both mss variants, screenshot mapping, refused click/drag/scroll, secondary-monitor position) plus live verification on a real desktop (4K at 150 % + a 1080p monitor on the left, 47 checks: clicks, double-click, right/middle click, drags and wheel on Tk windows placed on both monitors, gap refusal, screenshot-pixel click) — 440 in total.
+
 ## What's new in 1.6.1
 
 * **The mouse cursor:** the new `mouse_control` tool lets Pixie move, click, double-click, right-click, drag and scroll the real cursor for interfaces that have no other tool (custom app dialogs, game menus, sliders, canvases, context menus). Coordinates are 0..1000 of the screen Pixie sees, so they work the same on 1080p, 4K / 150 % scaled and multi-monitor desktops; the tool moves with SendInput and reads the cursor back (SetCursorPos fallback, closed-loop check) and its result reports where the cursor really is. The second brain gets the same tool over MCP.
@@ -222,7 +236,7 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 * Unreal Engine 4 is not supported.
 * The Free tier has no Unreal Engine tools — everything under `ue_*` requires Pro.
 * Pixie needs its own internet connection to Gemini; it does not work offline.
-* The mouse cursor (`mouse_control`) can only click what is visible to Pixie: the screen stream is about 0.2 FPS, so after opening a menu or a dialog wait for the next frame; the tool reports the cursor's real position so a right or wrong move is visible in its text result.
+* The mouse cursor (`mouse_control`) can only click what is visible to Pixie: the screen stream is about 0.2 FPS and shows the primary monitor, so after opening a menu or a dialog wait for the next frame; on a multi-monitor PC use `action="screens"`, `monitor=N` or `space="desktop"` to reach the other displays. The tool reports the cursor's real position (and monitor) so a right or wrong move is visible in its text result. Windows itself refuses synthetic input while an elevated (administrator) window or a UAC prompt is in front — the tool then answers ⚠️ instead of pretending it clicked.
 * Changing C++ code still needs a normal rebuild, which Claude can run for you when Claude Code is connected.
 * The screen stream is slow (about one frame every five seconds). Pixie uses it as context and doesn't rely on it to check its own results.
 

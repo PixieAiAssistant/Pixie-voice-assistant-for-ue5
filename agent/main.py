@@ -9,7 +9,7 @@ import voice_flow
 import win_mouse
 
 # App version
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 
 
 # =========================================================================
@@ -1459,31 +1459,37 @@ tools_list = [
         types.FunctionDeclaration(
             name="mouse_control",
             description=(
-                "The REAL mouse cursor for any program's interface that has no dedicated tool. Coordinates are "
-                "0..1000 relative to the screen you see (the video shows the primary monitor): (0,0) top-left "
-                "corner, (500,500) centre, (1000,1000) bottom-right; with space='pixels' they are real desktop "
-                "pixels instead. Actions: move (x, y); click (x, y, optional button left/right/middle); double_click; "
-                "right_click; middle_click; drag (x, y start -> to_x, to_y end, optional button, duration_ms); "
-                "scroll (clicks: positive = up, negative = down; optional x, y to place the cursor first); position "
-                "(where the cursor is now). The tool moves with SendInput and reads the cursor back: its result says "
-                "where the cursor REALLY is — trust that text, because the video lags seconds behind. If the result "
-                "starts with ⚠️ the cursor is NOT at the target: look at the screen again and do not click blindly. "
-                "Prefer open_app / focus_window / type_text / press_key / ue_* whenever they can do the job; use the "
-                "mouse for visible UI where nothing else fits (custom app dialogs, game menus, sliders, canvases, "
-                "drag-and-drop, context menus)."
+                "The REAL mouse cursor for any program's interface that has no dedicated tool. Coordinate spaces: "
+                "space='percent' (default) is 0..1000 on the primary screen shown in the video — (0,0) top-left "
+                "corner, (500,500) centre, (1000,1000) bottom-right; add monitor=N (action='screens' lists the "
+                "monitors) to use 0..1000 inside another monitor instead. space='desktop' is 0..1000 over ALL "
+                "monitors together (the picture a full-desktop screenshot shows; a point in a gap between displays is "
+                "refused). space='pixels' is exact desktop pixels (negative left of the primary). Actions: screens "
+                "(list the monitors and their rectangles); move (x, y); click (x, y, optional button "
+                "left/right/middle); double_click; right_click; middle_click; drag (x, y start -> to_x, to_y end, "
+                "optional button, duration_ms); scroll (clicks: positive = up, negative = down; optional x, y to "
+                "place the cursor first); position (where the cursor is now). The tool moves with SendInput and reads "
+                "the cursor back: its result says where the cursor REALLY is — trust that text, because the video "
+                "lags seconds behind. If the result starts with ⚠️ the cursor is NOT at the target or Windows refused "
+                "the input (an elevated window in front / a UAC prompt): look at the screen again and do not click "
+                "blindly. Prefer open_app / focus_window / type_text / press_key / ue_* whenever they can do the job; "
+                "use the mouse for visible UI where nothing else fits (custom app dialogs, game menus, sliders, "
+                "canvases, drag-and-drop, context menus)."
             ),
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
                     "action": types.Schema(type="STRING", format="enum",
                                            enum=["move", "click", "double_click", "right_click", "middle_click",
-                                                 "drag", "scroll", "position"]),
-                    "x": types.Schema(type="INTEGER", description="Target X (0..1000 percent, or desktop pixels)"),
-                    "y": types.Schema(type="INTEGER", description="Target Y (0..1000 percent, or desktop pixels)"),
+                                                 "drag", "scroll", "position", "screens"]),
+                    "x": types.Schema(type="INTEGER", description="Target X (0..1000 percent/desktop, or desktop pixels)"),
+                    "y": types.Schema(type="INTEGER", description="Target Y (0..1000 percent/desktop, or desktop pixels)"),
                     "to_x": types.Schema(type="INTEGER", description="Drag end X"),
                     "to_y": types.Schema(type="INTEGER", description="Drag end Y"),
-                    "space": types.Schema(type="STRING", format="enum", enum=["percent", "pixels"],
-                                          description="percent (default): 0..1000 of the primary screen; pixels: real desktop pixels"),
+                    "space": types.Schema(type="STRING", format="enum", enum=["percent", "desktop", "pixels"],
+                                          description="percent (default): 0..1000 of the primary screen; desktop: 0..1000 of all monitors together; pixels: real desktop pixels"),
+                    "monitor": types.Schema(type="INTEGER",
+                                            description="With space='percent': 1-based monitor number from action='screens' (1 = primary)"),
                     "button": types.Schema(type="STRING", format="enum", enum=["left", "right", "middle"],
                                            description="Mouse button for click / drag"),
                     "clicks": types.Schema(type="INTEGER", description="Scroll notches: positive up, negative down"),
@@ -2189,14 +2195,18 @@ def _build_system_instruction() -> str:
         "\n"
         "🖱 MOUSE CONTROL: you can drive the REAL mouse cursor with `mouse_control` when no other tool fits — to click\n"
         "a visible button, open a menu, drag a slider or select something in a custom app, a game UI or a canvas.\n"
-        "Coordinates are 0..1000 relative to the screen you see in the video (the primary monitor): (0,0) is the\n"
-        "top-left corner, (500,500) the centre, (1000,1000) the bottom-right. Estimate the position from the picture,\n"
-        "e.g. a button in the middle of the right half ≈ (750, 500). space='pixels' takes real desktop pixels instead.\n"
-        "Actions: move; click (x, y, optional button); double_click; right_click; middle_click; drag (x, y -> to_x,\n"
-        "to_y); scroll (clicks: + up, - down; optional x, y first); position. The result always says where the cursor\n"
-        "REALLY is — trust it: the video is 0.2 FPS and lags seconds behind. If the result starts with ⚠️ the cursor\n"
-        "is not at the target: look at the screen again and do not click blindly. Move and verify before an important\n"
-        "click; after clicking a button that opens something, wait for the next video frame before clicking again.\n"
+        "Coordinates: space='percent' (default) is 0..1000 on the primary screen shown in the video — (0,0) top-left\n"
+        "corner, (500,500) centre, (1000,1000) bottom-right; estimate the position from the picture, e.g. a button in\n"
+        "the middle of the right half ≈ (750, 500). On a multi-monitor PC: action='screens' lists every monitor;\n"
+        "space='percent' with monitor=N aims 0..1000 inside monitor N; space='desktop' is 0..1000 over ALL monitors\n"
+        "together (the full-desktop picture, like a screenshot — a point in a gap between displays is refused);\n"
+        "space='pixels' takes real desktop pixels (negative left of the primary).\n"
+        "Actions: screens; move; click (x, y, optional button); double_click; right_click; middle_click; drag (x, y ->\n"
+        "to_x, to_y); scroll (clicks: + up, - down; optional x, y first); position. The result always says where the\n"
+        "cursor REALLY is — trust it: the video is 0.2 FPS and lags seconds behind. If the result starts with ⚠️ the\n"
+        "cursor is not at the target or Windows refused the input (an elevated window or a UAC prompt is in front):\n"
+        "look at the screen again and do not click blindly. Move and verify before an important click; after clicking\n"
+        "a button that opens something, wait for the next video frame before clicking again.\n"
         "Prefer open_app / focus_window / type_text / press_key / ue_* tools whenever they can do the job; the mouse is\n"
         "your fallback for interfaces that have no other tool. Do not use the mouse for destructive actions the user\n"
         "did not ask for (deleting files, closing apps without saving, changing system settings).\n"
@@ -2519,10 +2529,23 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
         _write_debug_log(type(_audio_fatal), _audio_fatal, _audio_fatal.__traceback__, "audio_input_loop_fatal")
     finally: input_stream.close()
 
+def _video_monitor(sct):
+    """The primary monitor mss grabs for the video: sct.monitors[1] is only the FIRST ENUMERATED display, which
+    is not guaranteed to be the primary one — on a multi-monitor PC the video could show one screen while the
+    0..1000 percent coordinate grid aims at another."""
+    try:
+        picked = win_mouse.pick_video_monitor(sct.monitors[1:])
+        if picked:
+            return picked
+    except Exception:
+        pass
+    return sct.monitors[1]
+
+
 async def video_input_loop(session, stop_event):
     try:
         with mss.MSS() as sct:
-            monitor = sct.monitors[1]
+            monitor = _video_monitor(sct)
             while not stop_event.is_set():
                 try:
                     sct_img = sct.grab(monitor)

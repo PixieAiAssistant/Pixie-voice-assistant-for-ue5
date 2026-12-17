@@ -2,6 +2,17 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.6.2
+
+* **Mouse control reworked for different resolutions, aspect ratios, scaling and multiple monitors (multi-monitor / mixed-DPI safe).**
+  * `mss.monitors[1]` is only the first *enumerated* display, not guaranteed to be the primary — the video frame could show one screen while the 0..1000 grid aimed at another. The video now picks the primary display (`MONITORINFOF_PRIMARY`, else matching geometry), and `monitors()`/`primary_rect()`/`virtual_rect()` come from `EnumDisplayMonitors` with a documented numbering (primary = 1, then left-to-right).
+  * New `action="screens"` lists every monitor (rectangle, index, `monitor=N`, virtual desktop). New `space="desktop"` = 0..1000 across all monitors (like a full-desktop screenshot), `space="percent"` + `monitor=N` = 0..1000 inside that monitor, `space="pixels"` = exact desktop pixels (negative left of the primary). Points in a gap between displays, or outside every monitor, are refused with a clear ❌ instead of quietly landing on the nearest edge.
+  * Results report the monitor the cursor is on and its 0..1000 position on that monitor; a secondary-monitor cursor used to read as `(0,y)` of the primary.
+  * DPI: each mouse call runs inside a per-thread per-monitor-v2 awareness scope (restored afterwards), so geometry and input stay in physical pixels even when process awareness could not be set early; `position` reports the awareness in effect. Verified live from a DPI-unaware thread on a 4K@150 % + 1080p left monitor desktop.
+  * Refused input (`SendInput` returns 0 — elevated window in front / UAC / secure desktop) is reported as ⚠️ with the cause instead of ✅; drag never presses when the press failed, always releases the button, and reports a wrong final position; scroll reports partial/refused wheel events. The move read-back polls briefly (RDP/hooks) and the double-click gap follows `GetDoubleClickTime`.
+  * `screenshot` (second brain) appends the image→desktop pixel mapping, so coordinates read from the PNG match `mouse_control`.
+  * Prompts (Pixie, Claude, OpenRouter), tool schema and README updated. Tests: 32 mouse tests (+16: monitor numbering/targeting, desktop grid, gap refusal, video-monitor pick with and without `is_primary`, screenshot mapping, refused click/drag/scroll, secondary position) — 440 total; live desktop run: 47/47 checks.
+
 ## 1.6.1
 
 * **Mouse cursor control (`mouse_control`):** Pixie and the second brain can operate the real mouse — move, click, double-click, right-click, middle-click, drag, scroll and read the cursor position. Coordinates are 0..1000 relative to the primary screen shown in the video (0,0 top-left, 500,500 centre, 1000,1000 bottom-right; `space="pixels"` for real desktop pixels), so the same call works on 1080p, 4K at 150 % scaling and multi-monitor desktops. The agent sets per-monitor-v2 DPI awareness before any window; moves go through SendInput with absolute virtual-desktop coordinates, are verified with GetCursorPos (SetCursorPos fallback, closed loop) and the result always says where the cursor really is; a click is never sent when the cursor did not reach the target. Tool description and the system prompt teach the coordinate grid, the 0.2 FPS video lag and when to prefer keyboard/existing tools.

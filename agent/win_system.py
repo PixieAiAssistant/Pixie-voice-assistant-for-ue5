@@ -554,13 +554,19 @@ def screenshot(path: str = "") -> str:
             os.makedirs(parent, exist_ok=True)
         except OSError as exc:
             raise SystemToolError(f"Could not create {parent}: {exc}")
+    note = ""
     try:
         from PIL import ImageGrab
         image = ImageGrab.grab(all_screens=True)
         image.save(target)
+        try:
+            import win_mouse
+            note = win_mouse.screenshot_note(image.size[0], image.size[1])
+        except Exception:
+            note = ""
     except Exception as exc:
         raise SystemToolError(f"Could not take a screenshot: {exc}")
-    return f"✅ Screenshot saved: {target}"
+    return f"✅ Screenshot saved: {target}{note}"
 
 
 def clipboard(action: str = "read", text: str = "") -> str:
@@ -606,7 +612,8 @@ SYSTEM_TOOLS: list[dict] = [
            "name": {"type": "string", "description": "Image name or part of it, e.g. 'notepad'."}}),
     _tool("list_windows", "List the visible top-level windows on the desktop (title, program, PID) — to see "
                           "which app windows are open before focusing or closing one."),
-    _tool("screenshot", "Take a screenshot of the whole screen and save it as PNG; returns the file path. "
+    _tool("screenshot", "Take a screenshot of the whole desktop (all monitors together) and save it as PNG; returns "
+                        "the file path plus how the image pixels map to desktop pixels for mouse_control. "
                         "Use it to see the state of the desktop/apps (Claude can read the PNG file).",
           {"path": {"type": "string", "description": "Optional file path; default is a file in %TEMP%."}}),
     _tool("clipboard", "Read or write the Windows clipboard text.",
