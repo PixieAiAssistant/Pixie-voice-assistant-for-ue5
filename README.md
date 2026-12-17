@@ -14,7 +14,7 @@ Every change it makes can be undone.
 [![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
 [![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
-[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-150)
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-151)
 
 <img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
@@ -134,16 +134,13 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
-## What's new in 1.5.0
+## What's new in 1.5.1
 
-* **Unreal Engine 5.0 – 5.8.** Pixie now works with every UE 5 version, not only 5.8. The home screen lists 5.0 … 5.8 and follows your project's engine as before.
-  * Pixie's engine knowledge is split into rules that hold in every UE 5 version plus a short note per version: Python 3.9 in 5.0 – 5.3 and 3.11 from 5.4, the asset registry's `class_names` (5.0) versus `class_paths` (5.1+), legacy input (5.0) versus Enhanced Input (5.1+), `get_editor_world` removed in 5.8, the compiler each engine needs. The model reads the notes for your version before writing editor code, and the tested recipes are shared by all versions.
-  * Every script Pixie sends to the editor is Python 3.9-compatible and feature-detects the API, so one set of tools serves all versions.
-* **PixieBridge for 5.0 – 5.7 is built on your PC.** A C++ plugin has to be compiled for one exact engine version. Pixie ships the 5.8 build; for other versions it compiles the same source **once** with your own engine (`RunUAT BuildPlugin`) in the background — about 5–10 minutes — and installs it into the project. The home-screen card shows the progress; if Visual Studio with *Game development with C++* is missing, it says which one to install, and everything except Blueprint graph editing keeps working meanwhile. A failed build keeps its log; **Retry** starts it again. Paths with non-Latin characters (e.g. a Cyrillic user name) are handled.
-* **PixieBridge:** the BSP brush command no longer uses a 5.1-only API on 5.0.
-* **Fewer hard-coded "5.8"** in the prompts and tools — Pixie talks about the engine you actually use.
-* **Tests:** 29 new (377 in total): every editor script parsed as Python 3.9, a lint that every newer-than-5.0 engine API in the plugin source sits behind a version guard, engine discovery (Launcher, source builds, a custom folder), and the plugin build with a fake and a real `RunUAT.bat`. The new builder also compiled PixieBridge against a real UE 5.8 on a PC with a Cyrillic user name (8.5 minutes, success).
-* **Repository:** new screenshots, a second-brain section, older release notes moved to [CHANGELOG.md](CHANGELOG.md).
+* **Follows the Windows theme:** a new **System** option next to Light and Dark (first-run wizard and Settings). New installs start with it and match the Windows app mode; a theme you already picked stays.
+* **Windows open in the middle of the screen:** the home screen, the wizard and Settings used to appear in the top-left corner. On a small or high-DPI screen (760 px at 150 % on a 1080p laptop) a window is shrunk to fit above the taskbar.
+* **No more text running off the edge:** at 125 % / 150 % Windows scaling wrapped texts were twice scaled and ran past the right side of their cards — fixed everywhere. Also: the status line in the dark capsule wraps instead of being cut off, a long assistant name no longer pushes the Start button out, the update banner and the loading screen fit the window, long microphone/speaker names no longer widen the settings, key/license/path fields stretch with the window, long project paths wrap in the wizard summary.
+* **Update banner at the top:** it used to sit under Exit and scrolled the home screen away from the Start button on launch.
+* **Small things that were missing:** Ctrl+S saves and Esc closes Settings, closing Settings with unsaved changes asks first, Enter activates a license key, Enter is "Next" in the wizard, Esc leaves the Claude/OpenRouter page, a hint on the theme button, the theme in the wizard summary, the Pixie icon on every window (it was Tk's feather), language names without the stray "GB"/"RU" letters, the Settings list repaints when the theme is switched, Back/Next and Save/Close never leave a short window.
 
 Older releases: [CHANGELOG.md](CHANGELOG.md).
 

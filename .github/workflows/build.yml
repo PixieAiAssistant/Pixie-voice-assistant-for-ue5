@@ -131,6 +131,7 @@ jobs:
             --hidden-import=google.genai `
             --hidden-import=winreg `
             --add-data "presets.py;." `
+            --add-data "icon.ico;." `
             --icon=icon.ico `
             main.py
 

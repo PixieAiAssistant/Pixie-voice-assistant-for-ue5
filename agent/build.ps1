@@ -56,6 +56,7 @@ pyinstaller --noconfirm --onedir --windowed --name Pixie `
   --hidden-import=google.genai `
   --hidden-import=winreg `
   --add-data "presets.py;." `
+  --add-data "icon.ico;." `
   main.py
 
 # 3. Check the result

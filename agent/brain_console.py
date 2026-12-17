@@ -257,10 +257,8 @@ class BrainConsole:
         self.win.minsize(720, 480)
         self.win.protocol("WM_DELETE_WINDOW", self.hide)
         try:
-            from config_loader import BASE_DIR
-            icon = os.path.join(str(BASE_DIR), "icon.ico")
-            if os.path.isfile(icon):
-                self.win.iconbitmap(icon)
+            from ui_theme import set_window_icon   # finds icon.ico in the build (_internal) or next to the exe
+            set_window_icon(self.win)
         except Exception:
             pass
         sans = _font_family(("Segoe UI Variable Text", "Segoe UI"), "TkDefaultFont")
