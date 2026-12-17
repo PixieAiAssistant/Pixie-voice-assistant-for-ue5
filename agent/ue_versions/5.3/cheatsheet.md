@@ -10,4 +10,4 @@
 - If EditorActorSubsystem.get_editor_world() exists in this build, it is deprecated (removed in 5.8):
   always use UnrealEditorSubsystem.get_editor_world().
 - Large World Coordinates: Vector/Rotator are doubles; Blueprint 'float' variables are real (double) pins.
-- C++ (for the second brain): C++20 by default; Visual Studio 2019 or 2022.
+- C++ (for the second brain): C++20 by default; Visual Studio 2022 (5.3 no longer expects Visual Studio 2019).

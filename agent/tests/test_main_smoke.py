@@ -40,7 +40,8 @@ class MainSmokeTest(unittest.TestCase):
         self.assertIn("ue_bp_template", mcp)
         # System-level Windows reach for the second brain: desktop control and whole-PC system tools.
         for expected in ("open_app", "open_url", "focus_window", "type_text", "press_key", "window_control",
-                         "system_info", "list_processes", "kill_process", "list_windows", "screenshot", "clipboard"):
+                         "mouse_control", "system_info", "list_processes", "kill_process", "list_windows",
+                         "screenshot", "clipboard"):
             self.assertIn(expected, mcp, "the second brain works across the whole Windows PC")
         for forbidden in ("claude_delegate", "background_tasks", "execute_terminal_command", "ue_undo",
                           "manage_file"):
@@ -50,6 +51,7 @@ class MainSmokeTest(unittest.TestCase):
     def test_prompt_and_defaults(self):
         self.assertTrue(self.report["system_instruction_has_delegation"])
         self.assertTrue(self.report["system_instruction_has_templates"])
+        self.assertTrue(self.report["system_instruction_has_mouse"])
         self.assertEqual(self.report["install_button_mentions"], 0)
         self.assertEqual(self.report["model"], "gemini-4-live")
 

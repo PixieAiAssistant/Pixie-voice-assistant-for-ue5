@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 <img src="site/assets/pixie-ai-icon.png" width="96" alt="Pixie" />
 
@@ -10,11 +10,11 @@ Every change it makes can be undone.
 
 [![Release](https://img.shields.io/github/v/release/PixieAiAssistant/Pixie-voice-assistant-for-ue5?label=release&color=5856d6)](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)](#requirements)
-[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.0%E2%80%935.8-1c1c1f)](#unreal-engine-setup)
+[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.0%E2%80%935.9-1c1c1f)](#unreal-engine-setup)
 [![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
 [![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
-[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-153)
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-161)
 
 <img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
@@ -29,12 +29,13 @@ You say *"put a point light above the table and make it warmer"*, and Pixie does
 | | |
 |---|---|
 | 🎙 **Voice first** | Real-time conversation over Gemini Live. Pixie speaks back, and you can interrupt it at any time. |
-| 🎮 **Works inside UE 5.0 – 5.8** | Actors, components, properties, levels, Play In Editor, camera rigs, console, editor Python. |
+| 🎮 **Works inside UE 5.0 – 5.9** | Actors, components, properties, levels, Play In Editor, camera rigs, console, editor Python. |
 | 🧩 **Edits Blueprint graphs** | Creates nodes and wires them, adds variables and functions, compiles, and reads the compiler log. All of this runs through the PixieBridge editor plugin. |
 | 🎨 **Materials and Enhanced Input** | Builds material graphs and Material Instances, creates Input Actions and Mapping Contexts, binds keys. |
 | ↩️ **Undo for every action** | Each change is one step in the editor's own undo history. Undo it by voice, from the panel, or with Ctrl+Z. |
 | 🛡 **Guard rails** | Names are checked against the engine and close matches are suggested for typos. Graph edits are atomic, so a batch either applies in full or not at all. Dangerous Python and shell commands are blocked. |
 | 🖥 **Windows helper** | Opens installed apps and websites, switches windows, types text into the right window, presses shortcuts, manages files, runs safe terminal commands. |
+| 🖱 **Real mouse cursor** | `mouse_control` moves, clicks, double-clicks, right-clicks, drags and scrolls the actual cursor for interfaces that have no dedicated tool — with scale-free coordinates (0..1000 of the visible screen) that are correct on 4K / DPI-scaled and multi-monitor desktops, and a read-back of where the cursor really is. |
 | 📄 **Knows your game** | Attach your design document (PDF, TXT or Markdown). Pixie reads it and searches it when needed. |
 | 🤝 **Second brain for heavy tasks** (optional) | Connect **Claude Code** (your Claude Pro/Max subscription) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more, pay per use) and hand off C++, refactoring, debugging, builds and complex Windows work. It works across the whole Windows PC like a desktop IDE agent — files, PowerShell, programs, windows, processes — not only in Unreal, while you keep talking to Pixie. |
 | 🌍 **8 languages** | English, Русский, Українська, Español, 中文, हिन्दी, Français, Deutsch. |
@@ -99,7 +100,7 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 1. In the editor, open **Edit → Project Settings → Plugins → Python** and enable **Remote Execution**. Then restart the editor.
 2. That's it: Pixie installs **PixieBridge** into your project's `Plugins` folder by itself as soon as it knows the project (the **Unreal Engine** card follows the project's engine version; there is no button to press). If the editor has an older plugin loaded, the card waits and installs the update when the editor closes. You need the plugin for full Blueprint graph editing, Enhanced Input nodes and history-aware undo.
    * **UE 5.8:** the plugin ships prebuilt.
-   * **UE 5.0 – 5.7:** Pixie builds the plugin **once on your PC** with your own engine (about 5–10 minutes, in the background, the card shows the progress) and installs it. This needs Visual Studio with *Game development with C++* — the same toolchain C++ projects use. Without it, the card says so and everything except Blueprint graph editing still works. Without the plugin, Pixie still handles actors, assets, components, properties and simple Blueprint changes, and undo still works as one Ctrl+Z step through the editor's own history (it cannot check whether you edited something after Pixie). If you ask for something that needs the plugin, it tells you.
+   * **UE 5.0 – 5.7 and 5.9:** Pixie builds the plugin **once on your PC** with your own engine (about 5–10 minutes, in the background, the card shows the progress) and installs it. This needs Visual Studio with *Game development with C++* — the same toolchain C++ projects use. Without it, the card says so and everything except Blueprint graph editing still works. Without the plugin, Pixie still handles actors, assets, components, properties and simple Blueprint changes, and undo still works as one Ctrl+Z step through the editor's own history (it cannot check whether you edited something after Pixie). If you ask for something that needs the plugin, it tells you.
 
 ### Requirements
 
@@ -107,7 +108,7 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 * A microphone and speakers or headphones
 * An internet connection (Gemini Live streams audio, screen frames and tool calls)
 * Your own Google Gemini API key — the free key from [Google AI Studio](https://aistudio.google.com/app/apikey) is enough; Pixie does not include or resell API access
-* **Pro:** Unreal Engine **5.0 – 5.8** with Python Remote Execution enabled. For Blueprint graph editing on 5.0 – 5.7: Visual Studio with *Game development with C++* (Pixie builds its plugin once with it)
+* **Pro:** Unreal Engine **5.0 – 5.9** with Python Remote Execution enabled. For Blueprint graph editing on 5.0 – 5.7 and 5.9: Visual Studio with *Game development with C++* (Pixie builds its plugin once with it)
 
 ## Free and Pro
 
@@ -117,7 +118,7 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 | Windows helper (windows, apps, keys, text, files, terminal) | ✅ | ✅ |
 | Floating panel, hotkeys, audio devices, design document search | ✅ | ✅ |
 | Second brain for C++ and heavy tasks: Claude Code (your subscription) or OpenRouter (your key, per use) | ✅ | ✅ |
-| Unreal Engine 5.0 – 5.8: actors, levels, Blueprint graphs, materials, Enhanced Input, camera, console, recipes | | ✅ |
+| Unreal Engine 5.0 – 5.9: actors, levels, Blueprint graphs, materials, Enhanced Input, camera, console, recipes | | ✅ |
 | Undo for editor changes | | ✅ |
 
 Every Unreal Engine tool (`ue_*`) is license-gated: the Free tier does not touch the editor at all. Neither brain is billed through Pixie — Claude Code uses your own Claude Pro/Max subscription, OpenRouter tasks are paid from your own OpenRouter balance, and both are optional.
@@ -137,6 +138,13 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
+
+## What's new in 1.6.1
+
+* **The mouse cursor:** the new `mouse_control` tool lets Pixie move, click, double-click, right-click, drag and scroll the real cursor for interfaces that have no other tool (custom app dialogs, game menus, sliders, canvases, context menus). Coordinates are 0..1000 of the screen Pixie sees, so they work the same on 1080p, 4K / 150 % scaled and multi-monitor desktops; the tool moves with SendInput and reads the cursor back (SetCursorPos fallback, closed-loop check) and its result reports where the cursor really is. The second brain gets the same tool over MCP.
+* **Unreal Engine 5.9 support:** 5.9 notes and error catalog (API drift, Python 3.11 with 3.9-compatible scripts, Enhanced Input, LWC, C++20 / VS 2022, plugin built on the PC), and the app now lists UE 5.0 – 5.9. `ue_api_lookup` stays the source of truth for 5.9 APIs until live testing confirms details.
+* **Review of the 5.0 – 5.7 work — bugs fixed:** `plugin_builder` no longer truncates 64-bit process handles (a dead build could look alive and a live one dead); a Launcher entry with an empty/non-engine folder no longer registers the current directory as an engine; a failed plugin swap now puts the previous plugin back instead of leaving the project without one; a local plugin build made from older source with the same VersionName is rebuilt (source fingerprint saved in the build status); a package with an empty `Binaries` folder is not treated as a build; UE 5.3 is now listed as expecting Visual Studio 2022 (C++20) instead of 2019; `win_apps` got the same 64-bit handle fix.
+* **Tests:** 20 new tests (16 mouse tests: coordinate conversion, absolute normalisation, closed-loop move verification, clicks/drag/scroll and error paths; 4 for UE 5.9 notes and the fixed bugs); 424 in total.
 
 ## What's new in 1.6.0
 
@@ -158,7 +166,7 @@ Older releases: [CHANGELOG.md](CHANGELOG.md).
 
 * **Agent** (`agent/`, Python): the Gemini Live session, the tool set, the action journal and undo, the panel and windows.
 * **Unreal side:** editor Python helpers in `agent/ue58_core.py`, plus the **PixieBridge** C++ editor plugin in `ue_plugin/PixieBridge`. The plugin adds what the Python API can't do: graph nodes and pins, variables, functions, interfaces, compile logs and the undo history.
-* **Version knowledge** (`agent/ue_versions/`): API rules and tested recipes shared by every UE 5 version (`_shared/`) plus a short note per version (`5.0/` … `5.8/`: Python version, asset registry, input system, toolchain). Pixie reads these before writing editor code, and `ue_api_lookup` asks the running editor for its real API. How versions are supported: [agent/ue_versions/README.md](agent/ue_versions/README.md).
+* **Version knowledge** (`agent/ue_versions/`): API rules and tested recipes shared by every UE 5 version (`_shared/`) plus a short note per version (`5.0/` … `5.9/`: Python version, asset registry, input system, toolchain). Pixie reads these before writing editor code, and `ue_api_lookup` asks the running editor for its real API. How versions are supported: [agent/ue_versions/README.md](agent/ue_versions/README.md).
 
 | Area | Files |
 |---|---|
@@ -168,7 +176,7 @@ Older releases: [CHANGELOG.md](CHANGELOG.md).
 | Blueprints, materials, input | `agent/ue_blueprint_tools.py`, `agent/ue_material_tools.py`, `agent/ue_input_tools.py` |
 | Blueprint templates | `agent/ue_bp_templates.py` |
 | Second brain (Claude Code / OpenRouter) and background tasks | `agent/claude_agent.py`, `agent/claude_setup.py`, `agent/openrouter_agent.py`, `agent/openrouter_setup.py`, `agent/claude_tools.py`, `agent/job_manager.py`, `agent/resource_locks.py` |
-| Windows helper | `agent/win_apps.py`, `agent/win_system.py` |
+| Windows helper | `agent/win_apps.py`, `agent/win_system.py`, `agent/win_mouse.py` |
 | Voice flow (VAD tuning, reply hold) | `agent/voice_flow.py` |
 | Undo and action history | `agent/action_journal.py`, `agent/ue_undo.py` |
 | Safety | `agent/ue_python_guard.py` |
@@ -200,7 +208,7 @@ The agent's Python tests (locks, background jobs, the tool router, the second br
 cd agent\tests; & "C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\ThirdParty\Python3\Win64\python.exe" -m unittest discover -s . -p "test_*.py"
 ```
 
-Support for UE 5.0 – 5.7 is checked without those engines: every script Pixie sends to the editor is parsed as Python 3.9 (the oldest Python a UE 5 editor runs), every engine API in the PixieBridge source that is newer than 5.0 must sit behind a `PIXIE_UE_AT_LEAST` guard, and the plugin build runs against a fake `RunUAT.bat` (`agent/tests/test_engine_versions.py`).
+Support for UE 5.0 – 5.7 and 5.9 is checked without those engines: every script Pixie sends to the editor is parsed as Python 3.9 (the oldest Python a UE 5 editor runs), every engine API in the PixieBridge source that is newer than 5.0 must sit behind a `PIXIE_UE_AT_LEAST` guard, and the plugin build runs against a fake `RunUAT.bat` (`agent/tests/test_engine_versions.py`).
 
 The plugin and the editor tools are tested inside a real Unreal Editor: a commandlet suite, plus a live suite that runs every tool in a headless editor and checks undo after each one. See [ue_plugin/TESTING.md](ue_plugin/TESTING.md).
 
@@ -210,18 +218,18 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 
 ## Known limits
 
-* Live editor tests run on UE 5.8. Versions 5.0 – 5.7 are covered by the static checks above and by the engine's own build of PixieBridge on your PC; please report anything that behaves differently there.
+* Live editor tests run on UE 5.8. Versions 5.0 – 5.7 and 5.9 are covered by the static checks above and by the engine's own build of PixieBridge on your PC; please report anything that behaves differently there.
 * Unreal Engine 4 is not supported.
 * The Free tier has no Unreal Engine tools — everything under `ue_*` requires Pro.
 * Pixie needs its own internet connection to Gemini; it does not work offline.
-* Pixie can't click the mouse in other apps. It works with the keyboard and with Python inside the editor.
+* The mouse cursor (`mouse_control`) can only click what is visible to Pixie: the screen stream is about 0.2 FPS, so after opening a menu or a dialog wait for the next frame; the tool reports the cursor's real position so a right or wrong move is visible in its text result.
 * Changing C++ code still needs a normal rebuild, which Claude can run for you when Claude Code is connected.
 * The screen stream is slow (about one frame every five seconds). Pixie uses it as context and doesn't rely on it to check its own results.
 
 ## Roadmap
 
-- [x] Unreal Engine 5.0 – 5.7 (1.5.0)
-- [ ] Prebuilt PixieBridge for 5.0 – 5.7, so Blueprint graph editing needs no Visual Studio
+- [x] Unreal Engine 5.0 – 5.9 (5.9 in 1.6.1; 5.0 – 5.7 in 1.5.0)
+- [ ] Prebuilt PixieBridge for 5.0 – 5.7 and 5.9, so Blueprint graph editing needs no Visual Studio
 - [ ] More voice AI providers: OpenAI, Anthropic, local models (Claude Code is already available for background coding tasks)
 - [ ] Sequencer and cinematics
 - [ ] Niagara effects
@@ -233,3 +241,4 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 Proprietary. See [LICENSE](LICENSE). Questions and feedback are welcome via [Issues](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/issues).
 
 <div align="center"><sub>Made for game developers who would rather talk than click.</sub></div>
+

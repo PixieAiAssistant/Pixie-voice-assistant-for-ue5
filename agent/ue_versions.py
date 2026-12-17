@@ -23,7 +23,7 @@ from config_loader import BASE_DIR, load_config
 VERSIONS_DIR = BASE_DIR / "ue_versions"
 # PixieBridge builds made on this PC for versions without a shipped build (plugin_builder.py).
 LOCAL_BUILDS_DIR = BASE_DIR / "plugin_builds"
-DEFAULT_VERSION = "5.8"
+DEFAULT_VERSION = "5.9"
 SHARED = "_shared"
 _VERSION_DIR_RE = re.compile(r"^\d+\.\d+$")
 PLUGIN_NAME = "PixieBridge"
@@ -133,7 +133,14 @@ def common_helpers(version: str | None = None) -> str:
 
 
 def _has_build(path: Path) -> bool:
-    return (path / f"{PLUGIN_NAME}.uplugin").exists() and (path / "Binaries").is_dir()
+    """A plugin package is usable only when it has the .uplugin and at least one file in Binaries/."""
+    binaries = path / "Binaries"
+    if not (path / f"{PLUGIN_NAME}.uplugin").exists() or not binaries.is_dir():
+        return False
+    try:
+        return any(p.is_file() for p in binaries.rglob("*"))
+    except OSError:
+        return False
 
 
 def shipped_package(version: str) -> Path | None:
@@ -145,13 +152,22 @@ def shipped_package(version: str) -> Path | None:
 def local_package(version: str) -> Path | None:
     """A PixieBridge build made on this PC (plugin_builder.py) from the current plugin source, or None.
     A build from an older source (Pixie was updated) does not count: it is rebuilt."""
-    path = LOCAL_BUILDS_DIR / (major_minor(version) or "?") / PLUGIN_NAME
+    folder = LOCAL_BUILDS_DIR / (major_minor(version) or "?")
+    path = folder / PLUGIN_NAME
     if not _has_build(path):
         return None
     source = plugin_source()
     if source is not None:
         wanted = str(_read_uplugin(source).get("VersionName", ""))
         if wanted and str(_read_uplugin(path).get("VersionName", "")) != wanted:
+            return None
+        # The source can change without a VersionName bump: the build status records the source hash.
+        try:
+            status = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            status = {}
+        recorded = str(status.get("source_fingerprint") or "") if isinstance(status, dict) else ""
+        if recorded and recorded != source_fingerprint(source):
             return None
     return path
 
@@ -234,8 +250,11 @@ def installed_engines(config: dict | None = None) -> dict[str, Path]:
         data = {}
     for item in data.get("InstallationList", []) if isinstance(data, dict) else []:
         app = str(item.get("AppName", ""))
-        location = Path(str(item.get("InstallLocation", "")))
-        if app.startswith("UE_") and location.is_dir():
+        raw_location = str(item.get("InstallLocation") or "").strip()
+        if not app.startswith("UE_") or not raw_location:
+            continue                     # an entry without a folder used to register the current directory
+        location = Path(raw_location)
+        if location.is_dir() and (location / "Engine").is_dir():
             version = engine_dir_version(location) or major_minor(app)
             if version:
                 result.setdefault(version, location)
@@ -304,6 +323,34 @@ def plugin_fingerprint(folder: Path) -> str:
     for path in files:
         digest.update(path.relative_to(folder).as_posix().lower().encode("utf-8"))
         try:
+            digest.update(path.read_bytes())
+        except OSError:
+            return ""
+    return digest.hexdigest()[:16]
+
+
+def source_fingerprint(folder: str | os.PathLike | None) -> str:
+    """Short hash of the plugin SOURCE (uplugin + Source/): a rebuilt plugin with the same VersionName but
+    different source is a new build. Used by plugin_builder (saved with the build status) and local_package."""
+    if not folder:
+        return ""
+    root = Path(folder)
+    files: list[Path] = []
+    uplugin = root / f"{PLUGIN_NAME}.uplugin"
+    if uplugin.is_file():
+        files.append(uplugin)
+    source = root / "Source"
+    if source.is_dir():
+        try:
+            files += sorted(p for p in source.rglob("*") if p.is_file())
+        except OSError:
+            return ""
+    if not files:
+        return ""
+    digest = hashlib.sha256()
+    for path in files:
+        try:
+            digest.update(path.relative_to(root).as_posix().lower().encode("utf-8"))
             digest.update(path.read_bytes())
         except OSError:
             return ""
@@ -387,12 +434,22 @@ def install_plugin(project_path: str | os.PathLike | None, version: str) -> tupl
         old = target.with_name(PLUGIN_NAME + ".pixie_old")
         if old.exists():
             shutil.rmtree(old, ignore_errors=True)
+        moved_old = False
         if target.exists():
             # Rename first instead of deleting: if Unreal has this project open,
             # its DLL is locked and the rename fails right away, so the old version
             # stays intact, with no half-deleted files.
             target.rename(old)
-        staging.rename(target)
+            moved_old = True
+        try:
+            staging.rename(target)
+        except OSError:
+            if moved_old and not target.exists():
+                try:
+                    old.rename(target)      # put the previous plugin back: never leave the project without one
+                except OSError:
+                    pass
+            raise
         shutil.rmtree(old, ignore_errors=True)
     except PermissionError as exc:
         shutil.rmtree(staging, ignore_errors=True)

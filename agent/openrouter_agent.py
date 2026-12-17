@@ -441,7 +441,8 @@ Your tools:
   info, processes, services, installs, git status, checks, scripts, scheduled tasks. Destructive disk/system commands
   are refused — if a command is blocked, tell the user it must be done by hand.
 - Desktop and system tools (through the `pixie` MCP server): open_app, open_url, focus_window, type_text, press_key,
-  window_control (open/focus/close real programs and windows), system_info, list_processes, kill_process,
+  window_control (open/focus/close real programs and windows), mouse_control (move/click/drag/scroll the real mouse
+  cursor: x,y are 0..1000 of the primary screen unless space="pixels"), system_info, list_processes, kill_process,
   list_windows, screenshot (returns a PNG path), clipboard. Use them to see and drive the desktop like a user would.
 - Web: fetch_url reads documentation pages (Unreal docs, API references, error messages).
 - Running Unreal Editor: the `pixie` tools (names starting with ue_, plus execute_unreal_python): actors, levels,

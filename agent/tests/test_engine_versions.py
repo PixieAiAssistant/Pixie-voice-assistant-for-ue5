@@ -1,4 +1,4 @@
-"""UE 5.0-5.8 support without those engines installed: the per-version notes, Python 3.9 compatibility of every script
+"""UE 5.0-5.9 support without those engines installed: the per-version notes, Python 3.9 compatibility of every script
 Pixie sends to the editor, the version guards in the PixieBridge C++ source, engine discovery and the on-PC plugin build."""
 
 import _boot
@@ -16,7 +16,7 @@ from unittest import mock
 import plugin_builder as pb
 import ue_versions as uv
 
-ALL = ["5.8", "5.7", "5.6", "5.5", "5.4", "5.3", "5.2", "5.1", "5.0"]
+ALL = ["5.9", "5.8", "5.7", "5.6", "5.5", "5.4", "5.3", "5.2", "5.1", "5.0"]
 REPO = Path(_boot.AGENT_DIR).parent
 PLUGIN_SRC = REPO / "ue_plugin" / "PixieBridge" / "Source"
 SHIPPED_SRC = Path(_boot.AGENT_DIR) / "ue_versions" / "5.8" / "plugin" / "PixieBridge" / "Source"
@@ -91,7 +91,7 @@ class VersionNotesTest(unittest.TestCase):
     def test_version_facts(self):
         for v in ("5.0", "5.1", "5.2", "5.3"):
             self.assertIn("Python 3.9", uv.cheatsheet(v), v)
-        for v in ("5.4", "5.5", "5.6", "5.7", "5.8"):
+        for v in ("5.4", "5.5", "5.6", "5.7", "5.8", "5.9"):
             self.assertIn("Python 3.11", uv.cheatsheet(v), v)
         self.assertIn("class_names", uv.cheatsheet("5.0"))
         self.assertIn("legacy input", uv.cheatsheet("5.0"))
@@ -99,6 +99,12 @@ class VersionNotesTest(unittest.TestCase):
             self.assertIn("asset_class_path", uv.cheatsheet(v))
             self.assertIn("Enhanced Input is the default", uv.cheatsheet(v))
         self.assertIn("REMOVED in 5.8", uv.cheatsheet("5.8"))
+        self.assertIn("5.9 API drift", uv.cheatsheet("5.9"))
+        self.assertIn("no prebuilt 5.9 build", uv.cheatsheet("5.9"))
+        self.assertIn("Visual Studio 2022", uv.cheatsheet("5.3"))
+        self.assertNotIn("or 2022", uv.cheatsheet("5.3"))
+        self.assertIn("ue_api_lookup", uv.error_catalog("5.9"))
+        self.assertEqual(uv.DEFAULT_VERSION, "5.9", "the newest supported version is the fallback")
 
     def test_recipes_shared_and_overridable(self):
         for v in ALL:
@@ -253,6 +259,19 @@ class EngineDiscoveryTest(unittest.TestCase):
         self.assertEqual(uv.engine_dir_version(self.root / "missing"), "")
         self.assertEqual(self.discover(registry=[odd]).get("5.4"), odd)
 
+    def test_launcher_entry_without_a_folder_is_ignored(self):
+        empty = self.root / "not_an_engine"
+        empty.mkdir()
+        found = self.discover(launcher=[
+            {"AppName": "UE_5.7", "InstallLocation": ""},
+            {"AppName": "UE_5.6"},
+            {"AppName": "UE_5.5", "InstallLocation": str(empty)},
+        ])
+        self.assertEqual(found, {}, "no empty / non-engine folder may become the configured engine")
+        real = fake_engine(self.root, "5.8")
+        found2 = self.discover(launcher=[{"AppName": "UE_5.8", "InstallLocation": str(real)}])
+        self.assertEqual(found2.get("5.8"), real)
+
 
 class FakeUat:
     """Stands in for RunUAT.bat BuildPlugin: records the command and writes a package (or fails)."""
@@ -371,6 +390,50 @@ class PluginBuilderTest(unittest.TestCase):
         uplugin.write_text(json.dumps(data), encoding="utf-8")
         self.assertIsNone(uv.local_package("5.6"), "a build from an older Pixie source does not count")
 
+    def test_changed_source_with_same_version_rebuilds(self):
+        self.assertTrue(pb.build("5.6", {}, popen=FakeUat(), ready=self.ready())[0])
+        built = uv.local_package("5.6")
+        self.assertIsNotNone(built)
+        status_file = self.builds / "5.6" / pb.STATUS_FILE
+        data = json.loads(status_file.read_text(encoding="utf-8"))
+        self.assertTrue(data.get("source_fingerprint"), "the build records the source it was made from")
+        self.assertEqual(data["source_fingerprint"], uv.source_fingerprint(uv.plugin_source()))
+        data["source_fingerprint"] = "0000000000000000"
+        status_file.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIsNone(uv.local_package("5.6"), "a build from older source code (same VersionName) is rebuilt")
+
+    def test_package_with_empty_binaries_is_not_a_build(self):
+        folder = self.builds / "5.6" / "PixieBridge"
+        (folder / "Binaries" / "Win64").mkdir(parents=True)
+        (folder / "PixieBridge.uplugin").write_text(json.dumps({"VersionName": "1.0.0"}), encoding="utf-8")
+        self.assertIsNone(uv.local_package("5.6"))
+        (folder / "Binaries" / "Win64" / "UnrealEditor-PixieBridge.dll").write_bytes(b"dll")
+        self.assertTrue(uv._has_build(folder))
+
+    def test_failed_install_restores_the_previous_plugin(self):
+        proj = self.root / "Game"
+        (proj / "Plugins" / "PixieBridge" / "Binaries" / "Win64").mkdir(parents=True)
+        (proj / "Game.uproject").write_text(json.dumps({"EngineAssociation": "5.6"}), encoding="utf-8")
+        old_file = proj / "Plugins" / "PixieBridge" / "PixieBridge.uplugin"
+        old_file.write_text(json.dumps({"VersionName": "0.9.0", "EngineVersion": "5.6.0"}), encoding="utf-8")
+        (proj / "Plugins" / "PixieBridge" / "Binaries" / "Win64" / "UnrealEditor-PixieBridge.dll").write_bytes(b"old")
+        self.assertTrue(pb.build("5.6", {}, popen=FakeUat(), ready=self.ready())[0])
+        original_rename = Path.rename
+
+        def failing_rename(self, target):
+            if self.name.endswith(".pixie_new"):
+                raise PermissionError("the editor holds the DLL")
+            return original_rename(self, target)
+
+        with mock.patch.object(Path, "rename", failing_rename):
+            ok, code, _detail = uv.install_plugin(proj, "5.6")
+        self.assertFalse(ok)
+        self.assertEqual(code, "locked")
+        self.assertTrue(old_file.is_file(), "the previous plugin is put back when the swap fails")
+        self.assertEqual(json.loads(old_file.read_text(encoding="utf-8"))["VersionName"], "0.9.0")
+        self.assertFalse((proj / "Plugins" / "PixieBridge.pixie_old").exists())
+        self.assertFalse((proj / "Plugins" / "PixieBridge.pixie_new").exists())
+
     def test_failed_build_reports_compiler_errors(self):
         ok, code, detail = pb.build("5.6", {}, popen=FakeUat(fail=True), ready=self.ready())
         self.assertFalse(ok)
@@ -434,8 +497,10 @@ class PluginBuilderTest(unittest.TestCase):
 
     def test_expected_vs(self):
         self.assertEqual(pb.expected_vs("5.0"), (16, 17))
-        self.assertEqual(pb.expected_vs("5.3.2"), (16, 17))
+        self.assertEqual(pb.expected_vs("5.2"), (16, 17))
+        self.assertEqual(pb.expected_vs("5.3.2"), (17,), "5.3 moved to C++20 / Visual Studio 2022")
         self.assertEqual(pb.expected_vs("5.6"), (17, 18))
+        self.assertEqual(pb.expected_vs("5.9"), (17, 18))
 
 
 @unittest.skipUnless(os.name == "nt", "runs a real .bat through cmd.exe")

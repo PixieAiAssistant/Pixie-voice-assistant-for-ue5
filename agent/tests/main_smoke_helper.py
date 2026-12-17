@@ -119,6 +119,7 @@ else:
     report["mcp_schema_types"] = sorted({t["inputSchema"].get("type", "?") for t in main.MCP_TOOLS})
     report["system_instruction_has_delegation"] = "claude_delegate" in main.SYSTEM_INSTRUCTION
     report["system_instruction_has_templates"] = "ue_bp_template" in main.SYSTEM_INSTRUCTION
+    report["system_instruction_has_mouse"] = "mouse_control" in main.SYSTEM_INSTRUCTION
     low = main.SYSTEM_INSTRUCTION.lower()
     report["install_button_mentions"] = low.count("install plugin button") + low.count("press install plugin")
     report["model"] = main.load_config().get("live_model")

@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import threading
 import time
+from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -38,7 +39,8 @@ _SECRET_ENV = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_API_KEY", "PIXI
 
 # Visual Studio majors each engine line is known to build with (16 = 2019, 17 = 2022, 18 = 2026). Another major is
 # still tried — Unreal's build tool decides — but the user is told which one the engine expects if it fails.
-_KNOWN_VS = {(5, 0): (16, 17), (5, 1): (16, 17), (5, 2): (16, 17), (5, 3): (16, 17)}
+# UE 5.3 moved to C++20 and Visual Studio 2022 (VS 2019 is no longer expected from 5.3 on).
+_KNOWN_VS = {(5, 0): (16, 17), (5, 1): (16, 17), (5, 2): (16, 17), (5, 3): (17,)}
 _DEFAULT_VS = (17, 18)
 
 
@@ -131,17 +133,25 @@ def _pid_alive(pid: int) -> bool:
     if pid == os.getpid():
         return True
     try:
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        kernel32 = ctypes.windll.kernel32
+        # Explicit prototypes: OpenProcess returns a 64-bit HANDLE (the default c_int restype truncates it).
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
     except (AttributeError, OSError):
         return True  # cannot tell: trust the lock's age instead
     if not handle:
         return False
     try:
-        code = ctypes.c_ulong()
-        ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        code = wintypes.DWORD()
+        ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
         return bool(ok) and code.value == 259  # STILL_ACTIVE
     finally:
-        ctypes.windll.kernel32.CloseHandle(handle)
+        kernel32.CloseHandle(handle)
 
 
 def status(version: str) -> dict:
@@ -321,7 +331,8 @@ def build(version: str, config: dict | None = None, popen=subprocess.Popen, on_l
         shutil.rmtree(final, ignore_errors=True)
         staging.rename(final)
         _write_status(mm, state="done", code="built", finished=time.time(), seconds=round(time.time() - started),
-                      engine=str(check.engine), log=str(log))
+                      engine=str(check.engine), log=str(log),
+                      source_fingerprint=ue_versions.source_fingerprint(ue_versions.plugin_source()))
         return True, "built", str(final)
     except Exception as exc:  # a full disk, a locked folder...
         _write_status(mm, state="failed", code="error", detail=str(exc), finished=time.time(), log=str(log))

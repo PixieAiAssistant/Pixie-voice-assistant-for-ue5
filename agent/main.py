@@ -6,9 +6,10 @@ import threading
 import queue
 import tempfile
 import voice_flow
+import win_mouse
 
 # App version
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 
 
 # =========================================================================
@@ -214,13 +215,18 @@ if _pixie_uri_result is not None:
     print(f"[System]: Applying the license from a pixie://... link valid={_pixie_uri_result.valid} reason={_pixie_uri_result.reason}")
 
 # ---------- DPI awareness ----------
+# Per-monitor v2 first (physical pixels everywhere: screenshots, video frames and the mouse agree on every
+# monitor), with the older system-aware call as a fallback.
 try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
-except:
+    win_mouse.ensure_dpi_awareness()
+except Exception:
     try:
-        ctypes.windll.user32.SetProcessDPIAware()
-    except:
-        pass
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
 
 pyautogui_available = True
@@ -1451,6 +1457,42 @@ tools_list = [
             ),
         ),
         types.FunctionDeclaration(
+            name="mouse_control",
+            description=(
+                "The REAL mouse cursor for any program's interface that has no dedicated tool. Coordinates are "
+                "0..1000 relative to the screen you see (the video shows the primary monitor): (0,0) top-left "
+                "corner, (500,500) centre, (1000,1000) bottom-right; with space='pixels' they are real desktop "
+                "pixels instead. Actions: move (x, y); click (x, y, optional button left/right/middle); double_click; "
+                "right_click; middle_click; drag (x, y start -> to_x, to_y end, optional button, duration_ms); "
+                "scroll (clicks: positive = up, negative = down; optional x, y to place the cursor first); position "
+                "(where the cursor is now). The tool moves with SendInput and reads the cursor back: its result says "
+                "where the cursor REALLY is — trust that text, because the video lags seconds behind. If the result "
+                "starts with ⚠️ the cursor is NOT at the target: look at the screen again and do not click blindly. "
+                "Prefer open_app / focus_window / type_text / press_key / ue_* whenever they can do the job; use the "
+                "mouse for visible UI where nothing else fits (custom app dialogs, game menus, sliders, canvases, "
+                "drag-and-drop, context menus)."
+            ),
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "action": types.Schema(type="STRING", format="enum",
+                                           enum=["move", "click", "double_click", "right_click", "middle_click",
+                                                 "drag", "scroll", "position"]),
+                    "x": types.Schema(type="INTEGER", description="Target X (0..1000 percent, or desktop pixels)"),
+                    "y": types.Schema(type="INTEGER", description="Target Y (0..1000 percent, or desktop pixels)"),
+                    "to_x": types.Schema(type="INTEGER", description="Drag end X"),
+                    "to_y": types.Schema(type="INTEGER", description="Drag end Y"),
+                    "space": types.Schema(type="STRING", format="enum", enum=["percent", "pixels"],
+                                          description="percent (default): 0..1000 of the primary screen; pixels: real desktop pixels"),
+                    "button": types.Schema(type="STRING", format="enum", enum=["left", "right", "middle"],
+                                           description="Mouse button for click / drag"),
+                    "clicks": types.Schema(type="INTEGER", description="Scroll notches: positive up, negative down"),
+                    "duration_ms": types.Schema(type="INTEGER", description="Drag duration in milliseconds (default 350)"),
+                },
+                required=["action"],
+            ),
+        ),
+        types.FunctionDeclaration(
             name="ue_list_actors",
             description="Find actors in the current level: query is a substring of the name/label/class, class_filter is a class (StaticMeshActor, PointLight…). ALWAYS call it first if you do not know the exact object name. Reply: count = how many actors MATCH (answer 'how many' with it), total_in_level = all actors on the level.",
             parameters=types.Schema(
@@ -1939,6 +1981,7 @@ def _build_router() -> ToolRouter:
     r.register("close_window_by_name", lambda a: close_window_by_name(a.get("name", "")), inline)
     r.register("show_desktop", lambda a: show_desktop(), inline)
     r.register("window_control", lambda a: window_control(a.get("action", ""), a.get("name", "")), inline)
+    r.register("mouse_control", lambda a: win_mouse.run(a))
     r.register("manage_file", lambda a: manage_file(a.get("action", ""), a.get("path", ""), a.get("content", "")))
     r.register("execute_terminal_command", lambda a: execute_terminal_command(str(a.get("command", ""))))
     r.register("gdd_search", lambda a: gdd.search(a.get("query", ""), _i(a.get("limit"), 3)), inline)
@@ -2030,7 +2073,8 @@ ROUTER = _build_router()
 # programs and windows, type, press keys) and system-level tools (processes, windows, screenshot, clipboard).
 # Undo, delegation and background tasks stay Pixie's own.
 _MCP_EXCLUDE = {"ue_undo", "ue_play", "ue_play_in_editor", "ue_stop_play_in_editor", "ue_select_actors", "ue_focus_actors"}
-_MCP_WINDOWS_TOOLS = {"open_app", "open_url", "focus_window", "type_text", "press_key", "window_control"}
+_MCP_WINDOWS_TOOLS = {"open_app", "open_url", "focus_window", "type_text", "press_key", "window_control",
+                      "mouse_control"}
 MCP_TOOLS = [
     declaration_to_tool(d) for d in tools_list[0].function_declarations
     if ((d.name.startswith("ue_") or d.name == "execute_unreal_python") and d.name not in _MCP_EXCLUDE)
@@ -2143,7 +2187,19 @@ def _build_system_instruction() -> str:
         "guess; then ask ONE short question.\n"
         "- If the user wants details or an explanation, then (and only then) speak longer.\n"
         "\n"
-        "You have no physical mouse — you control the Windows interface via keyboard actions and code inside the engine.\n"
+        "🖱 MOUSE CONTROL: you can drive the REAL mouse cursor with `mouse_control` when no other tool fits — to click\n"
+        "a visible button, open a menu, drag a slider or select something in a custom app, a game UI or a canvas.\n"
+        "Coordinates are 0..1000 relative to the screen you see in the video (the primary monitor): (0,0) is the\n"
+        "top-left corner, (500,500) the centre, (1000,1000) the bottom-right. Estimate the position from the picture,\n"
+        "e.g. a button in the middle of the right half ≈ (750, 500). space='pixels' takes real desktop pixels instead.\n"
+        "Actions: move; click (x, y, optional button); double_click; right_click; middle_click; drag (x, y -> to_x,\n"
+        "to_y); scroll (clicks: + up, - down; optional x, y first); position. The result always says where the cursor\n"
+        "REALLY is — trust it: the video is 0.2 FPS and lags seconds behind. If the result starts with ⚠️ the cursor\n"
+        "is not at the target: look at the screen again and do not click blindly. Move and verify before an important\n"
+        "click; after clicking a button that opens something, wait for the next video frame before clicking again.\n"
+        "Prefer open_app / focus_window / type_text / press_key / ue_* tools whenever they can do the job; the mouse is\n"
+        "your fallback for interfaces that have no other tool. Do not use the mouse for destructive actions the user\n"
+        "did not ask for (deleting files, closing apps without saving, changing system settings).\n"
         "\n"
         f"ACTIVATION: You react and respond only when addressed by your name '{name}'.\n"
         "\n"

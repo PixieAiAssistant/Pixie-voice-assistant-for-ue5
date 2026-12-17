@@ -1,7 +1,15 @@
-# Changelog
+﻿# Changelog
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.6.1
+
+* **Mouse cursor control (`mouse_control`):** Pixie and the second brain can operate the real mouse — move, click, double-click, right-click, middle-click, drag, scroll and read the cursor position. Coordinates are 0..1000 relative to the primary screen shown in the video (0,0 top-left, 500,500 centre, 1000,1000 bottom-right; `space="pixels"` for real desktop pixels), so the same call works on 1080p, 4K at 150 % scaling and multi-monitor desktops. The agent sets per-monitor-v2 DPI awareness before any window; moves go through SendInput with absolute virtual-desktop coordinates, are verified with GetCursorPos (SetCursorPos fallback, closed loop) and the result always says where the cursor really is; a click is never sent when the cursor did not reach the target. Tool description and the system prompt teach the coordinate grid, the 0.2 FPS video lag and when to prefer keyboard/existing tools.
+* **Unreal Engine 5.9:** `ue_versions/5.9/` notes + errors, `DEFAULT_VERSION = "5.9"`, the app lists UE 5.0 – 5.9; 5.9 has no shipped PixieBridge build yet — Pixie builds it once on the PC with the UE 5.9 engine (RunUAT BuildPlugin) like 5.0–5.7. Notes are conservative: 5.9 API drift is resolved through `ue_api_lookup`/`ue_library_search`, scripts stay Python 3.9-compatible for every version.
+* **Fixes from the review of the 5.0 – 5.7 work:** explicit ctypes prototypes for `OpenProcess`/`GetExitCodeProcess`/`CloseHandle` in `plugin_builder` (default `c_int` restype truncated 64-bit handles, so a live build could look dead and a dead one alive) and in `win_apps._exe`; Launcher entries with an empty or non-engine `InstallLocation` no longer register the current directory / a random folder as the engine; `install_plugin` restores the previous plugin if the swap fails (never leaves the project plugin-less); `local_package` rejects a local build whose source fingerprint differs from the shipped source even when `VersionName` is unchanged (the fingerprint is written with the build status); `_has_build` requires an actual file in `Binaries/`; UE 5.3 now expects Visual Studio 2022 (C++20), not 2019.
+* **Tests:** 16 mouse unit tests (coordinate conversion, absolute normalisation, closed-loop verification, clicks/drag/scroll and error paths) and 4 UE 5.9 / bug-fix regression tests; 424 in total.
+
+## 1.6.0
 ## 1.6.0
 
 * **The second brain is a system-level Windows agent now, not only an Unreal one.** Pixie judges her own limits and hands complex tasks to the stronger model even when they are about Windows itself: PowerShell or cmd scripts, installing/updating/configuring software, environment setup, bulk file work, searching logs across disks, long multi-step maintenance — `claude_delegate` gained kinds `windows` and `system` (no Unreal zone is locked for them; explicit `files` still lock the named Windows paths, `files` may be left empty for a system-wide task). The delegation prompt, the Pixie system prompt and both heavy agents' prompts teach this split.
@@ -175,3 +183,4 @@ Every release with its installer is on the [Releases](https://github.com/PixieAi
 * **Large design documents:** documents that are too long to keep in the prompt are searched on demand.
 * **Safety:** editor Python is checked before it runs, and dangerous terminal commands are blocked.
 * **Fixes:** actor rotation and attachment changes now land in the undo history. Rotation values are no longer swapped between axes.
+

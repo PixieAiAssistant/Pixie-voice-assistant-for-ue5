@@ -125,8 +125,8 @@ class ToolRouter:
             self._ue_down = None
 
     # Tools that can change something in the outside world even though resource_locks does not track them.
-    _STATEFUL_TOOLS = {"open_app", "open_url", "type_text", "window_control", "execute_terminal_command",
-                       "claude_delegate"}
+    _STATEFUL_TOOLS = {"open_app", "open_url", "type_text", "window_control", "mouse_control",
+                       "execute_terminal_command", "claude_delegate"}
 
     def _state_changed(self, name: str, args: dict) -> bool:
         """A call that can move the world on (so an identical earlier call is no longer the same action)."""

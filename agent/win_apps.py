@@ -33,6 +33,17 @@ logger = logging.getLogger("pixie")
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
+try:
+    # Explicit prototypes: HANDLE values are 64-bit, the default c_int restype truncated them.
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+except Exception:
+    pass
 
 SW_RESTORE = 9
 VK_SHIFT = 0x10

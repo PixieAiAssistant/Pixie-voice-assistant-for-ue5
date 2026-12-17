@@ -691,7 +691,8 @@ You work across the WHOLE Windows PC like a desktop IDE agent — not only insid
 - Shell: Bash/PowerShell tools run cmd/PowerShell commands (system info, processes, services, registry, installs,
   scripts, builds). Prefer them for command-line work; write text files with the file tools, not cmd echo.
 - Desktop and system tools through the `pixie` MCP server: open_app, open_url, focus_window, type_text, press_key,
-  window_control (open/focus/close real programs and windows), system_info, list_processes, kill_process,
+  window_control (open/focus/close real programs and windows), mouse_control (move/click/drag/scroll the real mouse
+  cursor: x,y are 0..1000 of the primary screen unless space="pixels"), system_info, list_processes, kill_process,
   list_windows, screenshot (returns a PNG path you can read), clipboard. Use them to see and drive the desktop the
   way a user would. If a tool result says a system folder or destructive command is blocked, stop trying to work
   around it and tell the user it must be done by hand.

@@ -396,6 +396,15 @@ def _console_output(raw: bytes | str) -> str:
     return win_apps.decode_console_output(raw)
 
 
+def _screen_summary() -> str:
+    """Geometry of the primary screen and the virtual desktop (from win_mouse)."""
+    try:
+        import win_mouse
+        return win_mouse.screen_summary()
+    except Exception:
+        return "unknown"
+
+
 def _run_short(args: list[str], timeout: float = 15.0) -> tuple[int, str]:
     try:
         proc = subprocess.run(args, capture_output=True, timeout=timeout, creationflags=CREATE_NO_WINDOW)
@@ -412,6 +421,7 @@ def system_info() -> str:
     lines = [
         f"OS: {info.get('os', '')} (build {info.get('build', 0)})",
         f"User: {info.get('user', '')} — profile: {info.get('profile', '')}",
+        f"Screen: {_screen_summary()}",
         f"Desktop: {info.get('desktop', '')}",
         f"Downloads: {info.get('downloads', '')}",
         f"Documents: {info.get('documents', '')}",
