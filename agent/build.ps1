@@ -42,6 +42,7 @@ pyinstaller --noconfirm --onedir --windowed --name Pixie `
   --hidden-import=brain_console `
   --hidden-import=ue_bridge `
   --hidden-import=ue58_core `
+  --hidden-import=plugin_builder `
   --hidden-import=ue_script_library `
   --hidden-import=remote_execution `
   --hidden-import=pyaudio `

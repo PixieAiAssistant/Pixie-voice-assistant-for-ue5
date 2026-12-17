@@ -59,3 +59,6 @@ agent/ue_versions/*/plugin/**/Intermediate/
 ue_plugin/PixieBridge/Binaries/
 ue_plugin/PixieBridge/Intermediate/
 ue_plugin/Tests/.work/
+
+# PixieBridge builds made on this PC for UE versions without a shipped build (plugin_builder.py)
+agent/plugin_builds/

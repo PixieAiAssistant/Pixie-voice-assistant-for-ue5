@@ -1,4 +1,4 @@
-# UE 5.8 — Batch actor edits: by class, Outliner folders, hide, tags
+# UE 5 — Batch actor edits: by class, Outliner folders, hide, tags
 
 Verified by test on UE 5.8.4. Iterating level actors and editing each one is a single undoable edit.
 

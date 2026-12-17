@@ -1,4 +1,4 @@
-# UE 5.8 — First / third person camera
+# UE 5 — First / third person camera
 
 ```python
 # SpringArm: TargetArmLength 0 = first person, ~350 = third person

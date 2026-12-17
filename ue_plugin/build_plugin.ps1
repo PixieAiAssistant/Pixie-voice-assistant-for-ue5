@@ -8,7 +8,8 @@
 # engine version into the user's project\Plugins folder.
 #
 # Requirements: that engine version installed + Visual Studio with the C++ game workload.
-# Run it once per supported engine version (5.6, 5.7, 5.8, ...).
+# Only needed for a build shipped with Pixie (5.8 today). Users of other UE 5 versions get the plugin built on
+# their own PC by agent/plugin_builder.py with the same BuildPlugin command.
 
 param(
     [Parameter(Mandatory = $true)][string]$EngineDir

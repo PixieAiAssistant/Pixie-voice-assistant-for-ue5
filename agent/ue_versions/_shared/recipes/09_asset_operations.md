@@ -1,4 +1,4 @@
-# UE 5.8 — Assets: folder, copy, rename, delete, save
+# UE 5 — Assets: folder, copy, rename, delete, save
 
 Verified by test on UE 5.8.4. Asset file operations are NOT undone by Ctrl+Z / ue_undo:
 ask the user before deleting or renaming.

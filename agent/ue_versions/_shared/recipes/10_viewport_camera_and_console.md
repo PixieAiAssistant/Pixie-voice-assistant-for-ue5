@@ -1,4 +1,4 @@
-# UE 5.8 — Editor viewport camera and console commands
+# UE 5 — Editor viewport camera and console commands
 
 Verified by test on UE 5.8.4.
 

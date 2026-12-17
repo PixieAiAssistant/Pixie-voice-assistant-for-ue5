@@ -3,7 +3,8 @@
 The stock Unreal Engine Python API cannot create nodes and wires in Blueprint graphs, delete or rename
 variables, set function parameters, build BSP brushes or return a detailed compiler log. PixieBridge is a small
 editor-only plugin that adds these abilities. The Pixie voice agent talks to it over Python Remote Execution.
-The current build targets **Unreal Engine 5.8**; that is the only version shipped in `agent/ue_versions/`.
+One source serves **Unreal Engine 5.0 – 5.8**. The 5.8 build ships prebuilt in `agent/ue_versions/5.8/plugin`; for 5.0 – 5.7
+Pixie compiles this same source once on the user's PC with their engine and Visual Studio (`agent/plugin_builder.py`).
 
 ## How it works
 
@@ -73,7 +74,9 @@ The JSON protocol is the same for every version. Differences in the engine API a
 3. If the protocol itself changes, increase `Pixie::ApiVersion`.
 
 The code already handles the differences between UE 5.0 and 5.1+ (`PC_Real`, `FindFirstObject`,
-`FTopLevelAssetPath`, `ImportText_InContainer`). The main target version is 5.8.
+`FTopLevelAssetPath`, `ImportText_InContainer`). The main target version is 5.8. `agent/tests/test_engine_versions.py`
+fails if a newer-than-5.0 API is used outside a matching `PIXIE_UE_AT_LEAST` guard, so a change made on 5.8 cannot
+silently break the build on older engines.
 
 ## Tests
 

@@ -925,6 +925,23 @@ def _install_plugin() -> str:
             f"✅ PixieBridge copied to {detail}. Restart Unreal Editor (save your work!): after the restart "
             "graph logic, variables, functions and dispatchers become available."
         )
+    if code == "no_package" and engine in ue_versions.available_versions() and ue_versions.plugin_source() is not None:
+        import plugin_builder
+
+        def done(ok_build, build_code, build_detail):
+            if ok_build:
+                ue_versions.install_plugin(project, engine)
+
+        started = plugin_builder.start(engine, on_done=done)
+        if started in ("started", "building"):
+            return (
+                f"⏳ PixieBridge for UE {engine} is being built on this PC (once, usually 2-5 minutes) and is installed into "
+                "the project automatically when done. Tell the user: after that, restart Unreal Editor once; until then "
+                "Blueprint graph edits are unavailable, everything else works."
+            )
+        reason = {"no_compiler": "Visual Studio with the 'Game development with C++' workload is needed to build it",
+                  "no_engine": f"the UE {engine} engine folder was not found on this PC"}.get(started, "the build failed")
+        return f"❌ PixieBridge for UE {engine} could not be built: {reason}. Details are on the Pixie home screen."
     if code == "no_package":
         return (
             f"❌ This Pixie build has no PixieBridge for UE {engine}. Supported versions: "

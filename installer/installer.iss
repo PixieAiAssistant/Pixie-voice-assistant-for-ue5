@@ -32,7 +32,7 @@
 
 #define MyAppName "Pixie"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.0"
+  #define MyAppVersion "1.5.0"
 #endif
 #define MyAppPublisher "Pixie Assistant"
 #define MyAppURL "https://pixie-ai.pro/"
@@ -85,13 +85,18 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
+[InstallDelete]
+; 1.5: the recipes moved from ue_versions\5.8\recipes to ue_versions\_shared\recipes (they serve every UE 5 version).
+Type: filesandordirs; Name: "{app}\ue_versions\5.8\recipes"
+
 [Files]
 ; The whole PyInstaller --onedir folder (Pixie.exe + all DLLs/dependencies next to it).
 ; That is why Source points to "\Pixie\*" and not to a single exe file.
 Source: "{#SourceDist}\Pixie\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; Files for each Unreal Engine version: ue_versions\<version>\: API reference,
-; recipes and the built PixieBridge plugin (plugin\, created by ue_plugin\build_plugin.ps1).
+; Files for each Unreal Engine version: ue_versions\<version>\ (version notes, the shipped PixieBridge build in
+; plugin\, created by ue_plugin\build_plugin.ps1) and ue_versions\_shared\ (API rules and recipes for every UE 5
+; version). Versions without a shipped build get one built on the user's PC (plugin_builder.py -> {app}\plugin_builds).
 ; Needed only for Pro features, but always copied: the guard in
 ; licensing.is_pro_active() blocks access without a subscription.
 Source: "{#SourcePython}\ue_versions\*"; DestDir: "{app}\ue_versions"; Excludes: "README.md"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -156,6 +161,7 @@ Type: files; Name: "{app}\*.log"
 Type: files; Name: "{app}\_internal\*"
 Type: dirifempty; Name: "{app}\_internal"
 Type: dirifempty; Name: "{app}\ue_versions"
+Type: filesandordirs; Name: "{app}\plugin_builds"
 Type: dirifempty; Name: "{app}"
 
 [Code]

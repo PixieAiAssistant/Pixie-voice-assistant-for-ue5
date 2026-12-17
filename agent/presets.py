@@ -78,19 +78,19 @@ PERSONALITY_PRESETS: dict[str, dict[str, str]] = {
 PROJECT_TYPES: dict[str, dict[str, str]] = {
     "ue_shooter": {
         "label": "Unreal Engine — Shooter",
-        "prompt": "The user is developing a shooter game in Unreal Engine 5.8.",
+        "prompt": "The user is developing a shooter game in Unreal Engine 5.",
     },
     "ue_platformer": {
         "label": "Unreal Engine — Platformer / Side-scroller",
-        "prompt": "The user is developing a platformer / side-scrolling game in Unreal Engine 5.8.",
+        "prompt": "The user is developing a platformer / side-scrolling game in Unreal Engine 5.",
     },
     "ue_rpg": {
         "label": "Unreal Engine — RPG / Adventure",
-        "prompt": "The user is developing an RPG or adventure game in Unreal Engine 5.8.",
+        "prompt": "The user is developing an RPG or adventure game in Unreal Engine 5.",
     },
     "ue_other": {
         "label": "Unreal Engine — Other genre",
-        "prompt": "The user is developing a game in Unreal Engine 5.8 (genre not specified).",
+        "prompt": "The user is developing a game in Unreal Engine 5 (genre not specified).",
     },
     "no_ue": {
         "label": "Not using Unreal Engine (Windows assistant only)",

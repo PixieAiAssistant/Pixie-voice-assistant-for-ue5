@@ -1,4 +1,4 @@
-# UE 5.8 — Mesh in the level: cube/sphere, scale, material
+# UE 5 — Mesh in the level: cube/sphere, scale, material
 
 Verified by test on UE 5.8.4. Engine basic shapes: /Engine/BasicShapes/Cube, Sphere, Cylinder, Cone, Plane.
 

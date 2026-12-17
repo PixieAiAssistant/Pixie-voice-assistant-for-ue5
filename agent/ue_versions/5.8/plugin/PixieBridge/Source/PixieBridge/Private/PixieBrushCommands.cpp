@@ -122,7 +122,12 @@ FPixieJson PixieCmd::BrushAdd(const FPixieJson& Req)
 				return ErrorJson(FString::Printf(TEXT("%s has no setting '%s'"), BuilderName, *Entry.Key), Names);
 			}
 			const FString Text = JsonValueToString(Entry.Value);
-			if (!Found->ImportText_InContainer(*Text, Builder, Builder, PPF_None))
+#if PIXIE_UE_AT_LEAST(5, 1)
+			const TCHAR* Parsed = Found->ImportText_InContainer(*Text, Builder, Builder, PPF_None);
+#else
+			const TCHAR* Parsed = Found->ImportText(*Text, Found->ContainerPtrToValuePtr<uint8>(Builder), PPF_None, Builder);
+#endif
+			if (!Parsed)
 			{
 				return ErrorJson(FString::Printf(TEXT("bad value '%s' for %s"), *Text, *Found->GetName()));
 			}

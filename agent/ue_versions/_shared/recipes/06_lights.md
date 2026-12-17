@@ -1,4 +1,4 @@
-# UE 5.8 — Lights: spawn a light, intensity, color, radius
+# UE 5 — Lights: spawn a light, intensity, color, radius
 
 Verified by test on UE 5.8.4 (ue_tests/pixie_live_tests.py). The whole script is one undoable edit.
 

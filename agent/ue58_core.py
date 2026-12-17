@@ -1,4 +1,5 @@
-"""Shared Python helpers for Unreal Engine 5.8 (Remote Execution)."""
+"""Shared Python helpers for Unreal Engine 5.0-5.8 (Remote Execution). Version differences are feature-detected
+(hasattr checks) inside the helpers, so one module serves every supported version."""
 
 PIXIE_COMMON_HELPERS = '''
 import ast

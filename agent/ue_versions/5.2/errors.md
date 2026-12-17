@@ -1,0 +1,2 @@
+- Python 3.10+ syntax (match, X | Y unions) — SyntaxError/TypeError in this editor (Python 3.9).
+- data.asset_class is empty ("None") in 5.1+: use data.asset_class_path.asset_name.

@@ -1,4 +1,4 @@
-"""Extended UE tools: project, assets, Blueprint, camera (API of the selected UE version, currently 5.8)."""
+"""Extended UE tools: project, assets, Blueprint, camera (API of the UE 5 version selected on the home screen, 5.0-5.8)."""
 
 from __future__ import annotations
 

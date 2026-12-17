@@ -1,0 +1,2 @@
+- data.asset_class is empty ("None") in 5.1+: use data.asset_class_path.asset_name.
+- unreal.ToolsetLibrary does not exist in this version.

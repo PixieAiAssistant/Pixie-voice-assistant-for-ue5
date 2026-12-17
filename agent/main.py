@@ -7,7 +7,7 @@ import queue
 import tempfile
 
 # App version
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 
 
 # =========================================================================
@@ -2747,7 +2747,40 @@ def _auto_install_plugin() -> str:
     if res.code == "locked":
         return ("A newer PixieBridge is ready but the open editor holds the old files: it is updated automatically "
                 "next time the editor is closed. Everything keeps working meanwhile.")
+    if res.code == "needs_build":
+        return _plugin_build_note(project)
     return ""
+
+
+def _plugin_build_note(project) -> str:
+    """No PixieBridge build ships for this UE version: build it on this PC in the background (the dashboard may
+    already be doing it — the build is shared) and install it when done. Returns a note for the model."""
+    import plugin_builder
+
+    def done(ok, code, detail):
+        print(f"[System]: PixieBridge build for UE {UE_VERSION}: {code}")
+        if ok:
+            again = ue_versions.ensure_plugin(project, UE_VERSION)
+            print(f"[System]: PixieBridge: {again.code}")
+
+    st = plugin_builder.status(UE_VERSION)
+    if st.get("state") == "failed" and st.get("code") in ("build_failed", "error"):
+        started = "failed"
+    else:
+        started = plugin_builder.start(UE_VERSION, load_config(), on_done=done)
+    print(f"[System]: PixieBridge for UE {UE_VERSION}: no shipped build, local build: {started}")
+    if started in ("started", "building"):
+        return (f"PIXIEBRIDGE (the Blueprint graph plugin) is being built on this PC for UE {UE_VERSION} right now — once, "
+                "usually 2-5 minutes; it is installed into the project automatically and works after the user restarts "
+                "the editor. Until then Blueprint GRAPH edits (nodes, wires, functions) are unavailable; everything else "
+                "works. Mention it only when the user asks for Blueprint logic.")
+    reason = {
+        "no_compiler": "Visual Studio with the C++ game development workload is not installed",
+        "no_engine": f"the UE {UE_VERSION} engine folder was not found",
+    }.get(started, "the build failed (details on the Pixie home screen)")
+    return (f"PIXIEBRIDGE (the Blueprint graph plugin) is not available for UE {UE_VERSION}: Pixie builds it on this PC "
+            f"and cannot right now — {reason}. Blueprint GRAPH edits are unavailable; creating Blueprints, components, "
+            "variables and everything else works. Explain this only when the user asks for Blueprint logic.")
 
 
 async def main():

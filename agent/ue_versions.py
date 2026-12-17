@@ -1,7 +1,9 @@
 """Unreal Engine versions: version selection, per-version files, and installing the PixieBridge plugin into a project.
 
-Everything that depends on the engine version (API reference, common errors, recipes, the built plugin)
-lives in ue_versions/<version>/, see ue_versions/README.md. The module does not depend on the UI or on
+Everything that depends on the engine version lives in ue_versions/<version>/ (version notes, the built plugin);
+what holds for every UE 5 version lives in ue_versions/_shared/ (API rules, common errors, recipes), see
+ue_versions/README.md. A version without a shipped plugin build gets one built on the user's PC from the shipped
+plugin source by plugin_builder.py (their engine + Visual Studio), once. The module does not depend on the UI or on
 a connection to Unreal: it works with files, so it is used both by the main screen
 (the "Install" button) and by the agent (prompt, recipe library, voice install).
 """
@@ -19,7 +21,11 @@ from pathlib import Path
 from config_loader import BASE_DIR, load_config
 
 VERSIONS_DIR = BASE_DIR / "ue_versions"
+# PixieBridge builds made on this PC for versions without a shipped build (plugin_builder.py).
+LOCAL_BUILDS_DIR = BASE_DIR / "plugin_builds"
 DEFAULT_VERSION = "5.8"
+SHARED = "_shared"
+_VERSION_DIR_RE = re.compile(r"^\d+\.\d+$")
 PLUGIN_NAME = "PixieBridge"
 _LAUNCHER_DAT = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Epic" / "UnrealEngineLauncher" / "LauncherInstalled.dat"
 
@@ -42,7 +48,8 @@ def available_versions() -> list[str]:
     """Versions that have files (a folder with cheatsheet.md), newest first."""
     if not VERSIONS_DIR.is_dir():
         return [DEFAULT_VERSION]
-    found = [p.name for p in VERSIONS_DIR.iterdir() if p.is_dir() and (p / "cheatsheet.md").exists()]
+    found = [p.name for p in VERSIONS_DIR.iterdir()
+             if p.is_dir() and _VERSION_DIR_RE.match(p.name) and (p / "cheatsheet.md").exists()]
     return sorted(found, key=_version_key, reverse=True) or [DEFAULT_VERSION]
 
 
@@ -58,8 +65,19 @@ def version_dir(version: str) -> Path:
     return VERSIONS_DIR / major_minor(version)
 
 
+def shared_dir() -> Path:
+    return VERSIONS_DIR / SHARED
+
+
 def recipes_dir(version: str) -> Path:
-    return version_dir(version) / "recipes"
+    """The version's own recipes if it has any, otherwise the recipes shared by every UE 5 version."""
+    own = version_dir(version) / "recipes"
+    try:
+        if own.is_dir() and any(p.suffix.lower() in (".md", ".py") for p in own.iterdir()):
+            return own
+    except OSError:
+        pass
+    return shared_dir() / "recipes"
 
 
 def _read(path: Path) -> str:
@@ -69,12 +87,26 @@ def _read(path: Path) -> str:
         return ""
 
 
+def _compose(version: str, name: str, title: str, shared_title: str) -> str:
+    """Version notes first (they override), then the rules shared by every UE 5 version."""
+    mm = major_minor(version) or DEFAULT_VERSION
+    own = _read(version_dir(mm) / name)
+    shared = _read(shared_dir() / name)
+    if not shared:
+        return own  # an old layout: the version file is the whole sheet
+    parts = [title.format(v=mm), "=" * len(title.format(v=mm))]
+    if own:
+        parts += [f"UE {mm} SPECIFICS:", own, ""]
+    parts += [shared_title, shared]
+    return "\n".join(parts).strip()
+
+
 def cheatsheet(version: str) -> str:
-    return _read(version_dir(version) / "cheatsheet.md")
+    return _compose(version, "cheatsheet.md", "UNREAL ENGINE {v} — CRITICAL API RULES", "RULES FOR EVERY UE 5 VERSION:")
 
 
 def error_catalog(version: str) -> str:
-    return _read(version_dir(version) / "errors.md")
+    return _compose(version, "errors.md", "COMMON UE {v} PYTHON MISTAKES (avoid them)", "IN EVERY UE 5 VERSION:")
 
 
 # Python helpers that Pixie prepends to every script in Unreal (finding actors,
@@ -100,11 +132,44 @@ def common_helpers(version: str | None = None) -> str:
     return module.PIXIE_COMMON_HELPERS
 
 
-def plugin_package(version: str) -> Path | None:
-    """The built PixieBridge for a version (with binaries), or None."""
+def _has_build(path: Path) -> bool:
+    return (path / f"{PLUGIN_NAME}.uplugin").exists() and (path / "Binaries").is_dir()
+
+
+def shipped_package(version: str) -> Path | None:
+    """The PixieBridge build shipped with Pixie for a version, or None."""
     path = version_dir(version) / "plugin" / PLUGIN_NAME
-    if (path / f"{PLUGIN_NAME}.uplugin").exists() and (path / "Binaries").is_dir():
-        return path
+    return path if _has_build(path) else None
+
+
+def local_package(version: str) -> Path | None:
+    """A PixieBridge build made on this PC (plugin_builder.py) from the current plugin source, or None.
+    A build from an older source (Pixie was updated) does not count: it is rebuilt."""
+    path = LOCAL_BUILDS_DIR / (major_minor(version) or "?") / PLUGIN_NAME
+    if not _has_build(path):
+        return None
+    source = plugin_source()
+    if source is not None:
+        wanted = str(_read_uplugin(source).get("VersionName", ""))
+        if wanted and str(_read_uplugin(path).get("VersionName", "")) != wanted:
+            return None
+    return path
+
+
+def plugin_package(version: str) -> Path | None:
+    """The PixieBridge build for a version (with binaries): shipped, or built on this PC. None: none yet."""
+    return shipped_package(version) or local_package(version)
+
+
+def plugin_source() -> Path | None:
+    """The version-independent PixieBridge source shipped with Pixie (the plugin folder of the newest version
+    that carries Source/), used to build the plugin for other versions on the user's PC."""
+    if not VERSIONS_DIR.is_dir():
+        return None
+    for version in available_versions():
+        path = version_dir(version) / "plugin" / PLUGIN_NAME
+        if (path / f"{PLUGIN_NAME}.uplugin").exists() and (path / "Source").is_dir():
+            return path
     return None
 
 
@@ -112,20 +177,80 @@ def plugin_package(version: str) -> Path | None:
 # What the user has installed
 # ---------------------------------------------------------------------------
 
-def installed_engines() -> dict[str, Path]:
-    """UE versions installed through the Epic Games Launcher: {'5.8': Path(...)}."""
+def engine_dir_version(folder: str | os.PathLike | None) -> str:
+    """'5.6' for an Unreal Engine folder (from Engine/Build/Build.version), '' if it is not one."""
+    if not folder:
+        return ""
+    try:
+        data = json.loads((Path(str(folder)) / "Engine" / "Build" / "Build.version").read_text(encoding="utf-8-sig"))
+        return f"{int(data['MajorVersion'])}.{int(data['MinorVersion'])}"
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def _registry_builds() -> list[Path]:
+    """Engines registered by the editor itself (HKCU\\Software\\Epic Games\\Unreal Engine\\Builds): source
+    builds and engines copied by hand, which the Launcher does not list."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    found: list[Path] = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Epic Games\Unreal Engine\Builds") as key:
+            index = 0
+            while True:
+                try:
+                    _name, value, _kind = winreg.EnumValue(key, index)
+                except OSError:
+                    break
+                index += 1
+                if isinstance(value, str) and value.strip():
+                    found.append(Path(value.strip()))
+    except OSError:
+        pass
+    return found
+
+
+def _epic_dirs() -> list[Path]:
+    """UE_x.y folders in the Launcher's default location."""
+    found: list[Path] = []
+    for base in {os.environ.get("ProgramFiles", r"C:\Program Files"), r"C:\Program Files"}:
+        try:
+            found += [p for p in (Path(base) / "Epic Games").iterdir() if p.name.upper().startswith("UE_")]
+        except OSError:
+            pass
+    return found
+
+
+def installed_engines(config: dict | None = None) -> dict[str, Path]:
+    """UE versions on this PC: {'5.8': Path(...)}. Sources: the Epic Games Launcher, engines registered by the
+    editor (source builds, copied engines), the default Epic Games folders and ue_engine_path from the config.
+    The version is read from the engine's own Build.version where possible."""
     result: dict[str, Path] = {}
     try:
         data = json.loads(_LAUNCHER_DAT.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return result
-    for item in data.get("InstallationList", []):
+        data = {}
+    for item in data.get("InstallationList", []) if isinstance(data, dict) else []:
         app = str(item.get("AppName", ""))
         location = Path(str(item.get("InstallLocation", "")))
         if app.startswith("UE_") and location.is_dir():
-            version = major_minor(app)
+            version = engine_dir_version(location) or major_minor(app)
             if version:
-                result[version] = location
+                result.setdefault(version, location)
+    candidates = list(_registry_builds()) + _epic_dirs()
+    try:
+        cfg = config if config is not None else load_config()
+    except Exception:
+        cfg = {}
+    configured = str(cfg.get("ue_engine_path") or "").strip().strip('"')
+    if configured:
+        candidates.append(Path(configured))
+    for path in candidates:
+        version = engine_dir_version(path)
+        if version:
+            result.setdefault(version, path)
     return result
 
 
@@ -285,7 +410,7 @@ def install_plugin(project_path: str | os.PathLike | None, version: str) -> tupl
 
 @dataclass
 class EnsureResult:
-    code: str            # installed_now | up_to_date | no_project | no_package | version_mismatch | locked | error
+    code: str            # installed_now | up_to_date | no_project | needs_build | no_package | version_mismatch | locked | error
     state: PluginState
     detail: str = ""
 
@@ -309,6 +434,10 @@ def ensure_plugin(project_path: str | os.PathLike | None, version: str, install=
     if state.code == "installed":
         return EnsureResult("up_to_date", state)
     if state.code == "no_package":
+        # No build shipped for this version: Pixie can build one on this PC from the shipped source
+        # (plugin_builder.py, with the user's engine and Visual Studio). The caller starts that build.
+        if plugin_source() is not None:
+            return EnsureResult("needs_build", state, wanted)
         return EnsureResult("no_package", state, wanted)
     ok, code, detail = (install or install_plugin)(project_path, version)
     if ok:

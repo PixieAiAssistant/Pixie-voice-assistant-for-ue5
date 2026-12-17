@@ -32,6 +32,7 @@ from localization import _ as _loc, personality_label, project_label
 PRICING_URL = licensing.PRO_PURCHASE_URL  # single purchase URL: the website's pricing section
 WINDOW_SIZE = "468x760"
 PLUGIN_RETRY_MS = 5000      # plugin files locked by a running editor: try again by itself
+PLUGIN_BUILD_POLL_MS = 4000  # PixieBridge being built on this PC for the selected version: check again
 
 # Marker argument: when started with this flag, the process is the AGENT
 # (launched by the dashboard as a child process; it runs main()).
@@ -323,7 +324,7 @@ class Dashboard(ctk.CTk):
             card, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w"), pad=32)
         self.ue_status_label.pack(fill="x", padx=16, pady=(10, 12))
         self.ue_retry_btn = theme.button(card, _loc("ue_retry_btn", self._lang), "secondary", height=30,
-                                         command=lambda: self._ensure_plugin(force_note=True))
+                                         command=lambda: self._ensure_plugin(force_note=True, rebuild=True))
         self._plugin_retry_job = None
         self._ensure_plugin()
 
@@ -336,7 +337,32 @@ class Dashboard(ctk.CTk):
         note = _loc("ue_restart_hint", self._lang) if self._is_agent_running() else ""
         self._ensure_plugin(note)
 
-    def _ensure_plugin(self, note: str = "", force_note: bool = False):
+    def _plugin_build_lines(self, version: str, rebuild: bool = False) -> tuple[list[str], bool, bool]:
+        """No PixieBridge build for this version yet: build it on this PC (plugin_builder) and report.
+        Returns (lines, retry button, poll again)."""
+        import plugin_builder
+        st = plugin_builder.status(version)
+        state, code = st.get("state"), st.get("code")
+        # A failed compile is retried only by the button; a missing engine/compiler is re-checked every time
+        # (the user may have installed Visual Studio meanwhile).
+        if state != "building" and (rebuild or state in ("idle", "done") or code not in ("build_failed", "error")):
+            started = plugin_builder.start(version, self.data)
+            st = plugin_builder.status(version)
+            state, code = ("building", "") if started in ("started", "building") else (st.get("state"), st.get("code"))
+        if state == "building":
+            return [_loc("ue_plugin_building", self._lang, version=version)], False, True
+        if code == "no_compiler":
+            vs = " / ".join(plugin_builder.vs_label(m) for m in plugin_builder.expected_vs(version))
+            return [_loc("ue_plugin_no_compiler", self._lang, version=version, vs=vs)], True, False
+        if code == "no_engine":
+            return [_loc("ue_plugin_no_engine", self._lang, version=version)], True, False
+        if code == "no_source":
+            return [_loc("ue_plugin_no_package", self._lang, version=version)], False, False
+        error = str(st.get("detail") or code or "").strip().splitlines()
+        return [_loc("ue_plugin_build_failed", self._lang, version=version, error=(error[0] if error else "?")[:220],
+                     log=str(st.get("log") or plugin_builder.log_path(version)))], True, False
+
+    def _ensure_plugin(self, note: str = "", force_note: bool = False, rebuild: bool = False):
         """Installs/updates PixieBridge for the selected version by itself and shows the result."""
         if getattr(self, "_plugin_retry_job", None):
             try:
@@ -369,6 +395,11 @@ class Dashboard(ctk.CTk):
             color = theme.COLOR_SUCCESS
         elif result.code == "no_package":
             lines.append(_loc("ue_plugin_no_package", self._lang, version=version))
+        elif result.code == "needs_build":
+            build_lines, retry, poll = self._plugin_build_lines(version, rebuild)
+            lines += build_lines
+            if poll:  # the build runs in the background: look again until it is done, then install
+                self._plugin_retry_job = self.after(PLUGIN_BUILD_POLL_MS, self._ensure_plugin)
         elif result.code == "locked":
             lines.append(_loc("ue_plugin_waiting_editor", self._lang))
             self._plugin_retry_job = self.after(PLUGIN_RETRY_MS, self._ensure_plugin)

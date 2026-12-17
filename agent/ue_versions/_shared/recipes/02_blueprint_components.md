@@ -1,4 +1,4 @@
-# UE 5.8 — Components of a Blueprint actor
+# UE 5 — Components of a Blueprint actor
 
 ```python
 # get_components_by_class often does NOT see the components of a BP actor!
