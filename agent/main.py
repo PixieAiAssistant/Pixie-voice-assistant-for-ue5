@@ -10,7 +10,7 @@ import win_mouse
 import vision_stream
 
 # App version
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 
 
 # =========================================================================
@@ -1504,8 +1504,12 @@ tools_list = [
         types.FunctionDeclaration(
             name="see_screen",
             description=(
-                "Look at the screen RIGHT NOW. The screen is NOT streamed continuously — you get screen frames "
-                "only when needed (free-tier friendly). action='look' (default): captures the current screen and "
+                "Look at the screen RIGHT NOW. You decide by yourself when to look — the user never asks you to "
+                "and never has to describe or screenshot the screen for you: never ask the user what is on the "
+                "screen — call this tool and look. On a new request after a pause the current screen is attached "
+                "automatically, so use look for a zoomed or fresher view. The screen is NOT streamed continuously "
+                "— you get screen frames only when needed (free-tier friendly). action='look' (default): captures "
+                "the current screen and "
                 "attaches it to the conversation above the tool result — call it whenever the answer or the next "
                 "step depends on what is on the screen (what is written, which dialog is open, where to click). "
                 "After every SUCCESSFUL GUI action (mouse_control, window_control, open_app, focus_window, "
@@ -2238,6 +2242,17 @@ def _build_system_instruction() -> str:
         "- If the user wants details or an explanation, then (and only then) speak longer.\n"
         "\n"
         "👁 SEEING THE SCREEN (on-demand — the screen is NOT streamed continuously):\n"
+        "YOU DECIDE when to look — the user never has to say 'look at the screen' and never has to describe or\n"
+        "screenshot it for you:\n"
+        "- When the user starts a request after a pause, a fresh frame is attached automatically — you already\n"
+        "  see the current screen; call see_screen only when you need a zoomed or even fresher look.\n"
+        "- Whenever a request is about anything visible or current (what is open, text on screen, an error, a\n"
+        "  dialog, 'что тут', 'это', 'так', 'он/она/оно', 'помоги разобраться', 'почему не работает') or you\n"
+        "  are not sure what the user refers to — call see_screen(action='look') FIRST (region\n"
+        "  'around_last_click' or 'active_window' for a zoomed read), then answer.\n"
+        "- Never say 'I can't see your screen', never ask the user to describe or send a screenshot, never guess\n"
+        "  from memory: one see_screen call gives you the real picture. When in doubt whether the screen matters\n"
+        "  — look: a look is cheap (~0.3-1.1k tokens), a wrong blind answer is not.\n"
         "You get screen frames only when they are needed (free-tier friendly):\n"
         "- `see_screen(action='look')` captures the CURRENT screen (or a region) and attaches it to the conversation\n"
         "  above the tool result — call it whenever the answer or the next step depends on what is on the screen\n"
@@ -2522,6 +2537,7 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
     speaking_since = None  # when the current reply started (for warm-up)
     loud_run = 0.0         # for how many seconds in a row the microphone has been above the threshold
     voice_activity = voice_flow.VoiceActivity(min_rms=_VOICE_MIN_RMS)  # local voice detection for the reply hold
+    voice_prev = False     # previous frame was voice (rising edge = the user started a new phrase)
 
     try:
         while not stop_event.is_set():
@@ -2534,6 +2550,7 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
                     # the model hears silence (the session stays alive, but nothing reaches Pixie).
                     speaking_since, echo_floor, loud_run = None, None, 0.0
                     preroll.clear()
+                    voice_prev = False
                     _PLAYBACK_STATE["user_voice_until"] = 0.0
                     await session.send_realtime_input(
                         audio=types.Blob(data=bytes(len(downsampled_data)), mime_type="audio/pcm;rate=16000"))
@@ -2546,7 +2563,18 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
                     speaking_since, echo_floor, loud_run = None, None, 0.0
                     preroll.clear()
                     # The microphone still hears the user: a reply that starts now must wait until the phrase ends.
-                    if voice_activity.update(mic_rms, now) and VOICE_HOLD_SECONDS > 0:
+                    quiet_before = voice_activity.quiet_for(now)
+                    voiced = voice_activity.update(mic_rms, now)
+                    if voiced and not voice_prev:
+                        # A new phrase after a pause: Pixie refreshes her own view of the screen automatically
+                        # (the user never has to ask her to look). vision_input_loop sends the frame before the
+                        # model answers the request.
+                        try:
+                            vision_stream.SERVICE.note_user_speech(quiet_before, now)
+                        except Exception:
+                            pass
+                    voice_prev = voiced
+                    if voiced and VOICE_HOLD_SECONDS > 0:
                         _PLAYBACK_STATE["user_voice_until"] = now + VOICE_HOLD_SECONDS
                 elif BARGE_IN:
                     preroll.append(downsampled_data)
@@ -2565,6 +2593,11 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
                         # The user interrupts: mute Pixie and give the model their voice.
                         logger.info("Barge-in: rms=%.0f floor=%.0f, interrupting the reply", rms, echo_floor)
                         print("\n[System]: Interrupting the reply, listening.")
+                        try:
+                            vision_stream.SERVICE.note_user_speech(float("inf"), now)
+                        except Exception:
+                            pass
+                        voice_prev = True
                         _PLAYBACK_STATE["flush"] = True
                         _PLAYBACK_STATE["epoch"] = int(_PLAYBACK_STATE.get("epoch", 0)) + 1
                         _PLAYBACK_STATE["turn_playing"] = False
@@ -2603,7 +2636,11 @@ async def vision_input_loop(session, stop_event):
     try:
         while not stop_event.is_set():
             try:
-                wait_s, spec = vision_stream.SERVICE.stream_tick()
+                spec = vision_stream.SERVICE.take_turn_frame()
+                if spec is None:
+                    wait_s, spec = vision_stream.SERVICE.stream_tick()
+                else:
+                    wait_s = 0.0
                 if spec is not None:
                     data = await asyncio.to_thread(vision_stream.SERVICE.capture_stream, spec)
                     if data:

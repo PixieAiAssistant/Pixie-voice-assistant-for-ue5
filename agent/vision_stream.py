@@ -7,8 +7,11 @@ Why on-demand instead of a constant screen stream:
     task really needs them.
 
 How frames reach the model:
-  * see_screen(action="look") — capture the screen (or a region) and attach it to the model's view: main.py
-    pushes the JPEG through the realtime video channel BEFORE the tool response (live-verified; a
+  * the user NEVER has to ask Pixie to look: at the start of a request after a pause the agent attaches one
+    situational frame automatically (vision_turn_frame), so she already sees the current screen;
+  * see_screen(action="look") — the model looks by itself whenever a request is about anything visible or
+    unclear: capture the screen (or a region) and attach it to the model's view; main.py pushes the JPEG
+    through the realtime video channel BEFORE the tool response (live-verified; a
     send_client_content(turn_complete=False) image is ignored by the server while a tool_call is open);
   * after every successful GUI action (mouse_control / window_control / open_app / focus_window / type_text /
     press_key / ...) a fresh frame is attached automatically (vision_auto_frame; cropped around the last click
@@ -263,6 +266,9 @@ class VisionConfig:
     max_edge: int = 1280
     context_soft_limit: float = 0.80   # above this context fill a watch/background stream slows down
     context_reduce_fps: float = 0.5
+    turn_frame: bool = True            # one fresh frame when the user starts a new request after a pause
+    turn_idle_s: float = 20.0          # how long the user must have been quiet to count as a new request
+    turn_min_interval_s: float = 10.0  # never send an automatic turn frame more often than this
 
     @classmethod
     def from_config(cls, config) -> "VisionConfig":
@@ -296,6 +302,9 @@ class VisionConfig:
             max_edge=int(number("vision_max_edge", 1280, 320, 3840)),
             context_soft_limit=number("vision_context_soft_limit", 0.80, 0.3, 0.98),
             context_reduce_fps=number("vision_context_reduce_fps", 0.5, 0.1, API_MAX_FPS),
+            turn_frame=flag("vision_turn_frame", True),
+            turn_idle_s=number("vision_turn_idle_s", 20.0, 3.0, 600.0),
+            turn_min_interval_s=number("vision_turn_min_interval_s", 10.0, 2.0, 600.0),
         )
 
 
@@ -314,6 +323,8 @@ class VisionService:
         self._watch_spec: dict = {"region": "screen"}
         self._last_stream_at = -1e9
         self._last_stream_jpeg: bytes | None = None
+        self._last_frame_at = -1e9
+        self._turn_frame_requested = False
         self._last_click: tuple[int, int] | None = None
         self._context_tokens = 0
         self._context_limit = CONTEXT_LIMIT
@@ -333,10 +344,12 @@ class VisionService:
         """New Live session (reconnect): forget pending frames, stop the stream, reset the counters."""
         with self._lock:
             self._pending.clear()
+            self._turn_frame_requested = False
         self._watch_until = 0.0
         self._watch_fps = 0.0
         self._last_stream_at = -1e9
         self._last_stream_jpeg = None
+        self._last_frame_at = -1e9
         self._context_tokens = 0
         self._stills = 0
         self._still_tokens = 0
@@ -391,8 +404,38 @@ class VisionService:
         if not jpeg:
             return None
         width, height = int(size[0]), int(size[1])
+        self._last_frame_at = self.clock()
         return Attachment(jpeg=jpeg, caption=caption, width=width, height=height,
                           region_desc=region_desc, tokens=estimate_still_tokens(width, height))
+
+    # ------------------------------------------------------------------ autonomous "turn" frame
+    def note_user_speech(self, quiet_seconds: float, now: float | None = None) -> bool:
+        """The user started a new phrase after `quiet_seconds` of silence (called by the audio loop, never by
+        the model). When the pause was long enough to be a new request and no fresh frame was shown recently,
+        one situational frame is requested — Pixie sees the current screen by herself, the user does not have
+        to ask her to look. Returns True when a frame was requested."""
+        if not self.cfg.turn_frame:
+            return False
+        now = self.clock() if now is None else float(now)
+        if float(quiet_seconds) < self.cfg.turn_idle_s:
+            return False                      # a pause mid-sentence, not a new request
+        if now < self._watch_until and self._watch_fps > 0:
+            return False                      # a live stream is already showing the screen
+        if self.cfg.background_fps > 0:
+            return False                      # the background stream already covers the screen
+        if now - self._last_frame_at < self.cfg.turn_min_interval_s:
+            return False                      # the model just saw a fresh frame (look / auto frame / stream)
+        with self._lock:
+            self._turn_frame_requested = True
+        return True
+
+    def take_turn_frame(self) -> dict | None:
+        """Spec for the pending automatic turn frame (consumed once), or None."""
+        with self._lock:
+            if not self._turn_frame_requested:
+                return None
+            self._turn_frame_requested = False
+        return {"region": "screen"}
 
     def _look_attachment(self, args: dict):
         rect, desc = resolve_region(
@@ -588,6 +631,7 @@ class VisionService:
 
     def mark_stream_sent(self, jpeg: bytes | None = None) -> None:
         self._last_stream_at = self.clock()
+        self._last_frame_at = self._last_stream_at
         self._stream_frames += 1
         if jpeg is not None:
             self._last_stream_jpeg = jpeg

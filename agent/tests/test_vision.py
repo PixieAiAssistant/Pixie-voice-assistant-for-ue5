@@ -416,5 +416,82 @@ class VisionServiceTest(unittest.TestCase):
         self.assertEqual(v.summarize_usage(object()), {"prompt": 0, "response": 0, "total": 0})
 
 
+class TurnFrameTest(unittest.TestCase):
+    """Pixie refreshes her view of the screen by herself when the user starts a new request."""
+
+    def setUp(self):
+        self.clock = FakeClock()
+        self.grabber = FakeGrabber()
+
+    def make(self, **overrides):
+        cfg = v.VisionConfig(auto_frame_settle_ms=0, **overrides)
+        return v.VisionService(config=cfg, grabber=self.grabber, clock=self.clock)
+
+    def test_new_request_after_pause_requests_exactly_one_frame(self):
+        svc = self.make()
+        with geometry_patch():
+            self.assertTrue(svc.note_user_speech(25.0))
+            spec = svc.take_turn_frame()
+            self.assertEqual(spec, {"region": "screen"})
+            self.assertIsNone(svc.take_turn_frame(), "consumed once")
+            jpeg = svc.capture_stream(spec)
+            self.assertTrue(jpeg, "the turn frame is a real full-screen JPEG")
+            svc.mark_stream_sent(jpeg)
+
+    def test_short_pause_is_not_a_new_request(self):
+        svc = self.make()
+        self.assertFalse(svc.note_user_speech(2.0), "a pause mid-sentence must not trigger a frame")
+        self.assertIsNone(svc.take_turn_frame())
+
+    def test_cooldown_after_a_recent_frame(self):
+        svc = self.make()
+        with geometry_patch():
+            self.assertTrue(svc.note_user_speech(30.0))
+            spec = svc.take_turn_frame()
+            jpeg = svc.capture_stream(spec)
+            svc.mark_stream_sent(jpeg)
+        self.clock.advance(1.0)
+        self.assertFalse(svc.note_user_speech(30.0), "cooldown after the previous turn frame")
+        self.clock.advance(10.0)
+        self.assertTrue(svc.note_user_speech(30.0), "a later request gets a fresh frame")
+
+    def test_a_fresh_look_or_action_frame_counts_as_recent(self):
+        svc = self.make()
+        with geometry_patch():
+            svc.tool({"action": "look"})
+            atts = svc.collect_after_tool("see_screen", {"action": "look"}, "ok")
+            self.assertEqual(len(atts), 1)
+            self.assertFalse(svc.note_user_speech(60.0), "the model just saw a fresh frame — no extra token cost")
+        svc2 = self.make()
+        with geometry_patch():
+            svc2.collect_after_tool("mouse_control", {"action": "click", "x": 500, "y": 500}, "✅ Clicked")
+            self.assertFalse(svc2.note_user_speech(60.0))
+
+    def test_disabled_or_already_streaming(self):
+        off = self.make(turn_frame=False)
+        self.assertFalse(off.note_user_speech(60.0))
+        with geometry_patch():
+            watching = self.make()
+            watching.tool({"action": "watch", "fps": 1, "seconds": 5})
+            self.assertFalse(watching.note_user_speech(60.0), "watch stream already shows the screen")
+            background = self.make(background_fps=0.5)
+            self.assertFalse(background.note_user_speech(60.0), "background stream already covers the screen")
+
+    def test_config_keys_and_reset(self):
+        cfg = v.VisionConfig.from_config({
+            "vision_turn_frame": "false", "vision_turn_idle_s": 0, "vision_turn_min_interval_s": 9999,
+        })
+        self.assertFalse(cfg.turn_frame)
+        self.assertEqual(cfg.turn_idle_s, 3.0)
+        self.assertEqual(cfg.turn_min_interval_s, 600.0)
+        defaults = v.VisionConfig()
+        self.assertTrue(defaults.turn_frame)
+        self.assertEqual(defaults.turn_idle_s, 20.0)
+        svc = self.make()
+        self.assertTrue(svc.note_user_speech(40.0))
+        svc.reset_session()
+        self.assertIsNone(svc.take_turn_frame(), "reconnect drops a stale request")
+
+
 if __name__ == "__main__":
     unittest.main()

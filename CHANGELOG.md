@@ -2,6 +2,13 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.7.1
+
+* **Pixie decides when to look at the screen by herself — the user never asks her to.**
+  * Prompt + `see_screen` description: any request about anything visible/current («что тут», «это», «почему не работает», an error, a dialog) or an unclear reference → look first, then answer; never say "I can't see your screen" and never ask the user to describe or screenshot it; when in doubt — look.
+  * Automatic situational frame (`vision_stream.note_user_speech` / `take_turn_frame`, hooked into the local VAD rising edge and barge-in in `audio_input_loop`, sent by `vision_input_loop`): one fresh full-screen frame when the user starts a new request after a pause (`vision_turn_idle_s` 20 s, cooldown `vision_turn_min_interval_s` 10 s, `vision_turn_frame` on/off); skipped while a watch/background stream runs or a frame was shown recently. Live-verified with only an `answer` tool available: the model reported the code shown on screen from the automatic frame.
+  * Tests: 6 new turn-frame tests — 472 total.
+
 ## 1.7.0
 
 * **On-demand vision instead of a constant 0.2 FPS screen stream (free-tier friendly).** Live audit on `gemini-4-live`: the API hard-caps streamed video at JPEG ≤ 1 FPS; every frame stays in the 131k-token context (audio + video at 0.2 FPS fill it in ~30 min, at 1 FPS in ~10 min); free-tier keys are bound by per-project TPM / concurrent-session limits. Measured live: one 1280×720 still ≈ 1100 image tokens, a streamed frame at `media_resolution=LOW` ≈ 45–70 tokens (165 at the default), audio input 25 tok/s; 80 s continuous 1 FPS (LOW) + audio on a free key: 0 errors.

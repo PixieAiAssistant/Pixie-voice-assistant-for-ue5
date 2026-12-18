@@ -136,6 +136,9 @@ DEFAULTS: dict[str, Any] = {
     "vision_max_edge": 1280,                # longest side of an attached frame in pixels
     "vision_context_soft_limit": 0.80,      # above this context fill a watch stream slows down
     "vision_context_reduce_fps": 0.5,       # the slowed-down fps
+    "vision_turn_frame": True,              # one fresh frame when the user starts a new request after a pause
+    "vision_turn_idle_s": 20.0,             # how long the user must be quiet to count as a new request
+    "vision_turn_min_interval_s": 10.0,     # never send an automatic turn frame more often than this
     "telemetry": False,  # reserved: telemetry is not implemented yet and sends nothing
     "onboarding_complete": False,
     # The second, "heavy" agent: Claude Code CLI or an OpenRouter model (claude_agent.py / openrouter_agent.py).
