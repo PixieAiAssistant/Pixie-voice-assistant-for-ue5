@@ -19,7 +19,9 @@ Every release with its installer is on the [Releases](https://github.com/PixieAi
   * **Blueprint graph edits with stale node ids** (the graph changed, e.g. after the second brain edited it): remove/unlink ops for nodes already gone are dropped and the edit is retried once; other ops get «read the graph again».
   * **Second brain:** Unreal tasks the user asked for are delegated right after Pixie's own tool fails (no extra question); Windows/system changes still ask first.
   * **Prompt:** beginner words → Unreal terms, collision/two-sided how-to, delete rules, truthful naming of copies («empty» only when it is empty). The island's «just done» + Undo chip stays 15 s (was 6).
-  * **Tests:** new `test_ue58_live_fixes.py` (29). Python suite **530 tests OK**. Collision helpers, component lookup and the used editor APIs checked live on UE 5.8.4 on transient objects.
+  * **Gemini Live 1 is the default model.** `gemini-live-1` (Google's GA production real-time model, Dec 16 2026) is the new default and is marked «★ recommended» in the model picker with a one-line hint; `gemini-4-live` stays as the alternative; `gemini-3.8-live` and `gemini-3.1-flash-live-preview` were removed. Config v4 moves the old default and the removed models to `gemini-live-1`; a hand-picked `gemini-4-live` stays. Checked live with Pixie's connection settings on both models: Russian speech, input/output transcription, 112 declared tools with a two-step tool chain, session resumption with the context kept (in three runs `gemini-live-1` took 1.4–2.8 s to the second tool call vs ~0.8 s on `gemini-4-live`).
+  * **Startup card:** the status line («Загружаю инструменты и проект…», «Подключаюсь к Gemini Live…») is no longer cut off.
+  * **Tests:** new `test_ue58_live_fixes.py`. Python suite **532 tests OK**. Collision helpers, component lookup and the used editor APIs checked live on UE 5.8.4 on transient objects.
 
 ## 1.8.2
 

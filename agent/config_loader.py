@@ -45,22 +45,30 @@ def get_base_dir() -> Path:
 
 
 # Gemini Live models selectable in the UI (onboarding / settings), the default first.
+# gemini-live-1 (GA, Dec 16 2026) is Google's production real-time model and its recommended successor of the 3.x
+# Live models; gemini-4-live stays as the alternative (no shutdown date announced). 3.8 Live and the 3.1 preview
+# were removed from the list: a config that still names them falls back to the default.
 LIVE_MODELS: tuple[str, ...] = (
+    "gemini-live-1",
     "gemini-4-live",
-    "gemini-3.8-live",
-    "gemini-3.1-flash-live-preview",
 )
-DEFAULT_LIVE_MODEL = "gemini-4-live"
+DEFAULT_LIVE_MODEL = "gemini-live-1"
+RECOMMENDED_LIVE_MODEL = "gemini-live-1"
 # Defaults of older Pixie versions: a config that still holds one of them was never chosen by hand
 # (the wizard always saved the default), so it moves to the new default once (see _migrate).
 _OLD_DEFAULT_MODELS = ("gemini-3.1-flash-live-preview",)
-CONFIG_VERSION = 3
+# Models that left the list: always moved to the default (they are no longer selectable).
+_REMOVED_MODELS = ("gemini-3.8-live", "gemini-3.1-flash-live-preview")
+CONFIG_VERSION = 4
 
 
 def resolve_live_model(value: Any) -> str:
-    """Returns a model from LIVE_MODELS; an unknown value → DEFAULT_LIVE_MODEL."""
-    if isinstance(value, str) and value.strip() in LIVE_MODELS:
-        return value.strip()
+    """Returns a model from LIVE_MODELS; an unknown value → DEFAULT_LIVE_MODEL. Accepts the picker's display text
+    ("gemini-live-1  ★ recommended") too: the model id is its first word."""
+    if isinstance(value, str) and value.strip():
+        model = value.strip().split()[0]
+        if model in LIVE_MODELS:
+            return model
     return DEFAULT_LIVE_MODEL
 
 
@@ -240,6 +248,15 @@ def _migrate(data: dict[str, Any]) -> bool:
         if data.get("openrouter_max_turns") in (30, "30"):
             data["openrouter_max_turns"] = 100
         data["config_version"] = 3
+        version = 3
+        changed = True
+    if version < 4:
+        # 1.8.3: gemini-live-1 is the new default. The old default gemini-4-live (never picked by hand) and the
+        # removed 3.8 / 3.1 models move to it; a hand-picked gemini-4-live stays.
+        model = data.get("live_model")
+        if model in _REMOVED_MODELS or (model == "gemini-4-live" and not data.get("live_model_user_set")):
+            data["live_model"] = DEFAULT_LIVE_MODEL
+        data["config_version"] = 4
         changed = True
     return changed
 

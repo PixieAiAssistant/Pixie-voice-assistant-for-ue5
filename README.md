@@ -148,6 +148,7 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 * **Opening Unreal works with a version** («открой Unreal 5.7»), with fallbacks to the project file and the Epic Games Launcher; games count as started only when their window appears.
 * **When Gemini is overloaded** Pixie reconnects by itself (and switches model if needed) instead of going silent.
 * **Honest results:** failed steps are kept in front of the model until fixed; your speech and Pixie's replies are written to the log.
+* **Gemini Live 1 by default:** Google's newest production voice model, marked «★ recommended» in settings; `gemini-4-live` remains available.
 
 ## What's new in 1.8.2
 

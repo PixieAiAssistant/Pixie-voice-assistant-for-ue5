@@ -3240,7 +3240,7 @@ async def main():
         print(f"[System]: Display: {win_display.screen_summary()} ({win_display.dpi_awareness_name()} process)")
     except Exception:
         pass
-    # Live models (gemini-3.1-flash-live-preview, gemini-3.8-live, gemini-4-live)
+    # Live models (gemini-live-1, gemini-4-live)
     # are available only through api_version="v1alpha": on v1beta (the SDK default)
     # the Live API WebSocket answers HTTP 404 for any model.
     client = genai.Client(api_key=_clean_key, http_options=types.HttpOptions(api_version="v1alpha"))

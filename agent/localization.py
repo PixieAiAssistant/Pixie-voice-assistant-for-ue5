@@ -3369,3 +3369,42 @@ for _lang_code, _texts in _VOICE_INPUT.items():
     UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
 del _lang_code, _texts
 
+
+
+# Gemini Live model picker: which model is the recommended one is not obvious from the bare ids.
+_LIVE_MODEL: dict[str, dict[str, str]] = {
+    "en": {"live_model_recommended": "★ recommended", "live_model_previous": "previous",
+           "live_model_hint": "gemini-live-1 is Google's newest production voice model and works best with Pixie. "
+                              "gemini-4-live is the previous generation."},
+    "ru": {"live_model_recommended": "★ рекомендуется", "live_model_previous": "предыдущая",
+           "live_model_hint": "gemini-live-1 — новейшая рабочая голосовая модель Google, с Pixie работает лучше всего. "
+                              "gemini-4-live — предыдущее поколение."},
+    "uk": {"live_model_recommended": "★ рекомендовано", "live_model_previous": "попередня",
+           "live_model_hint": "gemini-live-1 — найновіша робоча голосова модель Google, з Pixie працює найкраще. "
+                              "gemini-4-live — попереднє покоління."},
+    "es": {"live_model_recommended": "★ recomendado", "live_model_previous": "anterior",
+           "live_model_hint": "gemini-live-1 es el modelo de voz de producción más reciente de Google y el que mejor "
+                              "funciona con Pixie. gemini-4-live es la generación anterior."},
+    "zh": {"live_model_recommended": "★ 推荐", "live_model_previous": "上一代",
+           "live_model_hint": "gemini-live-1 是 Google 最新的正式版语音模型，与 Pixie 配合效果最好。gemini-4-live 是上一代。"},
+    "hi": {"live_model_recommended": "★ अनुशंसित", "live_model_previous": "पिछला",
+           "live_model_hint": "gemini-live-1 Google का सबसे नया प्रोडक्शन वॉइस मॉडल है और Pixie के साथ सबसे अच्छा "
+                              "काम करता है। gemini-4-live पिछली पीढ़ी है।"},
+    "fr": {"live_model_recommended": "★ recommandé", "live_model_previous": "précédent",
+           "live_model_hint": "gemini-live-1 est le modèle vocal de production le plus récent de Google, le meilleur "
+                              "avec Pixie. gemini-4-live est la génération précédente."},
+    "de": {"live_model_recommended": "★ empfohlen", "live_model_previous": "vorherige",
+           "live_model_hint": "gemini-live-1 ist Googles neuestes Produktions-Sprachmodell und funktioniert mit Pixie "
+                              "am besten. gemini-4-live ist die vorherige Generation."},
+}
+for _lang_code, _texts in _LIVE_MODEL.items():
+    UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
+
+
+def live_model_choice(model: str, lang: str = "en") -> str:
+    """Display text of a model in the picker: 'gemini-live-1  ★ recommended' / 'gemini-4-live  · previous'.
+    config_loader.resolve_live_model reads the id back from it (its first word)."""
+    from config_loader import RECOMMENDED_LIVE_MODEL
+    if model == RECOMMENDED_LIVE_MODEL:
+        return f"{model}  {_('live_model_recommended', lang)}"
+    return f"{model}  · {_('live_model_previous', lang)}"

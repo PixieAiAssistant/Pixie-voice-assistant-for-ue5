@@ -47,7 +47,7 @@ from presets import (
     PROJECT_TYPES,
     UI_LANGUAGES,
 )
-from localization import _ as _loc, personality_desc, personality_label, project_label, translate_reason
+from localization import _ as _loc, live_model_choice, personality_desc, personality_label, project_label, translate_reason
 
 WINDOW_W, WINDOW_H = 800, 620
 SETTINGS_W, SETTINGS_H = 640, 720
@@ -244,9 +244,14 @@ class ApiKeyStep(_StepFrame):
             font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
         ).pack(anchor="w")
         self._initial_model = resolve_live_model(data.get("live_model"))
-        self.live_model_var = ctk.StringVar(value=self._initial_model)
+        self.live_model_var = ctk.StringVar(value=live_model_choice(self._initial_model, lang))
         theme.option_menu(
-            model_col, values=list(LIVE_MODELS), variable=self.live_model_var, width=260,
+            model_col, values=[live_model_choice(m, lang) for m in LIVE_MODELS], variable=self.live_model_var,
+            width=260,
+        ).pack(anchor="w", pady=(4, 0))
+        ctk.CTkLabel(
+            model_col, text=_loc("live_model_hint", lang), font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
+            wraplength=260, justify="left",
         ).pack(anchor="w", pady=(4, 0))
 
         ctk.CTkLabel(
@@ -910,8 +915,13 @@ class QuickSettingsWindow(ctk.CTk):
 
         self._section_label(master, L("live_model_label"))
         self._initial_model = resolve_live_model(self.data.get("live_model"))
-        self.live_model_var = ctk.StringVar(value=self._initial_model)
-        theme.option_menu(master, values=list(LIVE_MODELS), variable=self.live_model_var, width=320).pack(anchor="w")
+        self.live_model_var = ctk.StringVar(value=live_model_choice(self._initial_model, self._lang))
+        theme.option_menu(master, values=[live_model_choice(m, self._lang) for m in LIVE_MODELS],
+                          variable=self.live_model_var, width=320).pack(anchor="w")
+        ctk.CTkLabel(
+            master, text=L("live_model_hint"), font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
+            wraplength=320, justify="left",
+        ).pack(anchor="w", pady=(4, 0))
 
         self._section_label(master, L("api_key_label"))
         key_row = ctk.CTkFrame(master, fg_color="transparent")

@@ -29,7 +29,7 @@ class ConfigTest(unittest.TestCase):
 
     def test_first_run_defaults(self):
         cfg = cl.load_config()
-        self.assertEqual(cfg["live_model"], "gemini-4-live")
+        self.assertEqual(cfg["live_model"], "gemini-live-1")
         self.assertTrue(cfg["claude_enabled"])
         self.assertEqual(cfg["claude_auth"], "subscription")
         self.assertTrue(self.path.exists())
@@ -37,24 +37,37 @@ class ConfigTest(unittest.TestCase):
 
     def test_old_default_model_migrates(self):
         self.write({"live_model": "gemini-3.1-flash-live-preview"})
-        self.assertEqual(cl.load_config()["live_model"], "gemini-4-live")
+        self.assertEqual(cl.load_config()["live_model"], "gemini-live-1")
         self.assertEqual(self.stored()["config_version"], cl.CONFIG_VERSION)
+        self.write({"live_model": "gemini-4-live", "config_version": 3})
+        self.assertEqual(cl.load_config()["live_model"], "gemini-live-1", "the 1.8.2 default moves to live-1")
 
     def test_user_choice_kept(self):
-        self.write({"live_model": "gemini-3.1-flash-live-preview", "live_model_user_set": True})
-        self.assertEqual(cl.load_config()["live_model"], "gemini-3.1-flash-live-preview")
-        self.write({"live_model": "gemini-3.8-live"})
-        self.assertEqual(cl.load_config()["live_model"], "gemini-3.8-live", "a non-default choice stays")
-        self.write({"live_model": "gemini-3.1-flash-live-preview", "config_version": 2})
-        self.assertEqual(cl.load_config()["live_model"], "gemini-3.1-flash-live-preview", "migrates only once")
+        self.write({"live_model": "gemini-4-live", "live_model_user_set": True, "config_version": 3})
+        self.assertEqual(cl.load_config()["live_model"], "gemini-4-live", "a hand-picked 4-live stays")
+        self.write({"live_model": "gemini-3.8-live", "live_model_user_set": True, "config_version": 3})
+        self.assertEqual(cl.load_config()["live_model"], "gemini-live-1", "a removed model is not kept")
+        self.write({"live_model": "gemini-4-live", "config_version": 4})
+        self.assertEqual(cl.load_config()["live_model"], "gemini-4-live", "migrates only once")
 
     def test_resolve_and_fallback(self):
-        self.assertEqual(cl.resolve_live_model("bogus"), "gemini-4-live")
-        self.assertEqual(cl.resolve_live_model(" gemini-3.8-live "), "gemini-3.8-live")
-        self.assertEqual(cl.fallback_live_model("gemini-4-live", {"gemini-4-live"}), "gemini-3.8-live")
-        self.assertEqual(cl.fallback_live_model("gemini-3.8-live", {"gemini-4-live", "gemini-3.8-live"}),
-                         "gemini-3.1-flash-live-preview")
+        self.assertEqual(cl.LIVE_MODELS, ("gemini-live-1", "gemini-4-live"))
+        self.assertEqual(cl.resolve_live_model("bogus"), "gemini-live-1")
+        self.assertEqual(cl.resolve_live_model("gemini-3.8-live"), "gemini-live-1")
+        self.assertEqual(cl.resolve_live_model(" gemini-4-live "), "gemini-4-live")
+        self.assertEqual(cl.resolve_live_model("gemini-4-live  · предыдущая"), "gemini-4-live")
+        self.assertEqual(cl.fallback_live_model("gemini-live-1", {"gemini-live-1"}), "gemini-4-live")
         self.assertIsNone(cl.fallback_live_model("x", set(cl.LIVE_MODELS)))
+
+    def test_picker_marks_the_recommended_model(self):
+        import localization
+        self.assertEqual(localization.live_model_choice("gemini-live-1", "ru"), "gemini-live-1  ★ рекомендуется")
+        self.assertIn("предыдущая", localization.live_model_choice("gemini-4-live", "ru"))
+        for lang in ("en", "ru", "uk", "es", "zh", "hi", "fr", "de"):
+            label = localization.live_model_choice("gemini-live-1", lang)
+            self.assertIn("★", label, lang)
+            self.assertEqual(cl.resolve_live_model(label), "gemini-live-1", lang)
+            self.assertIn("gemini-live-1", localization._("live_model_hint", lang), lang)
 
     def test_model_error_classification(self):
         yes = ["models/gemini-4-live is not found for API version v1alpha, or is not supported for bidiGenerateContent",
@@ -100,7 +113,7 @@ class ConfigTest(unittest.TestCase):
     def test_broken_file_and_atomic_save(self):
         self.path.write_text("{not json", encoding="utf-8")
         cfg = cl.load_config()
-        self.assertEqual(cfg["live_model"], "gemini-4-live")
+        self.assertEqual(cfg["live_model"], "gemini-live-1")
         cl.update_config(language="ru")
         self.assertEqual(cl.load_config()["language"], "ru")
         self.assertFalse(self.path.with_name("config.json.tmp").exists())

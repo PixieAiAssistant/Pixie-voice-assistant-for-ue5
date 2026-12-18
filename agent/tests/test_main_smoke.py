@@ -58,7 +58,7 @@ class MainSmokeTest(unittest.TestCase):
         self.assertFalse(self.report["system_instruction_has_mouse"])
         self.assertFalse(self.report["system_instruction_has_see_screen"])
         self.assertEqual(self.report["install_button_mentions"], 0)
-        self.assertEqual(self.report["model"], "gemini-4-live")
+        self.assertEqual(self.report["model"], "gemini-live-1")
 
     def test_dispatch_through_router(self):
         self.assertEqual(self.report["background_tasks_list"], "✅ No background tasks.")
