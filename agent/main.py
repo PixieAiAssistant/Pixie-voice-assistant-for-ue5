@@ -1159,15 +1159,11 @@ _MODEL_TURN = {"n": 0, "undo_turn": -1}
 @licensing.requires_pro("UE tools")
 def ue_undo_tool(action: str = "undo", steps=1) -> str:
     act = str(action or "undo").strip().lower()
-    try:
-        many = int(steps or 1) > 1
-    except (TypeError, ValueError):
-        many = False
-    if act == "undo" and not many:
+    if act == "undo":
         if _MODEL_TURN["undo_turn"] == _MODEL_TURN["n"]:
-            return ("❌ Not run: you already undid one command in this reply, and one 'отмени' is ONE undo. A second "
-                    "call would remove the user's earlier step. If the user wants more undone, they will say so "
-                    "(then pass steps=N once).")
+            return ("❌ Not run: you already undid in this reply. One request to undo = ONE ue_undo call; another call "
+                    "now (with any steps) would remove more of the user's work. Say what was undone and stop; if the "
+                    "user asks for more, that is the next reply.")
         result = ue_undo.ue_undo_tool(action, steps)
         if str(result).startswith("✅"):
             _MODEL_TURN["undo_turn"] = _MODEL_TURN["n"]
@@ -2886,6 +2882,9 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         _PLAYBACK_STATE["generating"] = False
                         _PLAYBACK_STATE["turn_playing"] = False
                         _PLAYBACK_STATE["epoch"] = int(_PLAYBACK_STATE.get("epoch", 0)) + 1
+                        # The user spoke over the reply: what follows answers a NEW request, even when the server
+                        # sends no turn_complete for the cut reply («отмени» … «и ещё раз» is a real second undo).
+                        _MODEL_TURN["n"] += 1
                         logger.info("The server interrupted the reply, dropped %d audio chunks", dropped)
 
                     if response.server_content and getattr(response.server_content, "turn_complete", False):

@@ -139,6 +139,13 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
+## What's new in 1.8.2
+
+* **Opening programs works as asked.** Steam games are found and started (they were taken for web links, so Pixie said «not installed» and the model went to the browser); «открой Unreal» starts or focuses your engine with your project; Windows programs and Russian names (Проводник, Параметры, Диспетчер задач, Корзина…) are known; the wrong program is no longer opened by a loose name match; «открой загрузки» / «диск E» open the folder.
+* **Closing is polite and honest.** Windows get a normal close request, a «save changes?» prompt is reported instead of losing your work, force only on «закрой без сохранения»; results are correct on a Russian Windows.
+* **Files:** `manage_file` can rename and delete; delete goes to the Recycle Bin and never touches drive roots, your profile, Desktop/Documents/Downloads or Pixie's folder. A `current_time` tool answers time and date.
+* **Unreal:** «убери всё, что мы добавили» removes every object Pixie made in the session in one call; one undo per request; listing assets survives a broken template asset; material nodes not yet wired are found on UE 5.0 – 5.7; UE 5.0 skeletal meshes; an older PixieBridge still loaded in the open editor falls back to Python for components and key mappings.
+
 ## What's new in 1.8.0
 
 * **PixieBridge ships prebuilt for every supported UE version — 5.0 through 5.9.** Picking any UE 5.0–5.9 on the home screen installs the plugin at once (`installed_now` → `up_to_date`): no Visual Studio, no 5–10 minute build. `agent/ue_versions/5.0..5.6/plugin/PixieBridge` now have the same layout as the 5.7–5.9 packages; `plugin_builder.py` stays as the fallback for a hotfix/source engine whose `BuildId` differs from the shipped DLL, a version without a package, or a newer engine before its package is added.

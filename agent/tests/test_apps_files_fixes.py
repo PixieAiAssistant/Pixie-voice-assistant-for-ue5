@@ -264,8 +264,8 @@ class MainFixesTest(unittest.TestCase):
         self.assertTrue(self.report["time_rule"])
 
     def test_one_undo_per_reply(self):
-        # 2nd plain undo in the same model turn is refused; steps=N and the next turn work.
-        self.assertEqual(self.report["undo"], ["✅", "❌", "✅", "✅", 3])
+        # After one undo, any further undo in the same model turn (also steps=N) is refused; the next turn works.
+        self.assertEqual(self.report["undo"], ["✅", "❌", "❌", "✅", 2])
 
     def test_window_control_force(self):
         self.assertTrue(self.report["window_force"])
