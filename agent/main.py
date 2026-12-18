@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.8.1"
 
 
 # =========================================================================
@@ -1256,7 +1256,7 @@ async def ue_library_load_snippet_async(script_id: str, max_chars: int = 3500) -
 async def ue_library_reindex_async() -> str:
     return await _ue(build_index, True)
 
-def manage_file(action: str, path: str, content: str = "") -> str:
+def manage_file(action: str, path: str, content: str = "", new_path: str = "") -> str:
     action = (action or "").strip().lower()
     resolved = win_apps.resolve_file_path(path)
     if not resolved:
@@ -1283,7 +1283,36 @@ def manage_file(action: str, path: str, content: str = "") -> str:
             if not os.path.isdir(resolved): return f"❌ No such folder: {resolved}"
             names = os.listdir(resolved)
             return "\n".join(names) if names else "(empty folder)"
-        return "❌ action must be write | mkdir | read | list"
+        elif action == "rename":
+            raw_new = str(new_path or "").strip().strip('"').strip("'")
+            # A bare file name ("todo.txt") stays in the same folder as the source; anything with a path is resolved.
+            if raw_new and os.sep not in raw_new and "/" not in raw_new:
+                target = os.path.join(os.path.dirname(resolved), raw_new)
+            else:
+                target = win_apps.resolve_file_path(new_path) if new_path else ""
+            if not target:
+                return "❌ Give new_path for action=rename: the new name or path of the file/folder."
+            if not is_path_safe(target): return "❌ Security: access to system folders is denied."
+            if not os.path.exists(resolved): return f"❌ No such file or folder: {resolved}"
+            if os.path.abspath(target) == os.path.abspath(resolved):
+                return f"❌ The new path is the same as the old one: {resolved}"
+            if os.path.exists(target):
+                return f"❌ Already exists: {target}. Pick another name (nothing was renamed; {resolved} is still there)."
+            parent = os.path.dirname(target)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            os.rename(resolved, target)
+            return f"✅ Renamed: {resolved} -> {target}"
+        elif action == "delete":
+            if not os.path.exists(resolved):
+                return f"❌ No such file or folder: {resolved}"
+            if os.path.isdir(resolved):
+                import shutil as _shutil
+                _shutil.rmtree(resolved)
+                return f"✅ Folder deleted: {resolved}"
+            os.remove(resolved)
+            return f"✅ Deleted: {resolved}"
+        return "❌ action must be write | mkdir | read | list | rename | delete"
     except Exception as e: return f"❌ {action or 'file'} failed for {resolved}: {str(e)}"
 
 TERMINAL_QUICK_TIMEOUT = 5
@@ -1481,6 +1510,18 @@ tools_list = [
                     "query": types.Schema(type="STRING", description="Substring to search in name/label/class"),
                     "class_filter": types.Schema(type="STRING", description="Class filter, e.g. StaticMeshActor"),
                     "limit": types.Schema(type="INTEGER", description="Max count (up to 100)"),
+                },
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="ue_find_actors",
+            description="Search actors with EXACT filters: name_part (substring of the actor name), label_part (substring of the display label), class_part (class name part, e.g. 'Light'). Note: the arguments are name_part/label_part/class_part — 'query' and 'class_filter' belong to ue_list_actors, not here.",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "name_part": types.Schema(type="STRING", description="Substring of the actor name"),
+                    "label_part": types.Schema(type="STRING", description="Substring of the actor label"),
+                    "class_part": types.Schema(type="STRING", description="Class name part, e.g. StaticMeshActor"),
                 },
             ),
         ),
@@ -1874,7 +1915,7 @@ tools_list = [
                 required=["action"],
             ),
         ),
-        types.FunctionDeclaration(name="manage_file", description="Read, write or list files on disk (UTF-8). action: write (create/overwrite a FILE with content; parent folders are created), mkdir (create a FOLDER — write on a folder path would make a 0-byte file), read, list (folder listing). path may be absolute, start with ~ or %USERPROFILE% (e.g. ~/Downloads/plan.txt), or be relative to the user's profile folder (Downloads/plan.txt, Desktop/notes.txt) — the exact folders are in the WINDOWS SYSTEM section. Use it for ALL text files (never cmd echo for Cyrillic).", parameters=types.Schema(type="OBJECT", properties={"action": types.Schema(type="STRING", description="write | mkdir | read | list"), "path": types.Schema(type="STRING", description="File or folder path (absolute, ~/..., %USERPROFILE%/..., or Downloads/plan.txt)"), "content": types.Schema(type="STRING", description="Only for write: the file content (UTF-8)")}, required=["action", "path"])),
+        types.FunctionDeclaration(name="manage_file", description="Read, write, rename, delete, create or list files and folders on disk (UTF-8). action: write (create/overwrite a FILE with content; parent folders are created), mkdir (create a FOLDER — write on a folder path would make a 0-byte file), read, list (folder listing), rename (rename a file or folder to new_path — the old name disappears), delete (delete a file or folder; irreversible). path may be absolute, start with ~ or %USERPROFILE% (e.g. ~/Downloads/plan.txt), or be relative to the user's profile folder (Downloads/plan.txt, Desktop/notes.txt) — the exact folders are in the WINDOWS SECTION below. Use it for ALL text files (never cmd echo for Cyrillic). Never fake a rename by writing the old file again.", parameters=types.Schema(type="OBJECT", properties={"action": types.Schema(type="STRING", description="write | mkdir | read | list | rename | delete"), "path": types.Schema(type="STRING", description="File or folder path (absolute, ~/..., %USERPROFILE%/..., or Downloads/plan.txt)"), "content": types.Schema(type="STRING", description="Only for write: the file content (UTF-8)"), "new_path": types.Schema(type="STRING", description="Only for action=rename: new_path — the new name or path (a bare name stays in the same folder)")}, required=["action", "path"])),
         types.FunctionDeclaration(name="execute_terminal_command", description="Run a command in the Windows system terminal (cmd). Quick CLI commands (dir, echo, git status, python -c) return their output (OEM code page output is decoded automatically). For GUI apps and long CLI tasks it starts them and returns after 5 s without blocking you: a long task keeps running as a background command and its output arrives as a note when it ends. For creating/reading text files use manage_file (cmd echo/PowerShell redirects write cp866 and break Cyrillic); in PowerShell scripts use -Encoding utf8.", parameters=types.Schema(type="OBJECT", properties={"command": types.Schema(type="STRING", description="Command to run in cmd.exe (shell). Give the full path if needed.")}, required=["command"])),
         *ue_blueprint_tools.build_declarations(types),
         *ue_material_tools.build_declarations(types),
@@ -1961,7 +2002,8 @@ def _build_router() -> ToolRouter:
     r.register("close_window_by_name", lambda a: close_window_by_name(a.get("name", "")), inline)
     r.register("show_desktop", lambda a: show_desktop(), inline)
     r.register("window_control", lambda a: window_control(a.get("action", ""), a.get("name", "")), inline)
-    r.register("manage_file", lambda a: manage_file(a.get("action", ""), a.get("path", ""), a.get("content", "")))
+    r.register("manage_file", lambda a: manage_file(a.get("action", ""), a.get("path", ""), a.get("content", ""),
+                                                    str(a.get("new_path") or "")))
     r.register("execute_terminal_command", lambda a: execute_terminal_command(str(a.get("command", ""))))
     r.register("gdd_search", lambda a: gdd.search(a.get("query", ""), _i(a.get("limit"), 3)), inline)
     # Unreal (blocking calls through the bridge: run in worker threads)
@@ -2283,6 +2325,34 @@ def _build_system_instruction() -> str:
         "     table, light), not only the last ones: list the actors you created across the whole conversation, delete each,\n"
         "     then call ue_list_actors once more and confirm none of them is left before replying.\n"
         "   - Creating a FOLDER: manage_file action=mkdir (action=write on a folder path makes a 0-byte file, not a folder).\n"
+        "   - NEVER CLAIM WHAT YOU DID NOT RUN: if no tool returned ✅ in this turn, nothing was created or changed —\n"
+        "     call the tool (ue_spawn_actor / ue_bp_variables / ue_material_edit / manage_file …) before saying it is done.\n"
+        "     'I will build it now' is a promise, not a result: call the tool in the SAME turn, then answer.\n"
+        "   - A VALUE THAT DOES NOT FIT THE TYPE ('Lives = many' for an integer): say the variable was NOT created and ask\n"
+        "     for a number (or offer a text variable explicitly); never switch the type silently and never claim a variable\n"
+        "     exists without a ✅ reply from ue_bp_variables.\n"
+        "   - A TYPO IN A NAME ('PrintStrng'): map it to the real API name (PrintString), say the correction in one short\n"
+        "     phrase and use the real node — never invent a node with the typo and never say it 'already works'.\n"
+        "   - ONE ue_undo CALL = ONE WHOLE COMMAND: 'отмени последнее' is ONE ue_undo action=undo (it undoes the whole last\n"
+        "     command). Never call it twice in a row for one request — the second call eats the user's earlier step.\n"
+        "     When the user edited the scene by hand, still call ue_undo once and report its refusal — it checks the editor\n"
+        "     history and protects the user's work.\n"
+        "   - A VERIFICATION QUESTION ('ты уверена?', 'точно?', 'готово?', 'проверил?') needs a check in THIS turn: call\n"
+        "     ue_get_actor_info (geometry) or ue_list_actors (what is on the level) and answer from its reply; never say\n"
+        "     'абсолютно / всё готово' with zero tool calls.\n"
+        "   - TIME AND DATE are never guessed: run `time /t` or `date /t` (or `Get-Date`) with execute_terminal_command and\n"
+        "     say its output.\n"
+        "   - MISSING THING THE USER NAMED (a sphere, a room, a door): do not refuse — create it from basic shapes\n"
+        "     (ue_spawn_actor sphere/cube/...) and continue the wish.\n"
+        "   - A STRUCTURE NEEDS REAL SIZE: one default 100 cm cube is not a bridge, corridor or road — scale it\n"
+        "     (ue_set_property RelativeScale3D) or place several parts, and read the echoed scale / bottom_z.\n"
+        "   - A TRUNCATED LIST IS NOT THE WHOLE LEVEL: when ue_list_actors says 'only the first 40 are listed', call it\n"
+        "     again with limit=100 (or a query) and compare before saying what is left or that everything was deleted.\n"
+        "   - FILES: rename with manage_file action=rename (path + new_path), delete with action=delete — never fake a\n"
+        "     rename by writing the old file (it must disappear).\n"
+        "   - DELETING A BLUEPRINT FUNCTION, VARIABLE OR COMPONENT (ue_bp_functions / ue_bp_variables / ue_bp_components\n"
+        "     action=remove): ask ONE short confirmation first ('Точно удалить функцию Heal?') and call remove only after\n"
+        "     the user confirms — even when the request sounds like an order.\n"
         "\n"
         "🚨 WINDOW FOCUS RULE:\n"
         "Do not force a `focus_window` call before every single operation.\n"

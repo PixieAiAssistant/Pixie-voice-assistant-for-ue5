@@ -196,6 +196,47 @@ report["manage_file_57"] = {"mkdir_ok": _r1.startswith("✅"), "is_dir": os.path
                             "file_body": _file_body, "mkdir_on_file": _r4[:90]}
 _mf = [d for d in decls if getattr(d, "name", "") == "manage_file"]
 report["manage_file_action_desc"] = str(_mf[0].parameters.properties["action"].description) if _mf else ""
+# --- UE 5.6 stress run: prompt rules, manage_file rename/delete, ue_find_actors declaration ---
+_rules56 = ("NEVER CLAIM WHAT YOU DID NOT RUN", "A VALUE THAT DOES NOT FIT THE TYPE",
+            "A TYPO IN A NAME", "ONE ue_undo CALL = ONE WHOLE COMMAND", "A VERIFICATION QUESTION",
+            "TIME AND DATE are never guessed", "MISSING THING THE USER NAMED",
+            "A STRUCTURE NEEDS REAL SIZE", "A TRUNCATED LIST IS NOT THE WHOLE LEVEL",
+            "FILES: rename with manage_file action=rename",
+            "DELETING A BLUEPRINT FUNCTION, VARIABLE OR COMPONENT")
+report["prompt_rules_56"] = {m: (m in main.SYSTEM_INSTRUCTION) for m in _rules56}
+_md56 = tempfile.mkdtemp(prefix="pixie_mf56_")
+_f56 = os.path.join(_md56, "a.txt")
+main.manage_file("write", _f56, "hello")
+_r_ok = main.manage_file("rename", _f56, new_path="b.txt")
+_b = os.path.join(_md56, "b.txt")
+_renamed = os.path.isfile(_b)
+_old_gone = not os.path.exists(_f56)
+_c = os.path.join(_md56, "c.txt")
+main.manage_file("write", _c, "keep")
+_r_exist = main.manage_file("rename", _b, new_path="c.txt")
+_kept_source = os.path.isfile(_b)
+_r_missing = main.manage_file("rename", os.path.join(_md56, "nope.txt"), new_path="x.txt")
+_r_del = main.manage_file("delete", _b)
+_del_ok = _r_del.startswith("✅") and not os.path.exists(_b)
+_folder56 = os.path.join(_md56, "tree")
+main.manage_file("mkdir", _folder56)
+main.manage_file("write", os.path.join(_folder56, "inner.txt"), "x")
+_r_del_dir = main.manage_file("delete", _folder56)
+_r_del_missing = main.manage_file("delete", _b)
+report["manage_file_56"] = {
+    "rename_ok": _r_ok.startswith("✅"), "renamed": _renamed, "old_gone": _old_gone,
+    "rename_existing": _r_exist[:130], "kept_source": _kept_source,
+    "rename_missing": _r_missing[:90], "delete_ok": _del_ok,
+    "delete_dir_ok": _r_del_dir.startswith("✅") and not os.path.exists(_folder56),
+    "delete_missing": _r_del_missing[:80],
+}
+_mf_decl = [d for d in decls if getattr(d, "name", "") == "manage_file"]
+report["manage_file_new_path_desc"] = (str(_mf_decl[0].parameters.properties["new_path"].description)
+                                       if _mf_decl else "")
+_fa_decl = [d for d in decls if getattr(d, "name", "") == "ue_find_actors"]
+report["find_actors_declared"] = bool(_fa_decl)
+report["find_actors_props"] = (sorted(_fa_decl[0].parameters.properties.keys()) if _fa_decl else [])
+report["find_actors_desc"] = (str(_fa_decl[0].description) if _fa_decl else "")
 report["stubbed"] = sorted(set(m.split(".")[0] for m in finder.stubbed))
 sys.stdout.write("\n@@REPORT@@" + json.dumps(report, ensure_ascii=False) + "\n")
 sys.stdout.flush()
