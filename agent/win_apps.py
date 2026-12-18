@@ -712,13 +712,25 @@ def _launch(app: dict) -> None:
         os.startfile(app["target"])  # noqa: S606 — a shortcut the user has on their own desktop
 
 
-def _wait_window(before: set[int], name: str, timeout: float = 12.0) -> tuple[int, str] | None:
+# Launcher processes: their windows (Steam client, "Preparing to launch", Epic's overlay) are not the game.
+_LAUNCHER_EXES = ("steam", "steamwebhelper", "steamservice", "epicgameslauncher", "epicwebhelper", "ubisoftconnect",
+                  "upc", "uplaywebcore", "battle.net", "agent", "eadesktop", "eabackgroundservice", "origin",
+                  "galaxyclient", "riotclientux", "riotclientservices")
+
+
+def _wait_window(before: set[int], name: str, timeout: float = 12.0,
+                 skip_launchers: bool = False) -> tuple[int, str] | None:
     deadline = time.monotonic() + timeout
     keys = _variants(name)
     while time.monotonic() < deadline:
         time.sleep(0.3)
         for hwnd, title in top_windows():
             if hwnd not in before and _pid(hwnd) != os.getpid():
+                if skip_launchers:
+                    pid = window_pid(hwnd)
+                    exe = (_exe(pid) if pid else "").lower().rsplit(".", 1)[0]
+                    if exe in _LAUNCHER_EXES:
+                        continue
                 return hwnd, title
         # The app was already running and just re-activated its existing window.
         fg = user32.GetForegroundWindow()
@@ -733,26 +745,68 @@ def _wait_window(before: set[int], name: str, timeout: float = 12.0) -> tuple[in
 
 _UNREAL_WORDS = re.compile(r"^(ue|ue4|ue5|уе|уе5|unreal|unrealengine|unrealengine5|unrealeditor|unreal5|анрил|анреал|"
                            r"унреал|анрилэнджин|анрилэнжин|анрилдвижок|анрилредактор|движок|движокунреал|"
-                           r"движоканрил|редакторанрил|редакторunreal|редактордвижка)$")
+                           r"движоканрил|редакторанрил|редакторunreal|редактордвижка)"
+                           r"(\d{1,3})?$")
+# 'Unreal Engine 5.7' / 'UE 5.8' / 'анрил 5 7' normalise to ue57 / unrealengine57: the version suffix made the name
+# miss the Unreal shortcut and fall through to "not installed" (UE 5.8 live test: Pixie could not open Unreal).
 
 
 def _is_unreal_query(name: str) -> bool:
     return bool(_UNREAL_WORDS.match(_norm(name)))
 
 
+def _unreal_query_version(name: str) -> str:
+    """'5.7' from 'Unreal Engine 5.7' / 'ue57'; '' when no version was said."""
+    m = re.search(r"(\d)\s*[.,]?\s*(\d)\s*$", str(name or ""))
+    if m and m.group(1) == "5":
+        return f"{m.group(1)}.{m.group(2)}"
+    return ""
+
+
 def _unreal_window() -> tuple[int, str] | None:
     for hwnd, title in top_windows():
         pid = window_pid(hwnd)
         exe = (_exe(pid) if pid else "").lower()
-        if exe.startswith("unrealeditor") and "unreal editor" in title.lower():
+        if exe.startswith("unrealeditor") and title.strip():
             return hwnd, title
     return None
 
 
-def _open_unreal() -> str:
+def _unreal_process_running() -> bool:
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq UnrealEditor.exe", "/NH"], capture_output=True,
+                             text=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "unrealeditor.exe" in out.lower()
+
+
+def _open_epic_launcher(reason: str) -> str:
+    """Last resort: the Epic Games Launcher, where the user starts Unreal from the Library tab."""
+    matches = [m for m in match_apps("Epic Games Launcher") if m[0] >= 0.8]
+    if not matches:
+        return ""
+    app = matches[0][1]
+    before = {hwnd for hwnd, _ in top_windows()}
+    try:
+        _launch(app)
+    except Exception as exc:
+        logger.warning("open_app epic launcher: %s", exc)
+        return ""
+    hit = _wait_window(before, app["name"], timeout=10.0)
+    if hit:
+        _remember_window(app["name"], hit[0], hit[1])
+    return (f"⚠️ {reason} Opened the Epic Games Launcher instead: Unreal Engine is started from its Library tab "
+            "(Launch). Tell the user so; to let Pixie open the editor directly, set the engine folder or the project "
+            "in Pixie's settings.")
+
+
+def _open_unreal(name: str = "") -> str:
     """'открой анрил': Unreal Engine has no Start-menu entry (the Launcher installs it without one), so the name was
     'not installed' and the model looked for it on the web. Focus the running editor, or start the editor of the
-    selected UE version with the user's project from Pixie's settings. '' = nothing to launch (fall back)."""
+    asked/project/selected UE version with the user's project from Pixie's settings; then the project file through
+    its Windows association; then the Epic Games Launcher. Never returns '' for an Unreal request: the generic app
+    search only found unrelated programs or opened a website."""
     hit = _unreal_window()
     if hit:
         hwnd, title = hit
@@ -760,32 +814,63 @@ def _open_unreal() -> str:
         if force_foreground(hwnd):
             return f"✅ The Unreal editor is already open, active window «{title}»."
         return f"✅ The Unreal editor is already open («{title}»), but Windows did not let it become active."
+    if _unreal_process_running():
+        # Started a moment ago and still loading (no window yet): a second launch would open a second editor.
+        return ("✅ The Unreal editor is already starting (its process is running, the window is not there yet). "
+                "It takes a minute or two to load; do not start it again.")
+    project = None
+    engines: dict = {}
+    version = ""
     try:
         import ue_versions
         from config_loader import load_config
         cfg = load_config()
         project = ue_versions.find_uproject(cfg.get("ue_project_path"))
+        engines = ue_versions.installed_engines(cfg)
+        asked = _unreal_query_version(name)
+        project_version = ue_versions.project_engine_version(project) if project else ""
         # The project's own engine first: opening it in another version would start a project conversion.
-        version = ue_versions.project_engine_version(project) or ue_versions.selected_version(cfg)
-        engine = ue_versions.installed_engines(cfg).get(version)
+        version = asked or project_version or ue_versions.selected_version(cfg)
+        if asked and project_version and asked != project_version:
+            project = None   # 'открой анрил 5.7' with a 5.8 project: open 5.7 with its Project Browser, no conversion
+        if version not in engines and not asked and engines:
+            if project is None:
+                version = max(engines, key=lambda v: [int(x) for x in v.split(".") if x.isdigit()])
     except Exception as exc:
         logger.warning("open_app unreal: %s", exc)
-        return ""
+    engine = engines.get(version) if version else None
     editor = Path(engine) / "Engine" / "Binaries" / "Win64" / "UnrealEditor.exe" if engine else None
-    if not editor or not editor.is_file():
-        return ""
-    before = {hwnd for hwnd, _ in top_windows()}
-    try:
-        subprocess.Popen([str(editor)] + ([str(project)] if project else []),
-                         creationflags=subprocess.CREATE_NO_WINDOW)
-    except OSError as exc:
-        return f"❌ Could not start the Unreal editor ({editor}): {exc}"
-    what = f"project «{project.stem}»" if project else "the Project Browser (no project is set in Pixie's settings)"
-    hit = _wait_window(before, "Unreal Editor", timeout=8.0)
-    if hit:
-        _remember_window("Unreal Editor", hit[0], hit[1])
-    return (f"✅ Started Unreal Editor {version} with {what}. The editor takes a minute or two to load — "
-            "Unreal tools work once it is open.")
+    if editor and editor.is_file():
+        before = {hwnd for hwnd, _ in top_windows()}
+        try:
+            subprocess.Popen([str(editor)] + ([str(project)] if project else []),
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+        except OSError as exc:
+            return f"❌ Could not start the Unreal editor ({editor}): {exc}"
+        what = f"project «{project.stem}»" if project else "the Project Browser (no project is set in Pixie's settings)"
+        hit = _wait_window(before, "Unreal Editor", timeout=8.0)
+        if hit:
+            _remember_window("Unreal Editor", hit[0], hit[1])
+        return (f"✅ Started Unreal Editor {version} with {what}. The editor takes a minute or two to load — "
+                "Unreal tools work once it is open.")
+    if project is not None and project.is_file():
+        # The engine folder is unknown to Pixie, but Windows knows which engine opens .uproject files
+        # (UnrealVersionSelector registered by the Launcher or the engine).
+        try:
+            os.startfile(str(project))  # noqa: S606 — the user's own project from Pixie's settings
+            return (f"✅ Opened the project «{project.stem}» through Windows (its associated Unreal version). The editor "
+                    "takes a minute or two to load.")
+        except OSError as exc:
+            logger.warning("open_app uproject: %s", exc)
+    want = f"Unreal Engine {version}" if version else "Unreal Engine"
+    reason = (f"{want} was not found on this PC (Epic Games Launcher installs, registered engines, Pixie's engine "
+              "folder setting).")
+    launcher = _open_epic_launcher(reason)
+    if launcher:
+        return launcher
+    found = ", ".join(sorted(engines)) or "none"
+    return (f"❌ {reason} Installed versions Pixie found: {found}. Do NOT open a website: tell the user to install it "
+            "in the Epic Games Launcher or set the engine folder in Pixie's settings.")
 
 
 _SHELL_FOLDERS = {
@@ -839,9 +924,7 @@ def open_app(name: str) -> str:
             return f"✅ Opened the folder «{shown}» in File Explorer, window «{hit[1]}»."
         return f"✅ Opened the folder «{shown}» in File Explorer."
     if _is_unreal_query(name):
-        res = _open_unreal()
-        if res:
-            return res
+        return _open_unreal(name)
     matches = match_apps(name)
     if not matches or matches[0][0] < 0.75:
         matches = match_apps(name, installed_apps(refresh=True))
@@ -861,7 +944,16 @@ def open_app(name: str) -> str:
         _launch(app)
     except Exception as exc:
         return f"❌ Could not start «{app['name']}»: {exc}"
-    hit = _wait_window(before, app["name"])
+    if app.get("protocol"):
+        # steam://rungameid/...: os.startfile only asks the launcher; the Steam client window used to count as
+        # "the game opened" (UE 5.7 run). Wait for a window that is not the launcher's own.
+        hit = _wait_window(before, app["name"], timeout=30.0, skip_launchers=True)
+        if not hit:
+            return (f"⚠️ Asked the launcher to start «{app['name']}», but no game window appeared in 30 s (the launcher "
+                    "may be updating it, waiting for a login or showing a dialog). Do not say the game is running: "
+                    "tell the user to check the launcher window.")
+    else:
+        hit = _wait_window(before, app["name"])
     if not hit:
         return (f"✅ «{app['name']}» started, but its window has not appeared yet (the program may still be loading "
                 "or went to the tray). Call focus_window before typing.")
@@ -1116,6 +1208,32 @@ def resolve_file_path(path: str) -> str:
 _KNOWN_USER_FOLDERS = ("desktop", "documents", "downloads", "pictures", "music", "videos", "appdata", "onedrive",
                        "favorites", "contacts", "links", "saved games", "searches", "3d objects", "рабочий стол",
                        "документы", "загрузки", "изображения", "музыка", "видео")
+
+
+def new_profile_folder_reason(path: str, resolved: str) -> str:
+    """'' when fine; otherwise why a RELATIVE path must not create a new top-level folder in the user profile.
+    A misheard folder name («прожекты» for «Projects» on the desktop) silently created C:\\Users\\<user>\\прожекты and the
+    file went there (UE 5.7 run D-06). Absolute paths, ~/..., and existing folders are fine."""
+    import difflib
+    raw = str(path or "").strip().strip('"').strip("'")
+    if not raw or os.path.isabs(os.path.expandvars(raw)) or raw.startswith("~") or "%" in raw:
+        return ""
+    parts = [p for p in raw.replace("\\", "/").split("/") if p and p != "."]
+    if len(parts) < 2 and not resolved.endswith(os.sep):
+        return ""   # a bare name: a file (or a folder asked for explicitly) right in the profile
+    profile = os.path.expanduser("~")
+    top = os.path.join(profile, parts[0])
+    if os.path.isdir(top):
+        return ""
+    try:
+        names = [n for n in os.listdir(profile) if os.path.isdir(os.path.join(profile, n)) and not n.startswith(".")]
+    except OSError:
+        names = []
+    similar = difflib.get_close_matches(parts[0], names, 4, 0.5)
+    hint = (" Similar folders: " + ", ".join(similar) + ".") if similar else ""
+    return (f"there is no folder «{parts[0]}» in the user profile ({profile}); a relative path would create it there. "
+            f"Check the name with the user (speech recognition may have misheard it), or give the full path "
+            f"(e.g. Desktop/{'/'.join(parts)} or an absolute path).{hint}")
 
 
 def protected_folder_reason(path: str) -> str:

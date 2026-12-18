@@ -556,7 +556,7 @@ else:
             props[prop] = _value
             continue
         try:
-            props[prop] = _serialize(actor.get_editor_property(_resolve_prop_name(actor, prop)))
+            props[prop] = _serialize(_pixie_read_prop(actor, prop))
         except Exception as exc:
             _msg = str(exc)
             if "no property" not in _msg and "Failed to find property" not in _msg:
@@ -693,9 +693,9 @@ _COMPONENT_PROPS = {
     "relativelocation", "relativerotation", "fieldofview",
     "targetarmlength", "relativescale3d",
 }
-_CAMERA_PROPS = {
-    "relativelocation", "relativerotation", "fieldofview", "targetarmlength",
-}
+# Only real camera settings; a transform asked for the actor goes to its root (a StaticMeshActor got
+# "Camera property not found on the Camera/SpringArm components" for RelativeRotation in the 5.8 live test).
+_CAMERA_PROPS = {"fieldofview", "targetarmlength"}
 _SCALE_PROPS = {"relativescale3d", "scale", "actorscale3d"}
 
 def _prop_key(name):
@@ -708,7 +708,7 @@ def _try_set(obj, obj_name, prop_name, val):
         norm_prop = _normalize_prop_name(prop_name)
         values_json = json.dumps({norm_prop: _parse_value(val)}, ensure_ascii=False)
         if _toolset_set_properties(obj, values_json):
-            new_val = obj.get_editor_property(_resolve_prop_name(obj, norm_prop))
+            new_val = _pixie_read_prop(obj, norm_prop)
         else:
             new_val = _apply_property(obj, norm_prop, val)
         return {"ok": True, "target": obj_name, "value": _serialize(new_val)}
@@ -772,10 +772,9 @@ else:
             target_display = display or comp.get_name()
             routed = True
         else:
-            _output({
-                "error": f"Component '{_component_hint}' not found on actor {actor.get_name()}",
-                "identifier": identifier,
-            })
+            _err = _pixie_component_error(actor, _component_hint)
+            _err["identifier"] = identifier
+            _output(_err)
 
     elif _component_class:
         cls = getattr(unreal, _component_class, None)
@@ -785,9 +784,7 @@ else:
             target_display = display or comp.get_name()
             routed = True
         else:
-            _output({
-                "error": f"Component {_component_class} not found on actor {actor.get_name()}",
-            })
+            _output(_pixie_component_error(actor, _component_class))
 
     if routed or ((not _component_hint and not _component_class) or target != actor):
         prop_key = _prop_k
@@ -820,7 +817,8 @@ else:
             elif not result["ok"] and camera_only:
                 result = {
                     "ok": False,
-                    "error": "Camera property not found on the Camera/SpringArm components",
+                    "error": f"{prop} is a camera setting and {actor.get_name()} has no Camera/SpringArm component"
+                             " (for rotation/location of the object use ue_teleport_actor)",
                 }
         else:
             result = _try_set(target, target_display, prop, value)
@@ -871,12 +869,34 @@ selected = subsystem.get_selected_level_actors() or []
 rows = []
 for actor in selected:
     loc = actor.get_actor_location()
-    rows.append({
+    rot = actor.get_actor_rotation()
+    scl = actor.get_actor_scale3d()
+    row = {
         "name": actor.get_name(),
         "label": _safe_label(actor),
         "class": actor.get_class().get_name(),
         "location": [round(loc.x, 1), round(loc.y, 1), round(loc.z, 1)],
-    })
+        "rotation": [round(rot.pitch, 1), round(rot.yaw, 1), round(rot.roll, 1)],
+        "scale": [round(scl.x, 3), round(scl.y, 3), round(scl.z, 3)],
+    }
+    # What it looks like: 'поставь такой же' needs the mesh, not a guess (5.8 live test spawned cube, sphere...).
+    try:
+        _meshes = []
+        for _c in actor.get_components_by_class(unreal.StaticMeshComponent):
+            _m = _c.get_editor_property("static_mesh")
+            if _m is not None and _m.get_path_name() not in _meshes:
+                _meshes.append(_m.get_path_name())
+        if _meshes:
+            row["meshes"] = _meshes[:4]
+    except Exception:
+        pass
+    try:
+        _bp = _resolve_blueprint_path(actor)
+        if _bp and _bp.startswith("/Game"):
+            row["blueprint"] = _bp
+    except Exception:
+        pass
+    rows.append(row)
 _res = {"selected": rows, "count": len(rows)}
 if _pixie_in_pie():
     _res["warning"] = ("Play In Editor is running: the editor selection may read as empty now; "

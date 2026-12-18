@@ -32,7 +32,7 @@ DEDUP_TOOLS = {
     "open_app", "open_url", "type_text", "execute_terminal_command", "manage_file", "window_control",
     "ue_spawn_actor", "ue_add_brush", "ue_duplicate_actor", "ue_delete_actor", "ue_set_property",
     "ue_teleport_actor", "ue_attach_actor", "ue_bp_graph_edit", "ue_material_edit", "ue_input", "ue_bp_template",
-    "claude_delegate", "ue_load_level", "ue_play", "ue_save_level",
+    "claude_delegate", "ue_load_level", "ue_play", "ue_save_level", "ue_delete_asset",
 }
 # The background-task owners (resource_locks owners are "kind:id") and how Pixie names them.
 _AGENT_LABELS = {"claude": "Claude", "openrouter": "OpenRouter"}
@@ -94,7 +94,8 @@ class ToolRouter:
             # Not a ✅: the model must not count a skipped duplicate as one more done step.
             return ("⚠️ DUPLICATE SKIPPED, NOTHING WAS CHANGED by this call: the identical call already ran a second ago "
                     "and was not run a second time. That earlier single run is the only effect; do not report it twice "
-                    "and do not repeat the action. Earlier result: " + hit[1][:300])
+                    "and do not repeat the action. If you already told the user the result, SAY NOTHING now (the same "
+                    "phrase three times in a row was heard in the 5.8 live test). Earlier result: " + hit[1][:300])
         if hit[1].lstrip().startswith(("❌", "⛔")):
             return ("❌ This exact call failed a few seconds ago, so it was NOT run again. Do not retry it unchanged: "
                     "tell the user once what went wrong, or change the arguments. Previous result: " + hit[1][:300])
@@ -209,7 +210,8 @@ class ToolRouter:
             # The Live model re-sent a call that is still running (typical after a reconnect): wait for it.
             previous = await asyncio.shield(running)
             return ("⚠️ DUPLICATE MERGED: this exact call was already running and was not started twice (nothing extra "
-                    "was changed). Do not repeat the action or the answer. The single run's result: " + str(previous)[:300])
+                    "was changed). Do not repeat the action or the answer; if you already said the result, say nothing "
+                    "now. The single run's result: " + str(previous)[:300])
         down = self._ue_unreachable(name)
         if down is not None:
             return down

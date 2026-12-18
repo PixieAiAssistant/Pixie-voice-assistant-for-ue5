@@ -139,6 +139,16 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
+## What's new in 1.8.3
+
+* **Undo is reliable:** it works after you clicked objects in the viewport (selection clicks no longer block it), and one «отмени» undoes exactly one command — a second undo needs you to ask again.
+* **Collision and components by name:** «сделай коллизию триггером», «без коллизии», presets and Query/Physics modes work on any actor or Blueprint; component names are matched loosely and the real ones are listed when unsure; Two Sided is explained as a material setting.
+* **«Выделенный» means your selection:** delete, copy or change what you selected; copy many at once with a step and a rotation; «поставь такой же» makes a real copy.
+* **Assets are deleted safely in the editor** (with a «who uses it» check); Unreal asset files are never touched on disk.
+* **Opening Unreal works with a version** («открой Unreal 5.7»), with fallbacks to the project file and the Epic Games Launcher; games count as started only when their window appears.
+* **When Gemini is overloaded** Pixie reconnects by itself (and switches model if needed) instead of going silent.
+* **Honest results:** failed steps are kept in front of the model until fixed; your speech and Pixie's replies are written to the log.
+
 ## What's new in 1.8.2
 
 * **Opening programs works as asked.** Steam games are found and started (they were taken for web links, so Pixie said «not installed» and the model went to the browser); «открой Unreal» starts or focuses your engine with your project; Windows programs and Russian names (Проводник, Параметры, Диспетчер задач, Корзина…) are known; the wrong program is no longer opened by a loose name match; «открой загрузки» / «диск E» open the folder.

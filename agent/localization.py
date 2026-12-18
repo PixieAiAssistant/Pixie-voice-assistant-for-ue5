@@ -1765,7 +1765,7 @@ _ISLAND: dict[str, dict[str, str]] = {
         "pill_undone": "undone", "pill_failed": "failed", "pill_working": "Working…",
         "act_actor": "Actor", "act_new_actor": "New actor", "act_delete": "Deleted", "act_copy": "Copy",
         "act_blueprint": "Blueprint", "act_new_blueprint": "New Blueprint", "act_camera": "Camera",
-        "act_script": "Python script", "act_material": "Material", "act_new_material": "New material",
+        "act_script": "Python script", "act_material": "Material", "act_new_material": "New material", "act_delete_asset": "Deleted asset",
         "act_input": "Input", "act_save": "Saved", "act_load": "Level", "act_compile": "Compiled",
     },
     "ru": {
@@ -1776,7 +1776,7 @@ _ISLAND: dict[str, dict[str, str]] = {
         "pill_undone": "отменено", "pill_failed": "ошибка", "pill_working": "Работаю…",
         "act_actor": "Актор", "act_new_actor": "Новый актор", "act_delete": "Удалён", "act_copy": "Копия",
         "act_blueprint": "Blueprint", "act_new_blueprint": "Новый Blueprint", "act_camera": "Камера",
-        "act_script": "Скрипт Python", "act_material": "Материал", "act_new_material": "Новый материал",
+        "act_script": "Скрипт Python", "act_material": "Материал", "act_new_material": "Новый материал", "act_delete_asset": "Удалён ассет",
         "act_input": "Управление", "act_save": "Сохранено", "act_load": "Уровень", "act_compile": "Компиляция",
     },
     "uk": {
@@ -1787,7 +1787,7 @@ _ISLAND: dict[str, dict[str, str]] = {
         "pill_undone": "скасовано", "pill_failed": "помилка", "pill_working": "Працюю…",
         "act_actor": "Актор", "act_new_actor": "Новий актор", "act_delete": "Видалено", "act_copy": "Копія",
         "act_blueprint": "Blueprint", "act_new_blueprint": "Новий Blueprint", "act_camera": "Камера",
-        "act_script": "Скрипт Python", "act_material": "Матеріал", "act_new_material": "Новий матеріал",
+        "act_script": "Скрипт Python", "act_material": "Матеріал", "act_new_material": "Новий матеріал", "act_delete_asset": "Видалено асет",
         "act_input": "Керування", "act_save": "Збережено", "act_load": "Рівень", "act_compile": "Компіляція",
     },
     "es": {
@@ -1798,7 +1798,7 @@ _ISLAND: dict[str, dict[str, str]] = {
         "pill_undone": "deshecho", "pill_failed": "error", "pill_working": "Trabajando…",
         "act_actor": "Actor", "act_new_actor": "Nuevo actor", "act_delete": "Eliminado", "act_copy": "Copia",
         "act_blueprint": "Blueprint", "act_new_blueprint": "Nuevo Blueprint", "act_camera": "Cámara",
-        "act_script": "Script de Python", "act_material": "Material", "act_new_material": "Nuevo material",
+        "act_script": "Script de Python", "act_material": "Material", "act_new_material": "Nuevo material", "act_delete_asset": "Asset eliminado",
         "act_input": "Controles", "act_save": "Guardado", "act_load": "Nivel", "act_compile": "Compilado",
     },
     "zh": {
@@ -1809,7 +1809,7 @@ _ISLAND: dict[str, dict[str, str]] = {
         "pill_undone": "已撤销", "pill_failed": "失败", "pill_working": "处理中…",
         "act_actor": "Actor", "act_new_actor": "新 Actor", "act_delete": "已删除", "act_copy": "副本",
         "act_blueprint": "蓝图", "act_new_blueprint": "新蓝图", "act_camera": "摄像机",
-        "act_script": "Python 脚本", "act_material": "材质", "act_new_material": "新材质",
+        "act_script": "Python 脚本", "act_material": "材质", "act_new_material": "新材质", "act_delete_asset": "已删除资产",
         "act_input": "输入", "act_save": "已保存", "act_load": "关卡", "act_compile": "已编译",
     },
     "hi": {
@@ -1820,7 +1820,7 @@ _ISLAND: dict[str, dict[str, str]] = {
         "pill_undone": "पूर्ववत", "pill_failed": "त्रुटि", "pill_working": "काम चल रहा है…",
         "act_actor": "Actor", "act_new_actor": "नया Actor", "act_delete": "हटाया गया", "act_copy": "प्रति",
         "act_blueprint": "Blueprint", "act_new_blueprint": "नया Blueprint", "act_camera": "कैमरा",
-        "act_script": "Python स्क्रिप्ट", "act_material": "मटीरियल", "act_new_material": "नया मटीरियल",
+        "act_script": "Python स्क्रिप्ट", "act_material": "मटीरियल", "act_new_material": "नया मटीरियल", "act_delete_asset": "एसेट हटाया गया",
         "act_input": "इनपुट", "act_save": "सहेजा गया", "act_load": "लेवल", "act_compile": "कंपाइल",
     },
     "fr": {
@@ -1831,7 +1831,7 @@ _ISLAND: dict[str, dict[str, str]] = {
         "pill_undone": "annulé", "pill_failed": "échec", "pill_working": "En cours…",
         "act_actor": "Acteur", "act_new_actor": "Nouvel acteur", "act_delete": "Supprimé", "act_copy": "Copie",
         "act_blueprint": "Blueprint", "act_new_blueprint": "Nouveau Blueprint", "act_camera": "Caméra",
-        "act_script": "Script Python", "act_material": "Matériau", "act_new_material": "Nouveau matériau",
+        "act_script": "Script Python", "act_material": "Matériau", "act_new_material": "Nouveau matériau", "act_delete_asset": "Asset supprimé",
         "act_input": "Contrôles", "act_save": "Enregistré", "act_load": "Niveau", "act_compile": "Compilé",
     },
     "de": {
@@ -1842,7 +1842,7 @@ _ISLAND: dict[str, dict[str, str]] = {
         "pill_undone": "rückgängig", "pill_failed": "Fehler", "pill_working": "Arbeite…",
         "act_actor": "Actor", "act_new_actor": "Neuer Actor", "act_delete": "Gelöscht", "act_copy": "Kopie",
         "act_blueprint": "Blueprint", "act_new_blueprint": "Neuer Blueprint", "act_camera": "Kamera",
-        "act_script": "Python-Skript", "act_material": "Material", "act_new_material": "Neues Material",
+        "act_script": "Python-Skript", "act_material": "Material", "act_new_material": "Neues Material", "act_delete_asset": "Asset gelöscht",
         "act_input": "Eingabe", "act_save": "Gespeichert", "act_load": "Level", "act_compile": "Kompiliert",
     },
 }

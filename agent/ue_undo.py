@@ -12,6 +12,7 @@ import json
 
 from action_journal import journal
 from ue_bridge import _payload_error_from_text, get_bridge
+from ue_selection_titles import SELECTION_TITLES
 
 _UNDO_SCRIPT = r'''
 lib = getattr(unreal, "PixieBlueprintLibrary", None)
@@ -31,16 +32,39 @@ else:
     else:
         stack = hist["redo"] if mode == "redo" else hist["undo"]
         wanted = set(titles)
+        # Steps that only changed the selection (the user clicked an actor: "Clicking on Elements" /
+        # "Щелчок по элементам") are stepped over when one of Pixie's steps lies right under them: undoing them
+        # only restores the previous selection. Any other edit still stops the undo (the user's own work).
+        skippable = set(globals().get("selection_titles") or [])
         done = []
+        stepped = []
         top = stack[0] if stack else ""
-        for title in stack:
-            if title not in wanted:
-                break
-            r = _cmd({"cmd": mode, "expect_title": title, "all": True})
-            if not r.get("ok"):
-                break
-            done.extend(r.get("undone") or r.get("redone") or [title])
-        _output({"done": done, "top": top})
+
+        def _wanted_below(rest):
+            for t in rest:
+                if t in wanted and t not in done:
+                    return True
+                if t not in skippable:
+                    return False
+            return False
+
+        for i, title in enumerate(stack):
+            if title in wanted:
+                r = _cmd({"cmd": mode, "expect_title": title, "all": True})
+                if not r.get("ok"):
+                    break
+                done.extend(r.get("undone") or r.get("redone") or [title])
+                continue
+            if mode == "undo" and title in skippable and _wanted_below(stack[i + 1:]):
+                r = _cmd({"cmd": mode, "expect_title": title, "all": True})
+                if not r.get("ok"):
+                    break
+                stepped.append(title)
+                continue
+            break
+        # The step that really blocks the undo: the first one that is neither Pixie's nor a selection click.
+        blocker = next((t for t in stack if t not in wanted and t not in skippable), "")
+        _output({"done": done, "top": top, "blocker": blocker, "stepped_over_selection": stepped})
 '''
 
 _HISTORY_SCRIPT = r'''
@@ -87,7 +111,8 @@ def undo_last(redo: bool = False) -> str:
     titles = [e.title for e in group if e.title]
     if not titles:
         return "❌ The last command had no actions that can be undone through Unreal's edit history."
-    data = _run(_UNDO_SCRIPT, mode="redo" if redo else "undo", titles=titles, steps=len(titles))
+    data = _run(_UNDO_SCRIPT, mode="redo" if redo else "undo", titles=titles, steps=len(titles),
+                selection_titles=sorted(SELECTION_TITLES))
     if data.get("fallback"):
         if redo:
             journal.mark_redone(group)
@@ -104,7 +129,8 @@ def undo_last(redo: bool = False) -> str:
     if not done:
         top = data.get("top") or ""
         if top and top not in titles:
-            return (f"❌ Not undoing: after Pixie's action there was another edit in the editor («{top}»). "
+            blocker = data.get("blocker") or top
+            return (f"❌ Not undoing: after Pixie's action there was another edit in the editor («{blocker}»). "
                     "To avoid touching your work, undo by hand with Ctrl+Z or Edit → Undo History.")
         # Unreal does not keep transactions without changes: so there was nothing to undo.
     if redo:

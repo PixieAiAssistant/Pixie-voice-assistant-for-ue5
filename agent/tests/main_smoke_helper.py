@@ -275,7 +275,8 @@ main.ue_undo.ue_undo_tool = lambda action="undo", steps=1: (_calls.append((actio
 _u1 = main.ue_undo_tool("undo", 1)
 _u2 = main.ue_undo_tool("undo", 1)
 _u3 = main.ue_undo_tool("undo", 3)
-main._MODEL_TURN["n"] += 1
+main.REPLY.voice(now=main.REPLY.undo_at + 2.0)
+main.REPLY.transcript("ещё раз", now=main.REPLY.undo_at + 2.3)
 _u4 = main.ue_undo_tool("undo", 3)
 report["fix182"]["undo"] = [_u1[:1], _u2[:1], _u3[:1], _u4[:1], len(_calls)]
 _routes = getattr(main, "ROUTER", None)

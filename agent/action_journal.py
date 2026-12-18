@@ -53,6 +53,7 @@ NOT_UNDOABLE_TOOLS: dict[str, str] = {
     "ue_save_level": "act_save",
     "ue_load_level": "act_load",
     "ue_compile_blueprint": "act_compile",
+    "ue_delete_asset": "act_delete_asset",
 }
 
 # Actions that only read (for tools with an action parameter).
@@ -68,7 +69,7 @@ _TARGET_ARGS = ("label", "identifier", "child_identifier", "blueprint_path", "as
 
 # Short English names for the summary the model sees.
 _MODEL_NAMES = {
-    "act_actor": "actor change", "act_new_actor": "spawned actor", "act_delete": "deleted actor",
+    "act_actor": "actor change", "act_new_actor": "spawned actor", "act_delete": "deleted actor", "act_delete_asset": "deleted asset",
     "act_copy": "duplicated actor", "act_blueprint": "Blueprint change", "act_new_blueprint": "new Blueprint",
     "act_camera": "camera change", "act_script": "Python script", "act_material": "material graph change",
     "act_new_material": "new material", "act_input": "Enhanced Input change", "act_save": "saved",

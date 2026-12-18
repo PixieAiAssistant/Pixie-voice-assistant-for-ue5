@@ -83,6 +83,17 @@ def is_model_unavailable_error(text: str) -> bool:
                                       "resource_exhausted", "429", "api key", "permission"))
 
 
+
+def is_overload_error(text: str) -> bool:
+    """The Live API is overloaded or briefly unavailable (1011 'high demand', 503, UNAVAILABLE): temporary, the
+    session must come back by itself. In the UE 5.8 live test Pixie went silent for half a minute on it and the
+    user restarted her by hand."""
+    low = str(text or "").lower()
+    return any(p in low for p in (
+        "high demand", "overloaded", "try again later", "503", "unavailable", "1013", "internal error",
+    )) or ("1011" in low and "api key" not in low)
+
+
 BASE_DIR = get_base_dir()
 # PIXIE_CONFIG_PATH: tests (and the in-editor plugin tests) point Pixie at a throw-away config.
 CONFIG_PATH = Path(os.environ["PIXIE_CONFIG_PATH"]) if os.environ.get("PIXIE_CONFIG_PATH") else BASE_DIR / "config.json"

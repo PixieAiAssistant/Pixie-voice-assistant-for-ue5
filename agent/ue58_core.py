@@ -281,9 +281,29 @@ def _split_actor_identifier(identifier):
         return actor_part.strip(), comp_part.strip()
     return text, ""
 
+# 'selection' (and the Russian words for it) = what the user has selected in the editor right now. Deleting or
+# copying "the selected one" by a guessed name removed the wrong button in the UE 5.8 live test.
+_PIXIE_SELECTION_WORDS = ("selection", "selected", "выделенный", "выделение", "выделенное", "выделенные",
+                          "выделенная", "выбранный", "выбранное", "выбранные", "выбранная")
+
+
+def _pixie_is_selection_word(identifier):
+    return str(identifier or "").strip().lower() in _PIXIE_SELECTION_WORDS
+
+
+def _pixie_selected_actors():
+    try:
+        return list(_eas().get_selected_level_actors() or [])
+    except Exception:
+        return []
+
+
 def _find_actor(identifier):
     if not identifier:
         return None
+    if _pixie_is_selection_word(identifier):
+        _sel = _pixie_selected_actors()
+        return _sel[0] if _sel else None
     actor_part, _ = _split_actor_identifier(identifier)
     ident = actor_part.lower().strip()
     best = None
@@ -305,7 +325,7 @@ def _pixie_ambiguous(identifier):
     Several actors with exactly the same label are ambiguous too."""
     actor_part, _ = _split_actor_identifier(identifier or "")
     ident = actor_part.lower().strip()
-    if not ident or ident in ("selection", "selected", "выделенный", "выделение", "выделенное"):
+    if not ident or ident in _PIXIE_SELECTION_WORDS:
         return []
     exact, hits = [], []
     for actor in _eas().get_all_level_actors():
@@ -330,7 +350,7 @@ def _pixie_ambiguous_details(identifier):
     """Actors behind an ambiguous name with the details needed to choose: label, name, class, location."""
     actor_part, _ = _split_actor_identifier(identifier or "")
     ident = actor_part.lower().strip()
-    if not ident or ident in ("selection", "selected", "выделенный", "выделение", "выделенное"):
+    if not ident or ident in _PIXIE_SELECTION_WORDS:
         return []
     exact, hits = [], []
     for actor in _eas().get_all_level_actors():
@@ -404,6 +424,9 @@ def _pixie_not_found(identifier, kind="Actor"):
             if name and (low in name.lower() or name.lower() in low) and name not in close:
                 close.append(name)
         close = close[:8]
+    if _pixie_is_selection_word(wanted) and not _pixie_in_pie():
+        return {"error": "Nothing is selected in the editor", "identifier": identifier,
+                "hint": "ask the user to click the object in the viewport or the Outliner, or name it"}
     res = {"error": PIXIE_PIE_ERROR if _pixie_in_pie() else f"{kind} not found", "identifier": identifier}
     if pool:
         res["available"] = pool[:10]
@@ -722,17 +745,108 @@ def _list_components(actor, component_class=None, blueprint=None):
             pass
     return rows
 
+def _pixie_flat_name(text):
+    return "".join(ch for ch in str(text or "").lower() if ch.isalnum())
+
+
 def _find_component(owner, component_name="", component_class=None):
-    name_part = (component_name or "").lower().strip()
+    """Component by name, display name or class. Exact match first, then partial either way ('CollisionComponent'
+    finds TriggerBox's 'CollisionComp'), then the class name ('Box' -> BoxComponent); a 'collision' request with no
+    such name falls back to the owner's collision primitive (UE 5.8 live test: "component 'CollisionComponent' not
+    found" on a TriggerBox)."""
+    want = _pixie_flat_name(component_name)
     cls_name = component_class if isinstance(component_class, str) else ""
-    for comp, display in _list_components(owner, getattr(unreal, cls_name, None) if cls_name else component_class):
-        disp_text = str(display or "").lower() if display else ""
-        names = [comp.get_name().lower(), disp_text]
-        if not name_part:
+    rows = list(_list_components(owner, getattr(unreal, cls_name, None) if cls_name else component_class))
+    if not want:
+        return rows[0] if rows else (None, None)
+    def _names(comp, display):
+        return [_pixie_flat_name(comp.get_name()), _pixie_flat_name(display)]
+    for comp, display in rows:
+        if want in _names(comp, display):
             return comp, display
-        if any(name_part in n or n == name_part for n in names):
+    for comp, display in rows:
+        if any(n and want in n for n in _names(comp, display)):
             return comp, display
+    for comp, display in rows:
+        if any(n and len(n) >= 4 and n in want for n in _names(comp, display)):
+            return comp, display
+    for comp, display in rows:
+        try:
+            cname = _pixie_flat_name(comp.get_class().get_name())
+        except Exception:
+            cname = ""
+        if cname and (cname == want or cname == want + "component" or (len(want) >= 3 and cname.startswith(want))):
+            return comp, display
+    if "collision" in want or want in ("shape", "trigger", "hitbox"):
+        prim = _pixie_primitive_of(owner) if not isinstance(owner, unreal.Blueprint) else None
+        if prim is not None:
+            for comp, display in rows:
+                if comp == prim:
+                    return comp, display
+            return prim, prim.get_name()
     return None, None
+
+
+def _pixie_component_names(owner, limit=20):
+    """'Name (Class)' of the owner's components, for errors: the model picks a real one instead of guessing."""
+    out = []
+    try:
+        for comp, display in _list_components(owner):
+            try:
+                cls = comp.get_class().get_name()
+            except Exception:
+                cls = "?"
+            out.append(f"{display or comp.get_name()} ({cls})")
+            if len(out) >= limit:
+                break
+    except Exception:
+        pass
+    return out
+
+
+def _pixie_component_error(owner, wanted):
+    names = _pixie_component_names(owner)
+    try:
+        owner_name = owner.get_name()
+    except Exception:
+        owner_name = "the object"
+    return {"error": f"Component '{wanted}' not found on {owner_name}",
+            "available_components": names,
+            "hint": "use one of available_components exactly (name before the brackets)"}
+
+
+def _pixie_is_missing_prop(value):
+    text = str(value) if isinstance(value, str) else ""
+    return text.startswith("<error") or ": no property '" in text or "Failed to find property" in text
+
+
+def _pixie_read_with_components(actor, properties):
+    """Reads properties on an actor; the ones the actor lacks (RelativeScale3D, StaticMesh, collision...) are read on
+    its root component first, then on the other components. Returns (rows, routed {prop: component})."""
+    rows = _toolset_get_properties(actor, properties)
+    routed = {}
+    missing = [p for p in properties if _pixie_is_missing_prop(rows.get(p))]
+    if not missing:
+        return rows, routed
+    order = []
+    try:
+        root = actor.root_component
+        if root is not None:
+            order.append((root, root.get_name()))
+    except Exception:
+        pass
+    for comp, display in _list_components(actor):
+        if all(comp != c for c, _ in order):
+            order.append((comp, display or comp.get_name()))
+    for prop in missing:
+        for comp, display in order:
+            try:
+                rows[prop] = _serialize(_pixie_read_prop(comp, prop))
+                routed[prop] = display
+                break
+            except Exception:
+                continue
+    return rows, routed
 
 def _pixie_special_prop(obj, prop):
     """ActorLabel/FolderPath are methods, not UPROPERTYs, and Location/Rotation/Scale are not properties of an
@@ -782,6 +896,11 @@ def _toolset_get_properties(obj, properties):
         handled, value = _pixie_special_prop(obj, prop)
         if handled:
             result[prop] = value
+        elif _pixie_pseudo_kind(obj, prop):
+            try:
+                result[prop] = _pixie_read_prop(obj, prop)
+            except Exception as exc:
+                result[prop] = str(exc)[:400]
         else:
             remaining.append(prop)
     if not remaining:
@@ -797,8 +916,7 @@ def _toolset_get_properties(obj, properties):
             pass
     for prop in remaining:
         try:
-            snaked = _resolve_prop_name(obj, prop)
-            result[prop] = _serialize(obj.get_editor_property(snaked))
+            result[prop] = _serialize(_pixie_read_prop(obj, prop))
         except Exception as exc:
             _msg = str(exc)
             if "no property" in _msg or "Failed to find property" in _msg:
@@ -829,7 +947,7 @@ def _toolset_set_properties(obj, values_json):
         # unreal.ToolsetLibrary.set_object_properties returns success but silently zeroes FColor
         # (LightColor [255, 200, 100] came back as [0, 0, 0]) and has no type info for structs.
         # Typed struct values go through _apply_property, which converts by type and verifies by reading back.
-        special = [k for k in data if _pixie_struct_kind(obj, k) is not None]
+        special = [k for k in data if _pixie_needs_apply(obj, k)]
         if special:
             obj.modify()
             for key in special:
@@ -879,6 +997,237 @@ def _resolve_prop_name(obj, prop):
         hint += (" Material slots are not a plain property: use ue_set_material(target=..., material_path=..., "
                  "component_name=optional) for an actor or a Blueprint component.")
     raise Exception(f"{obj.get_class().get_name()}: no property '{prop}'.{hint}")
+
+# Settings that the Details panel shows like properties but that are not UPROPERTYs of the component: collision
+# lives in the BodyInstance struct behind setter functions, Two Sided belongs to the material (UE 5.8 live test:
+# "BoxComponent: no property 'CollisionEnabled'", "StaticMeshComponent: no property 'CollisionProfiles'",
+# "no property 'bTwoSidedMaterial'"). Same API on 5.0-5.8: set_collision_enabled / set_collision_profile_name /
+# set_collision_object_type and the body_instance struct exist on every supported version.
+_PIXIE_PSEUDO_KEYS = {
+    "collisionenabled": "collision_enabled", "collision": "collision_enabled", "collisiontype": "collision_enabled",
+    "bodyinstancecollisionenabled": "collision_enabled", "collisionmode": "collision_enabled",
+    "collisionprofilename": "collision_profile", "collisionprofile": "collision_profile",
+    "collisionprofiles": "collision_profile", "collisionpreset": "collision_profile",
+    "collisionpresets": "collision_profile", "bodyinstancecollisionprofilename": "collision_profile",
+    "profilename": "collision_profile", "collisionresponsepreset": "collision_profile",
+    "objecttype": "object_type", "collisionobjecttype": "object_type", "bodyinstanceobjecttype": "object_type",
+    "twosided": "two_sided", "twosidedmaterial": "two_sided", "btwosidedmaterial": "two_sided",
+    "btwosided": "two_sided", "doublesided": "two_sided",
+}
+
+
+def _pixie_pseudo_kind(obj, prop):
+    key = str(prop or "").strip().lower()
+    for ch in ("_", " ", ".", "-", "(", ")"):
+        key = key.replace(ch, "")
+    kind = _PIXIE_PSEUDO_KEYS.get(key)
+    if kind == "two_sided":
+        # On a Material the property is real (two_sided): no pseudo handling there.
+        for cls_name in ("MaterialInterface",):
+            cls = getattr(unreal, cls_name, None)
+            if cls is not None and isinstance(obj, cls):
+                return None
+    return kind
+
+
+def _pixie_primitive_of(obj):
+    """The PrimitiveComponent that holds collision for obj: obj itself, an actor's root, or its first primitive."""
+    prim_cls = getattr(unreal, "PrimitiveComponent", None)
+    if prim_cls is None:
+        return None
+    if isinstance(obj, prim_cls):
+        return obj
+    actor_cls = getattr(unreal, "Actor", None)
+    if actor_cls is not None and isinstance(obj, actor_cls):
+        try:
+            root = obj.root_component
+            if isinstance(root, prim_cls):
+                return root
+        except Exception:
+            pass
+        try:
+            for comp in obj.get_components_by_class(prim_cls):
+                return comp
+        except Exception:
+            pass
+    return None
+
+
+def _pixie_enum_value(enum_cls, raw, bool_true=None, bool_false=None):
+    """'QueryOnly' / 'query only' / 'Collision Enabled (Query Only)' / True -> enum member; raises with the options."""
+    if enum_cls is not None and isinstance(raw, enum_cls):
+        return raw
+    if isinstance(raw, bool) or str(raw).strip().lower() in ("true", "false", "on", "off", "yes", "no"):
+        on = raw if isinstance(raw, bool) else str(raw).strip().lower() in ("true", "on", "yes")
+        name = bool_true if on else bool_false
+        if name and hasattr(enum_cls, name):
+            return getattr(enum_cls, name)
+    members = [n for n in dir(enum_cls) if n.isupper() and not n.startswith("_")]
+    def _flat(text):
+        return "".join(ch for ch in str(text).lower() if ch.isalnum())
+    want = _flat(raw)
+    for prefix in ("collisionenabled", "ecc", "ecollisionchannel"):
+        if want.startswith(prefix) and len(want) > len(prefix):
+            want = want[len(prefix):]
+    for name in members:
+        if _flat(name) == want:
+            return getattr(enum_cls, name)
+    for name in members:
+        if want and (_flat(name).endswith(want) or want.endswith(_flat(name))):
+            return getattr(enum_cls, name)
+    try:
+        number = int(str(raw).strip())
+        for name in members:
+            if int(getattr(enum_cls, name)) == number:
+                return getattr(enum_cls, name)
+    except Exception:
+        pass
+    raise Exception(f"unknown value {raw!r}; one of: " + ", ".join(members))
+
+
+def _pixie_is_enum(value):
+    base = getattr(unreal, "EnumBase", None)
+    return base is not None and isinstance(value, base)
+
+
+def _pixie_enum_text(value):
+    try:
+        return str(value.name) if hasattr(value, "name") else str(value)
+    except Exception:
+        return str(value)
+
+
+_TWO_SIDED_HINT = ("Two Sided is a setting of the MATERIAL, not of the component or actor. Read which material the "
+                   "mesh uses (ue_inspect_properties / ue_get_actor_info), make an own copy if it is a shared template "
+                   "material (/Game/LevelPrototyping, StarterContent, /Engine — changing it changes every object "
+                   "that uses it), set two_sided=true on that material asset with ue_set_property, and assign it with "
+                   "ue_set_material.")
+
+
+def _pixie_pseudo_get(obj, kind):
+    if kind == "two_sided":
+        raise Exception(_TWO_SIDED_HINT)
+    prim = _pixie_primitive_of(obj)
+    if prim is None:
+        raise Exception(f"{obj.get_class().get_name()} has no collision (no PrimitiveComponent); collision is set on "
+                        "a mesh/shape component (StaticMesh, Box, Sphere, Capsule).")
+    if kind == "collision_enabled":
+        return _pixie_enum_text(prim.get_collision_enabled())
+    if kind == "collision_profile":
+        return str(prim.get_collision_profile_name())
+    if kind == "object_type":
+        return _pixie_enum_text(prim.get_collision_object_type())
+    raise Exception(f"unknown setting {kind}")
+
+
+def _pixie_body_field(prim, field, value):
+    # Fallback for components where the setter is unavailable (some templates): write the BodyInstance struct.
+    body = prim.get_editor_property("body_instance")
+    body.set_editor_property(field, value)
+    prim.set_editor_property("body_instance", body)
+
+
+def _pixie_pseudo_set(obj, kind, raw):
+    """Sets a pseudo-property and returns the value read back."""
+    if kind == "two_sided":
+        raise Exception(_TWO_SIDED_HINT)
+    prim = _pixie_primitive_of(obj)
+    if prim is None:
+        raise Exception(f"{obj.get_class().get_name()} has no collision (no PrimitiveComponent); set collision on "
+                        "its mesh/shape component (StaticMesh, Box, Sphere, Capsule).")
+    value = _parse_value(raw) if isinstance(raw, str) else raw
+    prim.modify()
+    if kind == "collision_enabled":
+        enum_val = _pixie_enum_value(unreal.CollisionEnabled, value, "QUERY_AND_PHYSICS", "NO_COLLISION")
+        try:
+            prim.set_collision_enabled(enum_val)
+        except Exception:
+            _pixie_body_field(prim, "collision_enabled", enum_val)
+        got = prim.get_collision_enabled()
+        if got != enum_val:
+            raise Exception(f"collision_enabled stayed {_pixie_enum_text(got)} (the collision preset may override it: "
+                            "set CollisionProfileName to 'Custom' first, or pick a preset)")
+        return _pixie_enum_text(got)
+    if kind == "collision_profile":
+        name = str(value).strip()
+        presets = {"blockall": "BlockAll", "overlapall": "OverlapAll", "nocollision": "NoCollision",
+                   "trigger": "Trigger", "pawn": "Pawn", "blockalldynamic": "BlockAllDynamic",
+                   "overlapalldynamic": "OverlapAllDynamic", "custom": "Custom", "physicsactor": "PhysicsActor",
+                   "invisiblewall": "InvisibleWall", "ui": "UI", "ragdoll": "Ragdoll", "spectator": "Spectator"}
+        name = presets.get(name.lower().replace(" ", "").replace("_", ""), name)
+        try:
+            prim.set_collision_profile_name(unreal.Name(name))
+        except Exception:
+            _pixie_body_field(prim, "collision_profile_name", unreal.Name(name))
+        got = str(prim.get_collision_profile_name())
+        if got.lower() != name.lower():
+            raise Exception(f"collision profile '{name}' was not accepted (kept '{got}'). Presets: BlockAll, "
+                            "BlockAllDynamic, OverlapAll, OverlapAllDynamic, NoCollision, Trigger, Pawn, PhysicsActor, "
+                            "InvisibleWall, Custom (or a profile from Project Settings > Collision)")
+        return got
+    if kind == "object_type":
+        enum_val = _pixie_enum_value(unreal.CollisionChannel, value)
+        try:
+            prim.set_collision_object_type(enum_val)
+        except Exception:
+            _pixie_body_field(prim, "object_type", enum_val)
+        return _pixie_enum_text(prim.get_collision_object_type())
+    raise Exception(f"unknown setting {kind}")
+
+
+def _pixie_snake_of(prop):
+    """'bCastShadow' / 'CastShadow' / 'cast_shadow' -> 'cast_shadow' (for set_/get_/is_ accessors)."""
+    name = str(prop or "").strip()
+    if name[:1] == "b" and name[1:2].isupper():
+        name = name[1:]
+    return _camel_to_snake(name)
+
+
+def _pixie_accessor_value(obj, snake):
+    """Value of a function-backed setting (get_<x> / is_<x>) or raises."""
+    extra = {"simulate_physics": ("is_simulating_physics",), "visibility": ("is_visible",),
+             "hidden_in_game": ("is_hidden_in_game",)}.get(snake, ())
+    for getter in ("get_" + snake, "is_" + snake, "get_b" + snake) + extra:
+        fn = getattr(obj, getter, None)
+        if callable(fn):
+            try:
+                return fn()
+            except TypeError:
+                continue
+    raise AttributeError(snake)
+
+
+def _pixie_read_prop(obj, prop):
+    """Reads what the model calls a property: special actor values, collision/two-sided pseudo settings, real
+    UPROPERTYs in any spelling, and function-backed settings (get_/is_). Raises with hints when nothing fits."""
+    handled, value = _pixie_special_prop(obj, prop)
+    if handled:
+        return value
+    kind = _pixie_pseudo_kind(obj, prop)
+    if kind:
+        return _pixie_pseudo_get(obj, kind)
+    try:
+        return _serialize(obj.get_editor_property(_resolve_prop_name(obj, prop)))
+    except Exception as exc:
+        try:
+            return _serialize(_pixie_accessor_value(obj, _pixie_snake_of(prop)))
+        except Exception:
+            raise exc
+
+
+def _pixie_needs_apply(obj, key):
+    """True when a key must go through _apply_property (typed struct, pseudo setting, or a name UE does not know
+    as a property) instead of ToolsetLibrary.set_object_properties, which reported success for unknown names."""
+    if _pixie_pseudo_kind(obj, key):
+        return True
+    if _pixie_struct_kind(obj, key) is not None:
+        return True
+    try:
+        _resolve_prop_name(obj, key)
+        return False
+    except Exception:
+        return True
+
 
 def _pixie_color_from_raw(value):
     """[r, g, b(, a)] 0..255 (or 0..1 normalized) -> unreal.Color (FColor); None when it is not a colour."""
@@ -947,7 +1296,33 @@ def _pixie_asset_for_property(raw, current):
     return None
 
 def _apply_property(obj, prop, raw_value):
-    prop = _resolve_prop_name(obj, prop)
+    kind = _pixie_pseudo_kind(obj, prop)
+    if kind:
+        return _pixie_pseudo_set(obj, kind, raw_value)
+    try:
+        prop = _resolve_prop_name(obj, prop)
+    except Exception as exc:
+        # A function-backed setting (set_<x> with get_<x>/is_<x>): Mobility, SimulatePhysics, CastShadow...
+        snake = _pixie_snake_of(prop)
+        setter = getattr(obj, "set_" + snake, None)
+        if not callable(setter):
+            raise exc
+        try:
+            current = _pixie_accessor_value(obj, snake)
+        except Exception:
+            raise exc
+        value = _parse_value(raw_value)
+        if isinstance(current, bool):
+            value = value if isinstance(value, bool) else str(value).strip().lower() in ("true", "1", "on", "yes")
+        elif _pixie_is_enum(current):
+            value = _pixie_enum_value(type(current), value)
+        obj.modify()
+        setter(value)
+        after = _pixie_accessor_value(obj, snake)
+        if isinstance(value, bool) and isinstance(after, bool) and after != value:
+            hint = (" (physics needs a Movable component with a mesh and collision)" if "physics" in snake else "")
+            raise Exception(f"{snake}: Unreal kept {after} instead of {value}{hint}")
+        return after
     value = _parse_value(raw_value)
     current = None
     try:
@@ -986,6 +1361,9 @@ def _apply_property(obj, prop, raw_value):
     elif linear_cls is not None and isinstance(current, linear_cls) and isinstance(value, (list, tuple)) and len(value) >= 3:
         alpha = float(value[3]) if len(value) > 3 else 1.0
         value = unreal.LinearColor(float(value[0]), float(value[1]), float(value[2]), alpha)
+    elif _pixie_is_enum(current) and not isinstance(value, type(current)):
+        # 'Movable' for Mobility, 'Stationary', 'QueryOnly'...: a str cannot be nativized as an enum.
+        value = _pixie_enum_value(type(current), value)
     else:
         coerced = _pixie_asset_for_property(value, current)
         if coerced is not None:

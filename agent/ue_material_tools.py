@@ -699,7 +699,7 @@ else:
 ASSIGN_SCRIPT += r'''
     else:
         _amb = _pixie_ambiguous(_target)
-        if _target.lower() in ("selection", "selected", "выделенный", "выделение", "выделенное"):
+        if _pixie_is_selection_word(_target):
             _sel = list(_eas().get_selected_level_actors())
             actor = _sel[0] if _sel else None
         else:

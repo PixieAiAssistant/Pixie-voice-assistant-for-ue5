@@ -304,7 +304,9 @@ else:
         matched = "ClassDefaults"
 
     if not target:
-        _output({"error": "Component or ClassDefaults not found", "component_name": component_name})
+        _cdo = _get_blueprint_cdo(bp)
+        _output(_pixie_component_error(_cdo, _component_name) if _cdo is not None and _component_name
+                else {"error": "Component or ClassDefaults not found", "component_name": component_name})
     else:
         prop = _property_name if _property_name else ""
         values_json = json.dumps({prop: _parse_value(value)}, ensure_ascii=False)
@@ -312,7 +314,7 @@ else:
         if not used_toolset:
             new_val = _apply_property(target, prop, value)
         else:
-            new_val = target.get_editor_property(_resolve_prop_name(target, prop))
+            new_val = _pixie_read_prop(target, prop)
         _compile_and_save_blueprint(bp)
         _output({
             "blueprint": bp.get_name(),
@@ -455,19 +457,16 @@ else:
     cls = getattr(unreal, _cls_name, None) if _cls_name else None
     target, display = _find_component(actor, _comp_name, cls)
     if not target:
-        _output({
-            "error": "Component not found",
-            "identifier": identifier,
-            "component_name": _comp_name or component_name,
-            "component_class": component_class,
-        })
+        _err = _pixie_component_error(actor, _comp_name or _cls_name or "")
+        _err.update({"identifier": identifier, "component_class": component_class})
+        _output(_err)
     else:
         prop = _normalize_prop_name((property_name or "").strip())
         values_json = json.dumps({prop: _parse_value(value)}, ensure_ascii=False)
         if not _toolset_set_properties(target, values_json):
             new_val = _apply_property(target, prop, value)
         else:
-            new_val = target.get_editor_property(_resolve_prop_name(target, prop))
+            new_val = _pixie_read_prop(target, prop)
         _output({
             "actor": actor.get_name(),
             "component": display,
@@ -510,18 +509,33 @@ else:
     else:
         obj = actor
         comp_display = None
+        _routed = {}
+        _comp_missing = None
         if _component_name:
             comp, comp_display = _find_component(actor, _component_name)
             if comp:
                 obj = comp
-        rows = _toolset_get_properties(obj, _properties)
-        _output({
-            "type": "actor",
-            "name": actor.get_name(),
-            "blueprint_path": _resolve_blueprint_path(actor),
-            "component": comp_display,
-            "properties": rows,
-        })
+            else:
+                _comp_missing = _pixie_component_error(actor, _component_name)
+        if _comp_missing:
+            _output(_comp_missing)
+        else:
+            if obj is actor:
+                # Mesh, scale, material, collision live on the components: read them there instead of
+                # answering "no property" for the actor (5.7 run: RelativeScale3D/StaticMesh on actors).
+                rows, _routed = _pixie_read_with_components(actor, _properties)
+            else:
+                rows = _toolset_get_properties(obj, _properties)
+            _res = {
+                "type": "actor",
+                "name": actor.get_name(),
+                "blueprint_path": _resolve_blueprint_path(actor),
+                "component": comp_display,
+                "properties": rows,
+            }
+            if _routed:
+                _res["read_on_components"] = _routed
+            _output(_res)
 """
 
 
@@ -532,7 +546,7 @@ def _pixie_target(ident):
     ident = (ident or "").strip()
     if not ident:
         return None
-    if ident.lower() in ("selection", "selected", "выделенный", "выделение", "выделенное"):
+    if _pixie_is_selection_word(ident):
         _sel = list(_eas().get_selected_level_actors())
         return _sel[0] if _sel else None
     return _find_actor(ident)
@@ -803,9 +817,26 @@ else:
 
 DELETE_ACTOR_SCRIPT = r"""
 _all_created = bool(globals().get("all_created"))
-_amb = None if _all_created else _pixie_ambiguous(identifier)
-actor = None if (_amb or _all_created) else _find_actor(identifier)
-if _all_created:
+_selection = (not _all_created) and _pixie_is_selection_word(identifier)
+_amb = None if (_all_created or _selection) else _pixie_ambiguous(identifier)
+actor = None if (_amb or _all_created or _selection) else _find_actor(identifier)
+if _selection:
+    # 'удали выделенное' deletes exactly what the user selected (all of it), never a guessed name.
+    _sel = _pixie_selected_actors()
+    if not _sel:
+        _output(_pixie_not_found(identifier))
+    else:
+        subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+        _gone, _failed = [], []
+        for a in _sel:
+            _lbl = _safe_label(a) or a.get_name()
+            (_gone if subsystem.destroy_actor(a) else _failed).append(_lbl)
+        _res = {"deleted": bool(_gone), "deleted_count": len(_gone), "deleted_labels": _gone,
+                "note": "deleted the actors selected in the editor"}
+        if _failed:
+            _res["error"] = "Unreal refused to delete: " + ", ".join(_failed)
+        _output(_res)
+elif _all_created:
     subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     _mine = [a for a in subsystem.get_all_level_actors() if _pixie_created_here(a)]
     _gone, _failed = [], []
@@ -838,35 +869,195 @@ else:
 """
 
 DUPLICATE_ACTOR_SCRIPT = r"""
-_amb = _pixie_ambiguous(identifier)
-actor = None if _amb else _find_actor(identifier)
-if _amb:
-    _output(_pixie_ambiguous_error(identifier, _amb))
-elif not actor:
-    _output(_pixie_not_found(identifier))
+# Copies one actor, several (comma list) or the editor selection ('selection'), `count` times each, with the offset
+# applied per copy (copy k at k*offset) and an optional rotation. The UE 5.8 live test: "copy the selected cylinders"
+# was answered "I have to do it one by one and cannot rotate them". visual_only=true copies only the LOOK (meshes and
+# materials as a plain StaticMeshActor), without the Blueprint logic and variables of the source.
+def _vec3(raw, default=None):
+    vals = _pixie_vec3(raw, "vector") if raw not in (None, "") else None
+    return [float(v) for v in vals] if vals is not None else default
+
+_ident = (identifier or "").strip()
+_count = max(1, min(50, int(float(count or 1))))
+_off = _vec3(offset, [100.0, 0.0, 0.0])
+_rot_abs = _pixie_vec3(rotation, "rotator") if rotation not in (None, "") else None
+_rot_by = _pixie_vec3(rotate_by, "rotator") if rotate_by not in (None, "") else None
+_visual = bool(visual_only)
+
+_sources, _missing, _amb_err = [], [], None
+if _pixie_is_selection_word(_ident):
+    _sources = _pixie_selected_actors()
+    if not _sources:
+        _amb_err = _pixie_not_found(_ident)
 else:
-    off = _parse_value(offset) if offset else None
-    off_vec = unreal.Vector(*[float(v) for v in off]) if isinstance(off, (list, tuple)) and len(off) == 3 else unreal.Vector(100.0, 0.0, 0.0)
-    subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-    dup = subsystem.duplicate_actor(actor, None, off_vec)
-    if not dup:
-        _output({"error": "Could not duplicate the actor", "identifier": identifier})
+    for _part in [p.strip() for p in _ident.split(",") if p.strip()]:
+        _amb = _pixie_ambiguous(_part)
+        if _amb:
+            _amb_err = _pixie_ambiguous_error(_part, _amb)
+            break
+        _a = _find_actor(_part)
+        if _a is None:
+            _missing.append(_part)
+        elif _a not in _sources:
+            _sources.append(_a)
+
+def _visual_copy(src, delta):
+    # A plain StaticMeshActor per mesh component of the source, at the component's world transform + delta.
+    made = []
+    for comp in src.get_components_by_class(unreal.StaticMeshComponent):
+        mesh = comp.get_editor_property("static_mesh")
+        if mesh is None:
+            continue
+        xf = comp.get_world_transform()
+        loc = xf.translation + delta
+        new = _eas().spawn_actor_from_class(unreal.StaticMeshActor, loc, xf.rotation.rotator())
+        if new is None:
+            continue
+        smc = new.static_mesh_component
+        smc.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
+        smc.set_static_mesh(mesh)
+        new.set_actor_scale3d(xf.scale3d)
+        for i in range(comp.get_num_materials()):
+            mat = comp.get_material(i)
+            if mat is not None:
+                smc.set_material(i, mat)
+        made.append(new)
+    return made
+
+if _amb_err:
+    _output(_amb_err)
+elif not _sources:
+    _output(_pixie_not_found(_ident))
+else:
+    _rows, _failed = [], []
+    for src in _sources:
+        for k in range(1, _count + 1):
+            delta = unreal.Vector(_off[0] * k, _off[1] * k, _off[2] * k)
+            if _visual:
+                copies = _visual_copy(src, delta)
+                if not copies:
+                    _failed.append((_safe_label(src) or src.get_name()) + ": it has no static mesh to copy the look of")
+                    break
+            else:
+                dup = _eas().duplicate_actor(src, None, delta)
+                copies = [dup] if dup else []
+                if not copies:
+                    _failed.append(_safe_label(src) or src.get_name())
+                    continue
+            for dup in copies:
+                _pixie_mark_created(dup)
+                if _rot_abs is not None:
+                    dup.set_actor_rotation(unreal.Rotator(pitch=float(_rot_abs[0]), yaw=float(_rot_abs[1]),
+                                                          roll=float(_rot_abs[2])), False)
+                if _rot_by is not None:
+                    _r = dup.get_actor_rotation()
+                    dup.set_actor_rotation(unreal.Rotator(pitch=_r.pitch + float(_rot_by[0]), yaw=_r.yaw + float(_rot_by[1]),
+                                                          roll=_r.roll + float(_rot_by[2])), False)
+                if label:
+                    try:
+                        dup.set_actor_label(label if (_count == 1 and len(_sources) == 1 and len(copies) == 1)
+                                            else "%s_%d" % (label, len(_rows) + 1))
+                    except Exception:
+                        pass
+                loc = dup.get_actor_location()
+                rot = dup.get_actor_rotation()
+                _rows.append({"source": _safe_label(src) or src.get_name(), "name": dup.get_name(),
+                              "label": _safe_label(dup), "class": dup.get_class().get_name(),
+                              "location": [round(loc.x, 2), round(loc.y, 2), round(loc.z, 2)],
+                              "rotation": [round(rot.pitch, 2), round(rot.yaw, 2), round(rot.roll, 2)]})
+    _res = {"duplicated": len(_rows), "copies": _rows}
+    if _visual:
+        _res["note"] = ("visual_only: plain StaticMeshActor copies of the look; no Blueprint logic, variables or "
+                        "collision events of the source were copied")
     else:
-        _pixie_mark_created(dup)
-        if label:
-            try:
-                dup.set_actor_label(label)
-            except Exception:
-                pass
-        loc = dup.get_actor_location()
-        _output({
-            "duplicated": True,
-            "source": actor.get_name(),
-            "name": dup.get_name(),
-            "label": _safe_label(dup),
-            "location": [round(loc.x, 2), round(loc.y, 2), round(loc.z, 2)],
-        })
+        _res["note"] = "full copies: the same class, components, variables and logic as the source"
+    if _missing:
+        _res["not_found"] = _missing
+    if _failed:
+        _res["error"] = "not copied: " + "; ".join(_failed)
+    if not _rows:
+        _res["error"] = _res.get("error") or "nothing was copied"
+    _output(_res)
 """
+
+# Deleting assets through the editor (UE 5.7 run D-02/D-07: Pixie had no way to delete a Blueprint, so the model
+# deleted the .uasset file on disk behind the editor's back, or pointed manage_file at C:\Game\...). EditorAssetLibrary
+# exists with the same calls on 5.0-5.8; find_package_referencers_for_asset too.
+DELETE_ASSET_SCRIPT = r"""
+_eal = unreal.EditorAssetLibrary
+_paths = [p.strip() for p in str(paths or "").replace(";", ",").split(",") if p.strip()]
+_force = bool(force)
+_deleted, _blocked, _missing, _failed, _refused = [], [], [], [], []
+
+def _pkg(path):
+    p = _normalize_game_path(path)
+    return p.split(".")[0] if "." in p.rsplit("/", 1)[-1] else p
+
+try:
+    _aes = unreal.get_editor_subsystem(unreal.AssetEditorSubsystem)
+except Exception:
+    _aes = None
+
+for raw in _paths:
+    pkg = _pkg(raw)
+    if not pkg.startswith("/Game/"):
+        _refused.append(f"{raw}: only project assets under /Game can be deleted (engine and plugin content stay)")
+        continue
+    if _eal.does_directory_exist(pkg) and not _eal.does_asset_exist(pkg):
+        inside = list(_eal.list_assets(pkg, True, False) or [])
+        if not _force:
+            _blocked.append({"path": pkg, "reason": "it is a FOLDER with %d assets; pass force=true to delete the "
+                             "folder with everything in it" % len(inside), "contains": [a.split(".")[0] for a in inside[:15]]})
+            continue
+        if _eal.delete_directory(pkg) and not _eal.does_directory_exist(pkg):
+            _deleted.append(pkg + "/ (folder, %d assets)" % len(inside))
+        else:
+            _failed.append(pkg + " (folder)")
+        continue
+    if not _eal.does_asset_exist(pkg):
+        _missing.append(pkg)
+        continue
+    try:
+        refs = [str(r) for r in (_eal.find_package_referencers_for_asset(pkg, False) or []) if str(r) != pkg]
+    except Exception:
+        refs = []
+    if refs and not _force:
+        _blocked.append({"path": pkg, "reason": "other assets/levels use it; deleting would break them. Pass force=true "
+                         "only if the user agrees", "used_by": refs[:15]})
+        continue
+    try:
+        asset = _eal.load_asset(pkg)
+        if asset is not None and _aes is not None:
+            _aes.close_all_editors_for_asset(asset)
+        asset = None
+    except Exception:
+        pass
+    ok = False
+    try:
+        ok = _eal.delete_asset(pkg)
+    except Exception as exc:
+        _failed.append(f"{pkg}: {exc}")
+        continue
+    if ok and not _eal.does_asset_exist(pkg):
+        _deleted.append(pkg)
+    else:
+        _failed.append(f"{pkg}: Unreal did not delete it (it may be in use by the level or open)")
+
+_res = {"deleted": _deleted, "deleted_count": len(_deleted),
+        "note": "deleted from the project in the editor; this cannot be undone with ue_undo"}
+if _blocked:
+    _res["not_deleted_in_use"] = _blocked
+if _missing:
+    _res["not_found"] = _missing
+if _refused:
+    _res["refused"] = _refused
+if _failed:
+    _res["error"] = "failed: " + "; ".join(_failed)
+elif not _deleted and not _blocked:
+    _res["error"] = "nothing was deleted"
+_output(_res)
+"""
+
 
 SAVE_LEVEL_SCRIPT = r"""
 les = _les()
@@ -1366,10 +1557,27 @@ def ue_delete_actor(identifier: str, all_created_by_pixie=False) -> str:
 
 
 @licensing.requires_pro("UE actor tools")
-def ue_duplicate_actor(identifier: str, offset: str = "", label: str = "") -> str:
-    if not identifier.strip():
-        return "❌ Give the identifier of the actor to duplicate."
-    return _run(pie_guarded(DUPLICATE_ACTOR_SCRIPT), identifier=identifier.strip(), offset=offset or "", label=label.strip())
+def ue_duplicate_actor(identifier: str, offset: str = "", label: str = "", count=1, rotation: str = "",
+                       rotate_by: str = "", visual_only=False) -> str:
+    if not str(identifier or "").strip():
+        return "❌ Give the identifier of the actor to duplicate ('selection' = what is selected in the editor)."
+    try:
+        n = int(float(count or 1))
+    except (TypeError, ValueError):
+        return f"❌ count must be a number, got {count!r}."
+    return _run(pie_guarded(DUPLICATE_ACTOR_SCRIPT), identifier=str(identifier).strip(), offset=offset or "",
+                label=str(label or "").strip(), count=max(1, min(50, n)), rotation=rotation or "",
+                rotate_by=rotate_by or "", visual_only=truthy(visual_only))
+
+
+@licensing.requires_pro("UE asset tools")
+def ue_delete_asset(paths: str, force=False) -> str:
+    """Deletes project assets (/Game/...) in the editor, refusing ones other assets use unless force."""
+    if isinstance(paths, (list, tuple)):
+        paths = ",".join(str(p) for p in paths)
+    if not str(paths or "").strip():
+        return "❌ Give paths: one or more /Game/... asset paths (comma-separated)."
+    return _run(pie_guarded(DELETE_ASSET_SCRIPT), paths=str(paths).strip(), force=truthy(force))
 
 
 @licensing.requires_pro("UE tools")

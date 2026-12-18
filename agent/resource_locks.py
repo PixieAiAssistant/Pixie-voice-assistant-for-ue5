@@ -256,6 +256,7 @@ _LEVEL_TOOLS = {
 }
 # Tools whose target is one asset; value = the argument names that may hold its path.
 _ASSET_TOOLS = {
+    "ue_delete_asset": ("paths",),
     "ue_set_blueprint_property": ("blueprint_path",),
     "ue_compile_blueprint": ("blueprint_path",),
     "ue_bp_create": ("asset_path",),

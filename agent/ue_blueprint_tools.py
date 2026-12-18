@@ -939,9 +939,42 @@ def ue_bp_graph_edit(args: dict) -> str:
         "compile": _flag(args, "compile") is not False,
     }
     result = _plugin(req, save_after=True)
+    missing = _missing_node_ids(result)
+    if missing and req["atomic"]:
+        # Node ids change when the graph is edited elsewhere (the second brain edited the BP in the 5.8 live test,
+        # then "op #2 failed: node 'c8727227' not found"). Removing or unlinking a node that is already gone is a
+        # no-op: retry once without those ops; anything else needs the current ids.
+        kept = [op for op in ops if not (_is_removal_op(op) and _op_node_ids(op) & missing)]
+        if kept and len(kept) < len(ops):
+            req["ops"] = kept
+            result = _plugin(req, save_after=True)
+            notes.append(f"skipped {len(ops) - len(kept)} remove/unlink op(s) for node(s) already gone: "
+                         + ", ".join(sorted(missing)))
+        elif result.lstrip().startswith("❌"):
+            result += ("\nThe graph changed since you read it (node ids are not stable across edits). Call "
+                       "ue_bp_graph_read again and rebuild the ops with the CURRENT node ids — nothing was changed.")
     if notes and not result.lstrip().startswith("❌"):
         result += "\nNote: " + "; ".join(notes)
     return result
+
+
+def _missing_node_ids(result: str) -> set[str]:
+    import re
+    return set(re.findall(r"node '([^']+)' not found in graph", str(result or "")))
+
+
+def _is_removal_op(op) -> bool:
+    return isinstance(op, dict) and _norm(op.get("op")) in ("removenode", "deletenode", "remove", "disconnect",
+                                                            "unlink", "breaklinks")
+
+
+def _op_node_ids(op) -> set[str]:
+    ids = set()
+    for key in ("node", "from", "to", "pin"):
+        val = op.get(key) if isinstance(op, dict) else None
+        if isinstance(val, str) and val:
+            ids.add(val.split(".", 1)[0])
+    return ids
 
 
 def _install_plugin() -> str:
@@ -1002,6 +1035,13 @@ def ue_bp_manage(args: dict) -> str:
         return _run(PLUGIN_STATUS_SCRIPT)
     if action == "install_plugin":
         return _install_plugin()
+    if action in ("delete", "remove"):
+        # 'удали блюпринт' (5.8 live test: action=remove was unsupported, so the model gave up or deleted files).
+        import ue_tools
+        target = _s(args, "blueprint_path")
+        if not target:
+            return "❌ Give blueprint_path: the /Game/... path of the Blueprint to delete."
+        return ue_tools.ue_delete_asset(target, args.get("force", False))
     if err := _require_bp(args):
         return err
     return _run(
@@ -1181,10 +1221,11 @@ def build_declarations(types: Any) -> list:
         ),
         F(
             name="ue_bp_manage",
-            description="Other: reparent (change the parent), duplicate (new_path), open (open in the editor), interfaces, plugin_status (is PixieBridge there), install_plugin (re-copy PixieBridge into the project; normally Pixie does it automatically).",
+            description="Other: reparent (change the parent), duplicate (new_path), delete (delete the Blueprint asset; refuses one other assets use unless force=true), open (open in the editor), interfaces, plugin_status (is PixieBridge there), install_plugin (re-copy PixieBridge into the project; normally Pixie does it automatically).",
             parameters=S(type="OBJECT", properties={
-                "action": string("", ["reparent", "duplicate", "open", "add_interface", "remove_interface",
+                "action": string("", ["reparent", "duplicate", "delete", "open", "add_interface", "remove_interface",
                                       "list_interfaces", "plugin_status", "install_plugin"]),
+                "force": S(type="BOOLEAN", description="For delete: also when other assets use it (only if the user agreed)"),
                 "blueprint_path": bp,
                 "parent_class": string("For reparent"),
                 "new_path": string("For duplicate"),

@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "1.8.2"
+APP_VERSION = "1.8.3"
 
 
 # =========================================================================
@@ -195,6 +195,7 @@ except Exception:
     pass
 
 from config_loader import (load_config, resolve_live_model, fallback_live_model, is_model_unavailable_error,
+                           is_overload_error,
                            api_key as _config_api_key, BASE_DIR as CONFIG_BASE_DIR)
 import licensing
 
@@ -615,6 +616,49 @@ _PLAYBACK_STATE = {"speaking_until": 0.0, "suppress": False, "generating": False
                    "turn_playing": False, "epoch": 0, "user_voice_until": 0.0}
 
 
+def _transcription_kwargs() -> dict:
+    """input/output audio transcription for LiveConnectConfig ({} if this google-genai has no such option)."""
+    cfg_cls = getattr(types, "AudioTranscriptionConfig", None)
+    if cfg_cls is None:
+        return {}
+    try:
+        return {"input_audio_transcription": cfg_cls(), "output_audio_transcription": cfg_cls()}
+    except Exception as exc:
+        logger.warning("Audio transcription not enabled: %s", exc)
+        return {}
+
+
+class _TranscriptLog:
+    """Collects the streamed transcription chunks and writes one log line per phrase."""
+
+    def __init__(self) -> None:
+        self.user: list[str] = []
+        self.pixie: list[str] = []
+
+    def add(self, who: str, text: str) -> None:
+        (self.user if who == "user" else self.pixie).append(text)
+
+    def flush(self) -> None:
+        for who, parts in (("User said", self.user), ("Pixie said", self.pixie)):
+            text = " ".join("".join(parts).split())
+            if text:
+                logger.info("%s: %s", who, text[:600])
+            parts.clear()
+
+
+def _note_transcripts(content, log: "_TranscriptLog") -> None:
+    try:
+        heard = getattr(content, "input_transcription", None)
+        if heard is not None and getattr(heard, "text", None):
+            REPLY.transcript(heard.text)
+            log.add("user", heard.text)
+        said = getattr(content, "output_transcription", None)
+        if said is not None and getattr(said, "text", None):
+            log.add("pixie", said.text)
+    except Exception as exc:  # transcription is a diagnostic aid: never break the session over it
+        logger.debug("transcription not read: %s", exc)
+
+
 def _realtime_input_config():
     """Gemini Live automatic activity detection tuned so short pauses do not end the user's turn."""
     try:
@@ -867,13 +911,26 @@ def press_key(key: str) -> str:
             _send_key_combo(['win', 'space'])
             return "Key: Win+Space (switch keyboard layout)"
         
+        # Shortcuts that open a program: Windows ignores some synthetic ones (Ctrl+Shift+Esc did nothing in the
+        # UE 5.7 run while Pixie said Task Manager was open). Open the program itself and verify its window.
+        _app_keys = {"ctrl+shift+esc": "Task Manager", "ctrl+shift+escape": "Task Manager",
+                     "win+e": "File Explorer", "win+i": "Settings"}
+        if k.replace(" ", "") in _app_keys:
+            return win_apps.open_app(_app_keys[k.replace(" ", "")])
+        fg_title = ""
+        try:
+            fg_title = win_apps._title(ctypes.windll.user32.GetForegroundWindow())
+        except Exception:
+            pass
         if '+' in key:
             _send_key_combo_str(key)
         else:
             _send_single_key(key)
         time.sleep(0.05)
-        return f"Key: {key}"
-    except Exception as e: return f"Error: {str(e)}"
+        where = f" to the window «{fg_title}»" if fg_title else ""
+        return (f"✅ Key sent: {key}{where}. Sending a key does not prove its effect: if something must open or "
+                "change, check it (focus_window / the app's own tool) before saying it happened.")
+    except Exception as e: return f"❌ Key error: {str(e)}"
 
 def minimize_current_window() -> str:
     """Minimize the active window via Alt+Space → N (scan codes)."""
@@ -979,6 +1036,7 @@ from ue_tools import (
     ue_add_brush,
     ue_delete_actor,
     ue_duplicate_actor,
+    ue_delete_asset,
     ue_save_level,
     ue_play_in_editor,
     ue_stop_play_in_editor,
@@ -999,6 +1057,7 @@ import ue_material_tools
 import ue_input_tools
 import ue_versions
 import ue_undo
+import turn_state
 import ue_python_guard
 import gdd
 from action_journal import journal
@@ -1151,22 +1210,24 @@ def ue_api_lookup(query: str, limit: int = 12) -> str:
     return ue_python_guard.api_lookup(query, limit)
 
 
-# Model turns (turn_complete from Gemini): 'отмени последнее' was answered with TWO ue_undo calls in one reply (UE 5.6
-# run D4, again after a prompt rule), and the second one silently removed the user's earlier step.
-_MODEL_TURN = {"n": 0, "undo_turn": -1}
+# 'отмени последнее' was answered with TWO or THREE ue_undo calls in one reply (UE 5.6 run D4, UE 5.7 run C1.7/C2.8/
+# D2.3/F2.5/G2.8) and the extra calls silently removed the user's earlier steps. The guard used to count the server's
+# turn_complete messages, which Gemini Live also sends between the tool cycles of ONE reply. A second undo is now
+# allowed only after the user really spoke again (microphone + transcription, see turn_state.py).
+REPLY = turn_state.REPLY
 
 
 @licensing.requires_pro("UE tools")
 def ue_undo_tool(action: str = "undo", steps=1) -> str:
     act = str(action or "undo").strip().lower()
     if act == "undo":
-        if _MODEL_TURN["undo_turn"] == _MODEL_TURN["n"]:
+        if REPLY.undo_blocked():
             return ("❌ Not run: you already undid in this reply. One request to undo = ONE ue_undo call; another call "
                     "now (with any steps) would remove more of the user's work. Say what was undone and stop; if the "
                     "user asks for more, that is the next reply.")
         result = ue_undo.ue_undo_tool(action, steps)
         if str(result).startswith("✅"):
-            _MODEL_TURN["undo_turn"] = _MODEL_TURN["n"]
+            REPLY.undo_done()
         return result
     return ue_undo.ue_undo_tool(action, steps)
 
@@ -1242,8 +1303,9 @@ async def ue_spawn_actor_async(class_path: str, location: str = "", rotation: st
 async def ue_delete_actor_async(identifier: str) -> str:
     return await _ue(ue_delete_actor, identifier)
 
-async def ue_duplicate_actor_async(identifier: str, offset: str = "", label: str = "") -> str:
-    return await _ue(ue_duplicate_actor, identifier, offset, label)
+async def ue_duplicate_actor_async(identifier: str, offset: str = "", label: str = "", count=1, rotation: str = "",
+                                   rotate_by: str = "", visual_only=False) -> str:
+    return await _ue(ue_duplicate_actor, identifier, offset, label, count, rotation, rotate_by, visual_only)
 
 async def ue_save_level_async(save_all: bool = False) -> str:
     return await _ue(ue_save_level, save_all)
@@ -1272,10 +1334,24 @@ async def ue_library_reindex_async() -> str:
 
 def manage_file(action: str, path: str, content: str = "", new_path: str = "") -> str:
     action = (action or "").strip().lower()
+    raw_path = str(path or "").strip().strip('"').strip("'")
+    if raw_path.replace("\\", "/").lower().startswith(("/game", "game/", "/engine", "/script")):
+        # '/Game/Blueprints/BP_X' is an Unreal asset path, not a disk path: it resolved to C:\\Game\\... (5.7 run D-02).
+        return ("❌ That is an Unreal asset path, not a file on disk. Unreal assets are managed in the editor: "
+                "ue_delete_asset to delete, ue_list_assets / ue_find_assets to list, ue_bp_manage action=duplicate to copy.")
     resolved = win_apps.resolve_file_path(path)
     if not resolved:
         return "❌ Give the file or folder path (absolute, ~/..., or relative to the user profile like Downloads/plan.txt)."
     if not is_path_safe(resolved): return "❌ Security: access to system folders is denied."
+    if action in ("write", "delete", "rename") and resolved.lower().endswith((".uasset", ".umap", ".uexp", ".ubulk")):
+        # Deleting/overwriting the file behind the editor's back leaves broken references and a stale asset in the
+        # open editor (5.7 run D-07: BP deleted as a .uasset file).
+        return ("❌ Refused: this is an Unreal asset file. Change it in the editor instead: ue_delete_asset "
+                "(paths=/Game/...) deletes it with a reference check; Blueprints and materials have ue_* tools.")
+    if action in ("write", "mkdir"):
+        why = win_apps.new_profile_folder_reason(raw_path, resolved)
+        if why:
+            return f"❌ Not created: {why}"
     try:
         if action == "write":
             if os.path.isdir(resolved):
@@ -1827,24 +1903,48 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_delete_actor",
-            description="Delete (destroy) an actor from the level by name/label. 'Убери всё, что мы добавили / что ты поставила' = all_created_by_pixie=true: deletes EVERY actor you created since Pixie started (also the very first ones) and nothing of the level itself or the user's own.",
+            description="Delete (destroy) an actor from the level by name/label. 'Удали выделенное / этот / вот это' = identifier='selection': deletes exactly the actors selected in the editor (never guess a name for 'the selected one'). 'Убери всё, что мы добавили / что ты поставила' = all_created_by_pixie=true: deletes EVERY actor you created since Pixie started (also the very first ones) and nothing of the level itself or the user's own. Assets in the Content Browser (Blueprints, materials) are deleted with ue_delete_asset, not here.",
             parameters=types.Schema(
                 type="OBJECT",
-                properties={"identifier": types.Schema(type="STRING"),
+                properties={"identifier": types.Schema(type="STRING", description="Name/label, or 'selection' = what is selected in the editor"),
                             "all_created_by_pixie": types.Schema(type="BOOLEAN", description="true = delete everything you created (identifier is ignored)")},
             ),
         ),
         types.FunctionDeclaration(
             name="ue_duplicate_actor",
-            description="Duplicate an existing actor with an offset (offset [x,y,z], default [100,0,0]).",
+            description=("Copy actors in ONE call: one actor, several (comma-separated names) or everything selected in "
+                         "the editor (identifier='selection'), `count` copies each, copy k placed at k*offset, optional "
+                         "rotation. 'Такой же / ещё один такой / копию / размножь / сделай 5 штук' = this tool (the copy "
+                         "has the same mesh, materials, components and logic), never a new primitive. Copies are full "
+                         "copies (variables and logic included); visual_only=true copies only the look as a plain "
+                         "StaticMeshActor (for 'копию без свойств/логики'). Say truthfully which kind you made."),
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
-                    "identifier": types.Schema(type="STRING"),
-                    "offset": types.Schema(type="STRING", description="[x,y,z]"),
-                    "label": types.Schema(type="STRING", description="Optional: label for the copy"),
+                    "identifier": types.Schema(type="STRING", description="Name/label, 'A, B, C', or 'selection'"),
+                    "offset": types.Schema(type="STRING", description="[x,y,z] step between copies, default [100,0,0]"),
+                    "count": types.Schema(type="INTEGER", description="Copies of each source (1-50), default 1"),
+                    "rotation": types.Schema(type="STRING", description="Optional absolute rotation of the copies [pitch,yaw,roll]"),
+                    "rotate_by": types.Schema(type="STRING", description="Optional rotation added to the source's [pitch,yaw,roll], e.g. [0,90,0]"),
+                    "visual_only": types.Schema(type="BOOLEAN", description="true = copy only meshes+materials, no Blueprint logic/variables"),
+                    "label": types.Schema(type="STRING", description="Optional: label for the copy (numbered when several)"),
                 },
                 required=["identifier"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="ue_delete_asset",
+            description=("Delete project assets (Blueprints, materials, meshes, folders under /Game) through the editor: "
+                         "closes their editors, refuses an asset other assets or levels use (lists them) unless "
+                         "force=true. Permanent: ue_undo cannot bring it back. Use it only when the user asked to delete "
+                         "that asset (or confirmed after you named it). Never delete .uasset files with manage_file."),
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "paths": types.Schema(type="STRING", description="One or more /Game/... paths, comma-separated"),
+                    "force": types.Schema(type="BOOLEAN", description="Also delete when used by others / a whole folder (only after the user agreed)"),
+                },
+                required=["paths"],
             ),
         ),
         types.FunctionDeclaration(
@@ -2103,7 +2203,10 @@ def _build_router() -> ToolRouter:
     r.register("ue_add_brush", lambda a: ue_add_brush(a.get("shape", "box"), a.get("location", ""), a.get("rotation", ""),
                                                      a.get("brush_type", "additive"), a.get("params", ""), a.get("label", "")))
     r.register("ue_delete_actor", lambda a: ue_delete_actor(a.get("identifier", ""), _truthy(a.get("all_created_by_pixie"))))
-    r.register("ue_duplicate_actor", lambda a: ue_duplicate_actor(a.get("identifier", ""), a.get("offset", ""), a.get("label", "")))
+    r.register("ue_duplicate_actor", lambda a: ue_duplicate_actor(
+        a.get("identifier", ""), a.get("offset", ""), a.get("label", ""), a.get("count", 1), a.get("rotation", ""),
+        a.get("rotate_by", ""), _truthy(a.get("visual_only"))))
+    r.register("ue_delete_asset", lambda a: ue_delete_asset(a.get("paths", ""), _truthy(a.get("force"))))
     r.register("ue_save_level", lambda a: ue_save_level(resource_locks.truthy(a.get("save_all", False))))
     r.register("ue_play_in_editor", lambda a: ue_play_in_editor())
     r.register("ue_stop_play_in_editor", lambda a: ue_stop_play_in_editor())
@@ -2330,6 +2433,11 @@ def _build_system_instruction() -> str:
         "     a colour that came back different, a label changed to 'Floor (1)') — if it differs, the task is NOT done: fix\n"
         "     it or tell the user exactly what happened.\n"
         "   - If a tool returns ❌, ⚠️ or 'warning', you did NOT do that part: say so in one short sentence and give one fix.\n"
+        "     A '[Pixie check: … FAILED and are NOT done …]' line lists the failed steps of THIS request: your final\n"
+        "     answer must name them as not done (or fix them first); never sum up the request as done while one is listed.\n"
+        "   - Name things by what they ARE: a label is not a proof. A copy of a Blueprint with its logic is NOT 'empty'; an\n"
+        "     actor you named 'EmptyButton' still has whatever its class has. Describe a copy with the duplicate's 'note'\n"
+        "     (full copy / visual_only) and never claim a property-less or empty copy unless the result says so.\n"
         "   - 'matches 2 actors' / 'Actor not found' come with candidates/similar names: use them (ask ONE short question\n"
         "     if ambiguous, or retry once with the exact name from the list). Never silently skip a failed step.\n"
         "   - After 'make it X' (colour, size, text, material) check the echoed value; if it differs — fix it before replying.\n"
@@ -2487,9 +2595,29 @@ def _build_system_instruction() -> str:
         "If ue_undo returns ❌, STOP the whole request: say it was not undone and do NOT carry on with the rest of the command "
         "(e.g. 'отмени и поставь актора' — do not place anything until the undo really succeeded).\n"
         "\n"
+        "🔰 BEGINNER WORDS → UNREAL (the user may not know the terms; map them, do not ask what they mean):\n"
+        "  'штука/объект/предмет/моделька/фигура' = actor; 'папка с ассетами/контент' = Content Browser folder (/Game/...);\n"
+        "  'логика/скрипт/код на нодах/схема' = Blueprint graph; 'кнопка которую нажимаешь в игре' = a Blueprint actor with\n"
+        "  an overlap/interaction event (ue_bp_template or the second brain); 'проходить сквозь / не сталкиваться' =\n"
+        "  collision NoCollision (or OverlapAll); 'чтобы срабатывало когда заходишь' = Trigger/overlap (CollisionProfileName\n"
+        "  'Trigger' or OverlapAllDynamic + GenerateOverlapEvents=true); 'падает/физика' = SimulatePhysics=true (Movable);\n"
+        "  'запусти/поиграть/проверить в игре' = Play In Editor (ue_play); 'останови игру' = ue_play action=stop;\n"
+        "  'покрасить/цвет/текстура' = material (ue_set_material / ue_material_*); 'свет/лампа' = PointLight/SpotLight;\n"
+        "  'камера от первого/третьего лица' = ue_configure_camera; 'верни/отмени/назад/откати' = ue_undo; 'выделенный/этот/\n"
+        "  вот этот/который я выбрал' = identifier='selection'; 'размножь/ещё N таких' = ue_duplicate_actor count=N;\n"
+        "  'двусторонний материал / видно с обеих сторон' = Two Sided on the MATERIAL (see collision/two-sided below).\n"
+        "🧲 COLLISION and TWO SIDED: collision is set with ue_set_property (component_name optional) / ue_set_blueprint_property\n"
+        "  property_name=CollisionEnabled (NoCollision|QueryOnly|PhysicsOnly|QueryAndPhysics), CollisionProfileName (BlockAll,\n"
+        "  OverlapAll, OverlapAllDynamic, NoCollision, Trigger, Pawn, Custom...) or ObjectType; Pixie applies them on the\n"
+        "  mesh/shape component. A component name you do not know: the error lists available_components — take one of them.\n"
+        "  Two Sided is not a component property: set two_sided=true on the material asset (an own copy, not a shared template).\n"
+        "🗑 DELETE: actors on the level → ue_delete_actor ('selection' for the selected ones); assets in the Content Browser\n"
+        "  (Blueprints, materials, folders) → ue_delete_asset (or ue_bp_manage action=delete). Never delete .uasset files.\n"
         "🧱 SHAPES: 'поставь куб/сферу/цилиндр/конус/плоскость' → ue_spawn_actor class_path=cube|sphere|cylinder|cone|plane. "
-        "'Геометрия', 'BSP', 'кисть', 'лестница' → ue_add_brush. 'Поставь X над/рядом с выделенным' → read ue_get_selection, "
-        "then SPAWN X at an offset location — never duplicate the selected actor unless the user says 'дублируй/копию'.\n"
+        "'Геометрия', 'BSP', 'кисть', 'лестница' → ue_add_brush. 'Поставь КУБ/СФЕРУ… над/рядом с выделенным' (a named "
+        "shape or asset) → ue_get_selection, then SPAWN that thing next to it. 'Поставь ТАКОЙ ЖЕ / того же / ещё один "
+        "такой / копию / продублируй / размножь' (no new kind named) → ue_duplicate_actor identifier='selection' (or the "
+        "name) with offset/count/rotate_by — the copy keeps the mesh and materials; a random cube or sphere is wrong.\n"
         "LOCATION is the actor CENTRE: a 100 cm cube at z=0 has its bottom 50 cm under the floor. Pixie checks the solid "
         "surface under a spawned/moved actor and lifts one that straddles it to stand on the floor ('snapped_to_surface', "
         "'floor_note', 'bottom_z'); to stack on another actor use relative_to + placement=above; relative_to + left/right/"
@@ -2621,6 +2749,8 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
                     # The microphone still hears the user: a reply that starts now must wait until the phrase ends.
                     voiced = voice_activity.update(mic_rms, now)
                     voice_prev = voiced
+                    if voiced:
+                        REPLY.voice(now)   # the user is speaking: what follows answers a new request
                     if voiced and VOICE_HOLD_SECONDS > 0:
                         _PLAYBACK_STATE["user_voice_until"] = now + VOICE_HOLD_SECONDS
                 elif BARGE_IN:
@@ -2641,6 +2771,7 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
                         logger.info("Barge-in: rms=%.0f floor=%.0f, interrupting the reply", rms, echo_floor)
                         print("\n[System]: Interrupting the reply, listening.")
                         voice_prev = True
+                        REPLY.voice(now)
                         _PLAYBACK_STATE["flush"] = True
                         _PLAYBACK_STATE["epoch"] = int(_PLAYBACK_STATE.get("epoch", 0)) + 1
                         _PLAYBACK_STATE["turn_playing"] = False
@@ -2827,6 +2958,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
     # New session (including after a reconnect): reset the playback state.
     _PLAYBACK_STATE.update(speaking_until=0.0, suppress=False, generating=False, flush=False,
                            turn_playing=False, epoch=0, user_voice_until=0.0)
+    transcript_log = _TranscriptLog()
     playback_task = (
         asyncio.create_task(audio_playback_worker(audio_queue, output_stream, stop_event))
         if output_stream is not None else None
@@ -2882,19 +3014,22 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         _PLAYBACK_STATE["generating"] = False
                         _PLAYBACK_STATE["turn_playing"] = False
                         _PLAYBACK_STATE["epoch"] = int(_PLAYBACK_STATE.get("epoch", 0)) + 1
-                        # The user spoke over the reply: what follows answers a NEW request, even when the server
-                        # sends no turn_complete for the cut reply («отмени» … «и ещё раз» is a real second undo).
-                        _MODEL_TURN["n"] += 1
+                        # Not a new request by itself: Gemini Live also sends `interrupted` with nobody speaking.
+                        # A real barge-in is seen by the microphone (REPLY.voice) and the transcription.
                         logger.info("The server interrupted the reply, dropped %d audio chunks", dropped)
+
+                    if response.server_content:
+                        _note_transcripts(response.server_content, transcript_log)
 
                     if response.server_content and getattr(response.server_content, "turn_complete", False):
                         # The model's turn is over: no more tail of the interrupted reply will arrive.
                         _PLAYBACK_STATE["generating"] = False
                         _PLAYBACK_STATE["suppress"] = False
                         _PLAYBACK_STATE["turn_playing"] = False
-                        # The user's next command is a new group for "undo the last one".
-                        journal.end_turn()
-                        _MODEL_TURN["n"] += 1
+                        # Not the end of the user's command: Gemini Live also ends turns between the tool cycles of
+                        # one reply. The undo group changes when the user speaks again (REPLY.tool_starts).
+                        REPLY.turn_complete()
+                        transcript_log.flush()
 
                     if response.server_content and response.server_content.model_turn:
                         _PLAYBACK_STATE["generating"] = not getattr(response.server_content, "turn_complete", False)
@@ -2933,10 +3068,16 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                             # One router for every tool: duplicate protection, resource locks (Claude's zone),
                             # the action journal / undo title and outside notes (see tool_router.py).
                             _PLAYBACK_STATE["tool_busy"] = _PLAYBACK_STATE.get("tool_busy", 0) + 1
+                            transcript_log.flush()
+                            if REPLY.tool_starts():
+                                # The user asked something new since the last call: a new group for "undo the last".
+                                journal.end_turn()
                             try:
                                 result = await ROUTER.dispatch(call.name, dict(call.args or {}))
                             finally:
                                 _PLAYBACK_STATE["tool_busy"] = max(0, _PLAYBACK_STATE.get("tool_busy", 1) - 1)
+                            REPLY.tool_finished(call.name, str(result))
+                            result = str(result) + REPLY.failure_reminder(call.name)
                             print(f"[Result]: {result}\n")
                             logger.info("Tool %s result: %s", call.name, result)
 
@@ -2974,7 +3115,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                     print(f"\n[Critical Live API session error]: {e}")
                     print("[System]: Reconnecting...")
                     session_state["reconnect"] = True
-                    session_state["reason"] = "error"
+                    session_state["reason"] = "overload" if is_overload_error(str(e)) else "error"
                     stop_event.set()
                     break
     except asyncio.CancelledError: pass
@@ -3228,6 +3369,7 @@ async def main():
     # a series of real connection errors (not on regular GoAways).
     resumption_handle = None
     consecutive_errors = 0
+    overload_errors = 0
     first_connect = True
     tried_models: set = set()
     configured_model = model_id
@@ -3277,6 +3419,10 @@ async def main():
 
                 # Let the user finish the phrase: a longer pause ends the turn, short pauses do not.
                 realtime_input_config=_realtime_input_config(),
+                # What the user said and what Pixie said, as text: a new request is recognised from the user's
+                # transcribed speech (turn_state.py), and the log finally shows the dialog (a phrase said three
+                # times in the 5.8 live test could not be traced without it).
+                **_transcription_kwargs(),
                 session_resumption=types.SessionResumptionConfig(handle=resumption_handle),
                 # Sliding context window. Without it a long conversation with video hits the context
                 # limit and the session drops. The threshold is the server default (near the window
@@ -3329,6 +3475,10 @@ async def main():
                         session_state["reason"] = "model_fallback"
                         continue
 
+                if is_overload_error(error_str):
+                    # Temporary on Google's side: not a reason to exit, and not a network warning box.
+                    session_state["reason"] = "overload"
+
                 # === FIX: geolocation error 1007 / no network ===
                 # On the "User location is not supported" (1007) error or any
                 # network error, show the user an explicit MessageBox warning
@@ -3356,8 +3506,24 @@ async def main():
 
             if session_state.get("reason") == "error":
                 consecutive_errors += 1
-            else:
+            elif session_state.get("reason") != "overload":
                 consecutive_errors = 0
+            if session_state.get("reason") == "overload":
+                overload_errors += 1
+                if overload_errors >= 3:
+                    # Still overloaded after three tries: another Live model usually has capacity.
+                    tried_models.add(model_id)
+                    _next = fallback_live_model(model_id, tried_models)
+                    if _next:
+                        logger.warning("Live model %s overloaded %d times: switching to %s", model_id,
+                                       overload_errors, _next)
+                        print(f"[System]: Model {model_id} is overloaded on Google's side: switching to {_next}.")
+                        model_id = _next
+                        resumption_handle = None
+                        session_state["handle"] = None
+                        overload_errors = 0
+            else:
+                overload_errors = 0
 
             if not session_state.get("reconnect"):
                 print("[System]: Session ended normally: exiting.")
@@ -3375,7 +3541,13 @@ async def main():
             # or DNS server needs time to recover. Without a pause the reconnect goes into
             # an endless loop of millisecond attempts, which loads the CPU
             # and does not let the network settle.
-            if session_state.get("reason") == "error":
+            if session_state.get("reason") == "overload":
+                wait = min(20.0, 2.0 * (2 ** max(0, overload_errors - 1)))
+                logger.info("Gemini is overloaded: reconnecting in %.0f s (attempt %d)", wait, overload_errors)
+                print(f"\n[System]: Gemini is overloaded right now (not a Pixie error): reconnecting in {wait:.0f} s, "
+                      "nothing to restart.")
+                await asyncio.sleep(wait)
+            elif session_state.get("reason") == "error":
                 logger.info("Waiting 3 seconds before reconnecting (connection error)")
                 await asyncio.sleep(3.0)
             else:
