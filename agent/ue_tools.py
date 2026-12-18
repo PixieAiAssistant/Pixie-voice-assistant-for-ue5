@@ -79,15 +79,53 @@ class_filter = class_filter.lower().strip()
 recursive = recursive
 limit = limit
 
-paths = unreal.EditorAssetLibrary.list_assets(folder, recursive)
+def _pixie_asset_paths(root, deep):
+    # All asset paths under a folder. EditorAssetLibrary.list_assets loads packages in some engines and a single
+    # broken asset (a template's death animation with an invalid skeleton) aborted the whole listing, so a failure
+    # falls back to the asset registry, which never loads packages.
+    try:
+        return [str(p) for p in (unreal.EditorAssetLibrary.list_assets(root, deep) or [])]
+    except Exception:
+        pass
+    try:
+        registry = unreal.AssetRegistryHelpers.get_asset_registry()
+        if hasattr(registry, "get_assets_by_path"):
+            data = registry.get_assets_by_path(root, deep)
+        else:
+            data = registry.get_assets(unreal.ARFilter(package_paths=[root], recursive_paths=deep))
+        return [str(getattr(d, "package_name", d)) for d in (data or [])]
+    except Exception:
+        return []
+
+
+def _pixie_asset_class(path):
+    # Class name without loading the asset when the registry knows it (fast, never raises).
+    try:
+        registry = unreal.AssetRegistryHelpers.get_asset_registry()
+        data = registry.get_assets_by_package_name(str(path).split(".")[0], True)
+        if data:
+            d = data[0]
+            acp = getattr(d, "asset_class_path", None)
+            if acp is not None and getattr(acp, "asset_name", None) is not None:
+                return str(acp.asset_name)
+            return str(getattr(d, "asset_class", "") or "")
+    except Exception:
+        pass
+    try:
+        asset = unreal.EditorAssetLibrary.load_asset(path)
+        if asset and asset.get_class():
+            return asset.get_class().get_name()
+    except Exception:
+        pass
+    return ""
+
+
+paths = _pixie_asset_paths(folder, recursive)
 rows = []
 for path in paths:
     if query and query not in path.lower():
         continue
-    asset = unreal.EditorAssetLibrary.load_asset(path)
-    if not asset:
-        continue
-    cls = asset.get_class().get_name() if asset.get_class() else ""
+    cls = _pixie_asset_class(path)
     if class_filter and class_filter not in cls.lower():
         continue
     rows.append({"path": path, "name": path.split("/")[-1], "class": cls})

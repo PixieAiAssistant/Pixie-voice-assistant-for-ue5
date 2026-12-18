@@ -49,3 +49,78 @@ class Material56VersionMessageTest(unittest.TestCase):
         exec(mt._HELPERS, ns)
         self.assertEqual(ns["_mel_engine_mm"](), "")
 
+
+class ListAssetsFallbackTest(unittest.TestCase):
+    def _run(self, list_error=False, registry=True, load_error=False):
+        out = {}
+
+        def _output(value):
+            out["value"] = value
+
+        class _Acp:
+            def __init__(self, name):
+                self.asset_name = name
+
+        class _Data:
+            def __init__(self, pkg, cls):
+                self.package_name = pkg
+                self.asset_class_path = _Acp(cls)
+
+        class _Registry:
+            def get_assets_by_path(self, root, deep):
+                return [_Data("/Game/Mannequins/Anims/Death/MM_Death_Back_01", "AnimSequence"),
+                        _Data("/Game/Blueprints/BP_Door", "Blueprint")]
+
+            def get_assets_by_package_name(self, pkg, search):
+                for d in self.get_assets_by_path("", True):
+                    if str(d.package_name).split(".")[0] == pkg:
+                        return [d]
+                return []
+
+        class _EAL:
+            @staticmethod
+            def list_assets(root, deep):
+                if list_error:
+                    raise RuntimeError("EditorAssetLibrary: /Game/Mannequins/Anims/Death/MM_Death_Back_01 : "
+                                       "Invalid USkeleton supplied")
+                return ["/Game/Blueprints/BP_Door.BP_Door"]
+
+            @staticmethod
+            def load_asset(path):
+                if load_error:
+                    raise RuntimeError("Unable to retrieve target USkeleton")
+                return types.SimpleNamespace(get_class=lambda: types.SimpleNamespace(get_name=lambda: "Blueprint"))
+
+        registry_ref = _Registry() if registry else None
+        unreal = types.SimpleNamespace(
+            EditorAssetLibrary=_EAL,
+            AssetRegistryHelpers=types.SimpleNamespace(get_asset_registry=lambda: registry_ref),
+        )
+        ns = {"unreal": unreal, "json": json, "_output": _output,
+              "_normalize_game_path": lambda p: p if str(p).startswith("/Game") else "/Game",
+              "_pixie_in_pie": lambda: False,
+              "folder_path": "/Game", "query": "", "class_filter": "", "recursive": True, "limit": 60}
+        exec(ut.LIST_ASSETS_SCRIPT, ns)
+        return out.get("value") or {}
+
+    def test_registry_fallback_when_list_assets_raises(self):
+        self.assertIn("_pixie_asset_paths(folder, recursive)", ut.LIST_ASSETS_SCRIPT)
+        self.assertIn("get_assets_by_path", ut.LIST_ASSETS_SCRIPT,
+                      "a failed list_assets falls back to the asset registry")
+        self.assertNotIn("unreal.EditorAssetLibrary.list_assets(folder, recursive)", ut.LIST_ASSETS_SCRIPT,
+                         "the listing goes through the safe helper")
+        res = self._run(list_error=True)
+        self.assertEqual(res.get("count"), 2, res)
+        self.assertEqual(sorted(a["class"] for a in res["assets"]), ["AnimSequence", "Blueprint"])
+        self.assertEqual(res.get("folder"), "/Game")
+
+    def test_normal_listing_uses_the_registry_class(self):
+        res = self._run(list_error=False)
+        self.assertEqual(res.get("count"), 1, res)
+        self.assertEqual(res["assets"][0]["class"], "Blueprint")
+
+    def test_broken_asset_does_not_crash_without_registry(self):
+        res = self._run(list_error=False, registry=False, load_error=True)
+        self.assertEqual(res.get("count"), 1, "an asset with an unknown class is still listed")
+        self.assertEqual(res["assets"][0]["class"], "")
+
