@@ -381,3 +381,15 @@ class OverloadTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LoadingCardTest(unittest.TestCase):
+    def test_card_is_measured_with_the_longest_step_text(self):
+        # Screenshots of the 5.8 live test: «…ружаю инструменты и прое…» / «…одключаюсь к Gemini Live.» — the card
+        # was sized for step 1 and the later, longer steps were cut off on both sides.
+        from pathlib import Path
+        src = Path(__file__).resolve().parent.parent.joinpath("app_shell.py").read_text(encoding="utf-8")
+        body = src[src.index("def _show_loading(self):"):src.index("def _hide_loading(self")]
+        measure = body.index("w, h = pop.winfo_reqwidth(), pop.winfo_reqheight()")
+        self.assertIn("max(steps, key=len)", body[:measure])
+        self.assertIn('"loading_step3"', body[:measure])

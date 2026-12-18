@@ -1103,9 +1103,15 @@ class Dashboard(ctk.CTk):
         theme.button(box, _loc("stop_btn", self._lang), "secondary", width=180, height=34,
                      command=self._stop_agent).pack(pady=(0, 26))
 
-        # Centred where the home window is, then the window itself goes away.
+        # The card gets a fixed size below, so measure it with the LONGEST step text: measured with step 1, the
+        # longer «Загружаю инструменты и проект…» / «Подключаюсь к Gemini Live…» were cut off on both sides.
+        steps = [_loc(k, self._lang) for k in ("loading_step1", "loading_step2", "loading_step3")]
+        self._loading_step.configure(text=max(steps, key=len))
         pop.update_idletasks()
         w, h = pop.winfo_reqwidth(), pop.winfo_reqheight()
+        self._loading_step.configure(text=steps[0])
+
+        # Centred where the home window is, then the window itself goes away.
         cx = self.winfo_rootx() + self.winfo_width() // 2
         cy = self.winfo_rooty() + self.winfo_height() // 2
         left, top, right, bottom = theme._work_area(self)
