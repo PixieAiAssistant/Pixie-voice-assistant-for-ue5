@@ -252,6 +252,16 @@ def _mel_can_disconnect():
     return hasattr(MEL, "disconnect_material_property") and hasattr(MEL, "disconnect_material_expressions")
 
 
+def _mel_engine_mm():
+    """The running engine's major.minor (e.g. '5.6') for user-facing messages — never a hardcoded version."""
+    try:
+        text = str(unreal.SystemLibrary.get_engine_version() or "")
+        parts = text.split("-")[0].split(".")
+        return ".".join(p for p in parts[:2] if p)
+    except Exception:
+        return ""
+
+
 def _material_outputs(material):
     out = {}
     for name in _MAT_OUTPUT_NAMES:
@@ -446,8 +456,9 @@ else:
                         plan_errors.append("op %d: %s has no property '%s'. Real: %s" % (i, short, prop, ", ".join(_close(prop, real) or real[:20])))
         elif kind in ("connect", "disconnect", "set_props", "remove_node", "move_node"):
             if kind == "disconnect" and not _mel_can_disconnect():
-                plan_errors.append("op %d: this UE version (5.7) cannot disconnect material links from Python — "
-                                   "remove the node (remove_node) or connect that input to another node instead" % i)
+                plan_errors.append("op %d: this UE version (%s) cannot disconnect material links from Python — "
+                                   "remove the node (remove_node) or connect that input to another node instead"
+                                   % (i, _mel_engine_mm() or "with no 5.8 material API"))
                 continue
             for key in ("from", "to", "node"):
                 if key in op:
