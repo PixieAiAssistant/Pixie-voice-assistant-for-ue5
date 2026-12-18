@@ -397,10 +397,10 @@ def _console_output(raw: bytes | str) -> str:
 
 
 def _screen_summary() -> str:
-    """Geometry of the primary screen and the virtual desktop (from win_mouse)."""
+    """Geometry of the primary screen and the virtual desktop (from win_display)."""
     try:
-        import win_mouse
-        return win_mouse.screen_summary()
+        import win_display
+        return win_display.screen_summary()
     except Exception:
         return "unknown"
 
@@ -557,13 +557,13 @@ def screenshot(path: str = "") -> str:
     note = ""
     try:
         from PIL import ImageGrab
-        import win_mouse
-        # Physical pixels on every monitor (same space as mouse_control), whatever the process awareness.
-        with win_mouse._dpi_scope():
+        import win_display
+        # Physical pixels on every monitor, whatever the process awareness.
+        with win_display._dpi_scope():
             image = ImageGrab.grab(all_screens=True)
         image.save(target)
         try:
-            note = win_mouse.screenshot_note(image.size[0], image.size[1])
+            note = win_display.screenshot_note(image.size[0], image.size[1])
         except Exception:
             note = ""
     except Exception as exc:
@@ -615,7 +615,7 @@ SYSTEM_TOOLS: list[dict] = [
     _tool("list_windows", "List the visible top-level windows on the desktop (title, program, PID) — to see "
                           "which app windows are open before focusing or closing one."),
     _tool("screenshot", "Take a screenshot of the whole desktop (all monitors together) and save it as PNG; returns "
-                        "the file path plus how the image pixels map to desktop pixels for mouse_control. "
+                        "the file path plus how the image pixels map to desktop pixels. "
                         "Use it to see the state of the desktop/apps (Claude can read the PNG file).",
           {"path": {"type": "string", "description": "Optional file path; default is a file in %TEMP%."}}),
     _tool("clipboard", "Read or write the Windows clipboard text.",

@@ -120,9 +120,9 @@ else:
     report["system_instruction_has_delegation"] = "claude_delegate" in main.SYSTEM_INSTRUCTION
     report["system_instruction_has_templates"] = "ue_bp_template" in main.SYSTEM_INSTRUCTION
     report["system_instruction_has_mouse"] = "mouse_control" in main.SYSTEM_INSTRUCTION
-    report["system_instruction_has_mouse_frame"] = "space='frame'" in main.SYSTEM_INSTRUCTION
-    mouse_decl = next((d for d in decls if d.name == "mouse_control"), None)
-    report["mouse_space_enum"] = list(mouse_decl.parameters.properties["space"].enum) if mouse_decl else []
+    report["system_instruction_has_see_screen"] = "see_screen" in main.SYSTEM_INSTRUCTION
+    report["system_instruction_has_stream"] = "every 3 seconds" in main.SYSTEM_INSTRUCTION
+    report["vision_tools_declared"] = [n for n in names if n in ("mouse_control", "see_screen")]
     low = main.SYSTEM_INSTRUCTION.lower()
     report["install_button_mentions"] = low.count("install plugin button") + low.count("press install plugin")
     report["model"] = main.load_config().get("live_model")

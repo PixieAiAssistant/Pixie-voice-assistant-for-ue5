@@ -111,7 +111,7 @@ jobs:
             --hidden-import=gdd `
             --hidden-import=win_apps `
             --hidden-import=win_system `
-            --hidden-import=win_mouse `
+            --hidden-import=win_display `
             --hidden-import=voice_flow `
             --hidden-import=ue_versions `
             --hidden-import=audio_control `

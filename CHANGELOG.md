@@ -2,6 +2,16 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.7.4
+
+* **Mouse control and on-demand vision removed — Pixie sees the screen through a stable stream again.**
+  * `mouse_control` and `see_screen` are gone from the tool list, the router, the MCP tools for the second brain, both heavy-agent prompts and the Pixie system prompt. The automatic post-action frames, the automatic turn frame after a pause, the `space='frame'` conversion and the frame bookkeeping were removed with them; `win_mouse.py`, `tests/test_mouse.py` and the workspace probe scripts (`live_mouse*_test.py`, `live_vision*_test.py`) are deleted. Reason: synthetic mouse clicking never proved reliable in real use, and the reworked prompt (crops, aiming loop, on-demand vision rules) made Pixie noticeably less coherent in ordinary conversation.
+  * **Steady sight instead:** `vision_stream.py` is now a plain screen stream — one JPEG of the primary screen every **3 seconds** (`vision_frame_interval_s`, clamped 1..30 s, ~0.33 FPS, well under the Live API's 1 FPS video cap), captured with mss inside the per-thread per-monitor-v2 DPI scope and downscaled to ≤ 1280×720 (JPEG q45). A failed capture is logged and skipped; the loop keeps its cadence. `media_resolution` returns to `MEDIA_RESOLUTION_LOW` (~45–70 tokens per streamed frame, ~1–1.4k tokens/min).
+  * **`win_display.py`** keeps only what the stream and the screenshot tool need: DPI awareness (process + per-thread scope), monitor enumeration, primary/virtual geometry, the primary-display pick for mss and the screenshot pixel-mapping note.
+  * **Prompt:** the long "seeing the screen" and "mouse control" sections (crops, frame notes, aiming loop, watch stream) are replaced by one short paragraph: a live stream of the primary screen, one frame about every 3 seconds, no mouse tool, act with the regular tools; the text-input rule now just says the stream lags a few seconds behind and the tool result is the truth.
+  * Config: the `vision_*` on-demand keys are replaced by `vision_frame_interval_s` (default 3.0); `agent/config.json` updated.
+  * Tests: `test_vision.py` rewritten for the steady stream (interval defaults/clamps, capture/cadence/failure handling, reset, DPI-scoped primary-monitor grab with resize + JPEG settings, usage summary); the main smoke test asserts `mouse_control`/`see_screen` are declared nowhere and are absent from MCP, and that the prompt describes the 3-second stream.
+
 ## 1.7.3
 
 * **Mouse control made accurate with the real model — measured on gemini-4-live instead of guessed.** After 1.7.2 the tool mapped every coordinate correctly (the log shows the model already used `space='frame'`), yet clicks still missed: the model's *perception* of the picture was the bottleneck. Measurements on the 4K desktop (a small 110×38 button among similar buttons, real model, `report(x,y)` on the picture):

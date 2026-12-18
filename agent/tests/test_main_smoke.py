@@ -40,21 +40,23 @@ class MainSmokeTest(unittest.TestCase):
         self.assertIn("ue_bp_template", mcp)
         # System-level Windows reach for the second brain: desktop control and whole-PC system tools.
         for expected in ("open_app", "open_url", "focus_window", "type_text", "press_key", "window_control",
-                         "mouse_control", "system_info", "list_processes", "kill_process", "list_windows",
+                         "system_info", "list_processes", "kill_process", "list_windows",
                          "screenshot", "clipboard"):
             self.assertIn(expected, mcp, "the second brain works across the whole Windows PC")
         for forbidden in ("claude_delegate", "background_tasks", "execute_terminal_command", "ue_undo",
-                          "manage_file"):
-            self.assertNotIn(forbidden, mcp, "undo, delegation and raw file/terminal control stay Pixie's own")
+                          "manage_file", "mouse_control", "see_screen"):
+            self.assertNotIn(forbidden, mcp, "undo, delegation, raw file/terminal control and the removed mouse/vision tools stay out")
         self.assertEqual(self.report["mcp_schema_types"], ["object"])
 
     def test_prompt_and_defaults(self):
         self.assertTrue(self.report["system_instruction_has_delegation"])
         self.assertTrue(self.report["system_instruction_has_templates"])
-        self.assertTrue(self.report["system_instruction_has_mouse"])
-        self.assertTrue(self.report["system_instruction_has_mouse_frame"],
-                        "the prompt must teach space='frame' for cropped pictures")
-        self.assertIn("frame", self.report["mouse_space_enum"])
+        self.assertTrue(self.report["system_instruction_has_stream"],
+                        "the prompt describes the steady screen stream (1 frame every 3 s)")
+        self.assertEqual(self.report["vision_tools_declared"], [],
+                         "mouse_control and see_screen are removed from the tool list")
+        self.assertFalse(self.report["system_instruction_has_mouse"])
+        self.assertFalse(self.report["system_instruction_has_see_screen"])
         self.assertEqual(self.report["install_button_mentions"], 0)
         self.assertEqual(self.report["model"], "gemini-4-live")
 

@@ -35,8 +35,7 @@ You say *"put a point light above the table and make it warmer"*, and Pixie does
 | ↩️ **Undo for every action** | Each change is one step in the editor's own undo history. Undo it by voice, from the panel, or with Ctrl+Z. |
 | 🛡 **Guard rails** | Names are checked against the engine and close matches are suggested for typos. Graph edits are atomic, so a batch either applies in full or not at all. Dangerous Python and shell commands are blocked. |
 | 🖥 **Windows helper** | Opens installed apps and websites, switches windows, types text into the right window, presses shortcuts, manages files, runs safe terminal commands. |
-| 🖱 **Real mouse cursor** | `mouse_control` moves, clicks, double-clicks, right-clicks, drags and scrolls the actual cursor for interfaces that have no dedicated tool — with scale-free coordinates: `space="frame"` (0..1000 inside the last picture Pixie was shown — a crop or the full screen — mapped to the real screen), `space="percent"` (0..1000 of the primary screen), `monitor=N`, a whole-desktop grid (`space="desktop"`) and exact pixels (`space="pixels"`), correct on 4K / DPI-scaled desktops, plus a read-back of where the cursor really is. `action="screens"` lists every display. |
-| 👁 **On-demand vision** | Pixie does not stream the screen constantly: `see_screen` attaches a fresh screenshot when she looks (with zoomed crops: active window, around the last click, any rect) and a frame is attached automatically after every GUI action; a short ≤ 1 FPS `watch` stream exists for movement. Saves tokens and works inside free-tier API limits. |
+| 👁 **Screen vision** | Pixie sees the desktop through a steady stream: **one frame of the primary screen every 3 seconds** (a few seconds behind, well under the API's 1 FPS video cap, cheap at `MEDIA_RESOLUTION_LOW`). She uses it to understand what is on the screen; there is no mouse control — actions go through the tools (apps, windows, typing, keys, files, terminal, Unreal). |
 | 📄 **Knows your game** | Attach your design document (PDF, TXT or Markdown). Pixie reads it and searches it when needed. |
 | 🤝 **Second brain for heavy tasks** (optional) | Connect **Claude Code** (your Claude Pro/Max subscription) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more, pay per use) and hand off C++, refactoring, debugging, builds and complex Windows work. It works across the whole Windows PC like a desktop IDE agent — files, PowerShell, programs, windows, processes — not only in Unreal, while you keep talking to Pixie. |
 | 🌍 **8 languages** | English, Русский, Українська, Español, 中文, हिन्दी, Français, Deutsch. |
@@ -140,6 +139,15 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
+## What's new in 1.7.4
+
+* **Mouse control and on-demand vision removed; Pixie sees the screen through a steady stream again.**
+  * `mouse_control` and `see_screen` are gone from Pixie and from the second brain's MCP tools, together with the automatic post-action frames, the automatic turn frame and the `space='frame'` machinery. Synthetic mouse clicking never proved reliable in real use, and the on-demand vision rework (crops, frame notes, aiming rules) also bloated the system prompt and made Pixie less focused in conversation.
+  * **Stable sight instead:** the agent streams **one JPEG of the primary screen every 3 seconds** (`vision_frame_interval_s`, clamped 1..30 s) over the realtime video channel at `MEDIA_RESOLUTION_LOW` (~45–70 tokens per frame, ~1–1.4k tokens/min). No tools to call, no crops, no frame bookkeeping — just a predictable picture of what the user sees.
+  * **System prompt cleaned up:** the long "seeing the screen" / "mouse control" / aiming sections are replaced by a short paragraph describing the stream. Pixie acts with her tools (apps, windows, typing, keys, files, terminal, Unreal), not with a synthetic mouse.
+  * `win_mouse.py` is replaced by `win_display.py` (per-monitor DPI awareness + monitor geometry only, shared by the screen stream and the screenshot tool); the old `vision_*` config keys are replaced by the single `vision_frame_interval_s`.
+  * Tests: `test_mouse.py` removed, `test_vision.py` rewritten for the steady stream (interval clamps, capture/cadence, failure handling, DPI-scoped primary-monitor grab, usage summary), the smoke test checks the removed tools are absent and the prompt describes the stream.
+
 ## What's new in 1.7.3
 
 * **Mouse control made accurate — measured on the real model.** With 1.7.2 the coordinates were mapped correctly, yet clicks still missed: the model could not read a small button off the picture it was given. Measured on gemini-4-live on a 4K desktop: a full-screen picture (downscaled 3×) → **0 hits in 8 tries** (120–1915 px off); a readable zoom picture (the window at 1280 px) → **1–3 px error, 4/4 hits**; a drawn 0..1000 grid on the picture made it *worse* (1–3 px → 16–563 px) so the grid is off by default, while the green cursor crosshair is harmless and kept (Windows screenshots never show the pointer).
@@ -224,7 +232,7 @@ Older releases: [CHANGELOG.md](CHANGELOG.md).
 | Blueprints, materials, input | `agent/ue_blueprint_tools.py`, `agent/ue_material_tools.py`, `agent/ue_input_tools.py` |
 | Blueprint templates | `agent/ue_bp_templates.py` |
 | Second brain (Claude Code / OpenRouter) and background tasks | `agent/claude_agent.py`, `agent/claude_setup.py`, `agent/openrouter_agent.py`, `agent/openrouter_setup.py`, `agent/claude_tools.py`, `agent/job_manager.py`, `agent/resource_locks.py` |
-| Windows helper | `agent/win_apps.py`, `agent/win_system.py`, `agent/win_mouse.py`, `agent/vision_stream.py` |
+| Windows helper | `agent/win_apps.py`, `agent/win_system.py`, `agent/win_display.py`, `agent/vision_stream.py` |
 | Voice flow (VAD tuning, reply hold) | `agent/voice_flow.py` |
 | Undo and action history | `agent/action_journal.py`, `agent/ue_undo.py` |
 | Safety | `agent/ue_python_guard.py` |
@@ -272,9 +280,9 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 * Unreal Engine 4 is not supported.
 * The Free tier has no Unreal Engine tools — everything under `ue_*` requires Pro.
 * Pixie needs its own internet connection to Gemini; it does not work offline.
-* The mouse cursor (`mouse_control`) can only click what is visible to Pixie: she sees the screen on demand — call `see_screen` (or rely on the automatic frame attached after every GUI action); a live stream (`see_screen watch`) is capped at 1 FPS by the Gemini API. Those pictures are often crops (the post-action frame is ~45 % of the monitor, `active_window` is just the window): use `space="frame"` with the point's position inside the picture — the frame's note says how it maps. On a multi-monitor PC use `action="screens"`, `monitor=N`, `space="desktop"` in `mouse_control` or `region='monitor'` in `see_screen` to reach the other displays. The tool reports the cursor's real position (and monitor) so a right or wrong move is visible in its text result. Windows itself refuses synthetic input while an elevated (administrator) window or a UAC prompt is in front — the tool then answers ⚠️ instead of pretending it clicked.
+* Screen vision is a steady stream — one frame of the primary screen every ~3 seconds (the Gemini API caps streamed video at 1 FPS): the picture can be a few seconds behind and shows only the primary display. Pixie cannot move or click the mouse; she acts with her tools (open apps, focus windows, type, press keys, files, terminal, Unreal).
 * Changing C++ code still needs a normal rebuild, which Claude can run for you when Claude Code is connected.
-* Screen frames are context, not proof: a frame can be a moment old or half drawn — Pixie trusts the text result of a tool as the completion criterion and attaches fresh frames when it needs to look again.
+* Screen frames are context, not proof: the stream is a few seconds behind — Pixie trusts the text result of a tool as the completion criterion, not the picture.
 
 ## Roadmap
 
