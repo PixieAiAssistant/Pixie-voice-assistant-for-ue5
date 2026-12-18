@@ -140,6 +140,13 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
+## What's new in 1.7.3
+
+* **Mouse control made accurate — measured on the real model.** With 1.7.2 the coordinates were mapped correctly, yet clicks still missed: the model could not read a small button off the picture it was given. Measured on gemini-4-live on a 4K desktop: a full-screen picture (downscaled 3×) → **0 hits in 8 tries** (120–1915 px off); a readable zoom picture (the window at 1280 px) → **1–3 px error, 4/4 hits**; a drawn 0..1000 grid on the picture made it *worse* (1–3 px → 16–563 px) so the grid is off by default, while the green cursor crosshair is harmless and kept (Windows screenshots never show the pointer).
+  * The fix: **aim only from a readable picture** — the automatic picture at the start of a request is the active window (when there is one); the picture after an action is a 1:1 crop capped at 1280 px centred on the cursor; the frame note warns when a picture is downscaled and says to take a zoomed look (`active_window` / `around_cursor` / `rect`) for small targets; the prompt teaches the aiming loop (click → check the crosshair on the 1:1 zoom → correct with `space="frame"` → click without x/y). On-demand frames now use `MEDIA_RESOLUTION_MEDIUM` instead of `LOW`.
+* **Keys stay out of git:** `.gitignore` covers the dev-run runtime files (`pixie_mcp_console.json` with a session token, `openrouter_models.json`), a stale console MCP file is removed at agent start, and a new repo-hygiene test fails if a secret-bearing file ever gets tracked or un-ignored.
+* Tests: 6 new — 492 in total.
+
 ## What's new in 1.7.2
 
 * **Mouse clicks land where Pixie is looking again (a 1.7.0 regression).** Since the on-demand vision rework most pictures Pixie gets are CROPS (the automatic frame after a click is ~45 % of the monitor, `active_window` is just that window, `around_last_click` is a zoomed crop), but `mouse_control` still treated `space="percent"` as 0..1000 of the whole screen — so a point read off a crop was sent to the wrong place (measured on 4K: 75 %/50 % of the 1728×972 crop went to (2879,1080) instead of (2351,1080)).

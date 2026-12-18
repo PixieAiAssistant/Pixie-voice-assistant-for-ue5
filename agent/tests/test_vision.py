@@ -102,6 +102,9 @@ class VisionConfigTest(unittest.TestCase):
         self.assertEqual(cfg.background_fps, 0.0)
         self.assertTrue(cfg.auto_frame)
         self.assertEqual(v.VisionConfig.from_config(None).background_fps, 0.0)
+        self.assertTrue(v.VisionConfig().overlay, "the grid + cursor crosshair are on by default")
+        self.assertFalse(v.VisionConfig.from_config({"vision_overlay": "false"}).overlay)
+        self.assertFalse(v.VisionConfig.from_config({"vision_overlay": False}).overlay)
 
     def test_still_token_estimate(self):
         self.assertTrue(1000 <= v.estimate_still_tokens(1280, 720) <= 1120)
@@ -157,12 +160,13 @@ class RegionTest(unittest.TestCase):
     def test_around_last_click_crop_and_multi_monitor(self):
         with geometry_patch():
             rect, desc = v.resolve_region("around_last_click", last_click=(1920, 1080), frac=0.45)
-            self.assertEqual((rect.width, rect.height), (1728, 972))
-            self.assertEqual((rect.left, rect.top), (1920 - 864, 1080 - 486))
+            # 45 % of the 4K monitor would be 1728x972: capped to 1280 px so the picture stays 1:1 (no downscale)
+            self.assertEqual((rect.width, rect.height), (1280, 720))
+            self.assertEqual((rect.left, rect.top), (1920 - 640, 1080 - 360))
             self.assertIn("crop centred on (1920,1080)", desc)
             self.assertIn("primary screen", desc)
             rect, desc = v.resolve_region("around_last_click", last_click=(-960, 540), frac=0.45)
-            self.assertEqual((rect.width, rect.height), (864, 486), "crop uses the click's own monitor")
+            self.assertEqual((rect.width, rect.height), (864, 486), "crop uses the click's own monitor, uncapped")
             self.assertIn("monitor 2", desc)
             _rect, desc = v.resolve_region("around_cursor", frac=0.45)
             self.assertIn("(100,100)", desc)
@@ -312,8 +316,8 @@ class VisionServiceTest(unittest.TestCase):
             self.assertIn("after mouse_control", att.caption)
             self.assertIn("FRESH SCREENSHOT", att.caption)
             rect = self.grabber.calls[-1][0]
-            self.assertEqual((rect.width, rect.height), (1728, 972))
-            self.assertEqual((rect.left, rect.top), (1920 - 864, 1080 - 486))
+            self.assertEqual((rect.width, rect.height), (1280, 720), "capped at 1280: no downscaling on a 4K screen")
+            self.assertEqual((rect.left, rect.top), (1920 - 640, 1080 - 360))
             note = v.attachments_note(atts)
             self.assertIn("CURRENT", note)
             self.assertIn("attached as your latest view", note)
@@ -407,7 +411,7 @@ class VisionServiceTest(unittest.TestCase):
             res = svc.tool({"action": "look", "region": "around_cursor"})          # a crop around (100,100)
             svc.collect_after_tool("see_screen", {"action": "look"}, res)
             picture = svc.last_frame_rect()
-            self.assertEqual((picture.width, picture.height), (1728, 972))
+            self.assertEqual((picture.width, picture.height), (1280, 720))
             self.assertNotEqual(picture, PRIMARY, "the picture is a crop, not the whole screen")
             center = wm.to_pixels(500, 500, "frame")
             self.assertEqual(center, (picture.left + round(0.5 * (picture.width - 1)),
@@ -423,6 +427,70 @@ class VisionServiceTest(unittest.TestCase):
             svc.tool({"action": "watch", "fps": 1, "seconds": 5})
             svc.capture_stream({"region": "monitor", "monitor": 2})
             self.assertEqual(svc.last_frame_rect(), SECOND)
+
+    def test_note_explains_crosshair_cursor_position_and_downscaling(self):
+        svc = self.make(auto_frame=False)
+        with geometry_patch():                     # _cursor() → (100, 100)
+            svc.tool({"action": "look"})
+            atts = svc.collect_after_tool("see_screen", {"action": "look"}, "ok")
+            note = v.attachments_note(atts)
+        self.assertIn("CROSSHAIR", note)
+        self.assertNotIn("GRID", note, "the 0..1000 grid is off by default (it hurt the model's accuracy)")
+        self.assertIn("space='frame'", note)
+        self.assertIn("at (26,46) of 0..1000", note, "the cursor's position inside the full-screen picture")
+        self.assertIn("DOWNSCALED", note, "3840 -> 1280 picture: the model is warned that UI is tiny on it")
+        self.assertEqual(atts[0].cursor, (100, 100))
+        small = self.make(auto_frame=False)        # a 1:1 crop is NOT downscaled: no warning
+        with geometry_patch():
+            small._last_click = (1920, 1080)
+            small.tool({"action": "look", "region": "around_last_click"})
+            crop_note = v.attachments_note(small.collect_after_tool("see_screen", {"action": "look"}, "ok"))
+        self.assertNotIn("DOWNSCALED", crop_note)
+
+    def test_note_says_when_the_cursor_is_outside_the_picture(self):
+        svc = self.make(auto_frame=False)
+        with geometry_patch(_cursor=lambda: (100, 100)):
+            svc._last_click = (3000, 2000)
+            svc.tool({"action": "look", "region": "around_last_click"})
+            atts = svc.collect_after_tool("see_screen", {"action": "look"}, "ok")
+            note = v.attachments_note(atts)
+        self.assertIn("OUTSIDE this picture", note)
+        self.assertIn("(100,100)", note)
+        self.assertEqual(atts[0].cursor, (100, 100))
+
+    def test_overlay_draws_the_cursor_crosshair_and_the_optional_grid(self):
+        from PIL import Image
+        img = Image.new("RGB", (1280, 720), (0, 0, 0))
+        info = v.annotate_picture(img, PRIMARY, cursor=(1920, 1080))         # centre of the primary screen
+        self.assertTrue(info["cursor_inside"])
+        self.assertEqual(img.getpixel((640, 360)), v.CURSOR_COLOR, "the crosshair sits on the cursor's picture point")
+        self.assertEqual(img.getpixel((round(0.1 * 1279), 200)), (0, 0, 0),
+                         "the grid is OFF by default (it made the model less accurate)")
+        with mock.patch.object(v, "OVERLAY_GRID", True):
+            grid = Image.new("RGB", (1280, 720), (0, 0, 0))
+            v.annotate_picture(grid, PRIMARY, cursor=None)
+        self.assertEqual(grid.getpixel((round(0.1 * 1279), 360)), v.GRID_COLOR, "a grid line at x=100")
+        self.assertEqual(grid.getpixel((640, round(0.9 * 719))), v.GRID_COLOR, "a grid line at y=900")
+        outside = v.annotate_picture(Image.new("RGB", (640, 360), (0, 0, 0)), SECOND, cursor=(1920, 1080))
+        self.assertFalse(outside["cursor_inside"], "a cursor outside the picture draws no crosshair")
+
+    def test_service_passes_the_overlay_flag_and_cursor_to_the_real_grabber(self):
+        calls = {}
+
+        def fake_grab(rect, max_edge=1280, quality=45, overlay=True, cursor=None):
+            calls.update(rect=rect, max_edge=max_edge, quality=quality, overlay=overlay, cursor=cursor)
+            return b"\xff\xd8fake", (rect.width, rect.height)
+
+        with mock.patch.object(v, "grab_jpeg", fake_grab):
+            svc = v.VisionService(config=v.VisionConfig(auto_frame_settle_ms=0, overlay=False), grabber=None,
+                                  clock=self.clock)
+            self.assertIs(svc._grabber, fake_grab)
+            with geometry_patch():
+                res = svc.tool({"action": "look"})
+                atts = svc.collect_after_tool("see_screen", {"action": "look"}, res)
+        self.assertFalse(calls["overlay"], "vision_overlay=false must reach the grabber")
+        self.assertEqual(calls["cursor"], (100, 100))
+        self.assertEqual(atts[0].cursor, (100, 100))
 
     def test_status_and_reset_session(self):
         svc = self.make()
@@ -475,11 +543,20 @@ class TurnFrameTest(unittest.TestCase):
         with geometry_patch():
             self.assertTrue(svc.note_user_speech(25.0))
             spec = svc.take_turn_frame()
-            self.assertEqual(spec, {"region": "screen"})
+            self.assertEqual(spec, {"region": "active_window"},
+                             "the first picture of a request is the readable active window, not a 4K full screen")
             self.assertIsNone(svc.take_turn_frame(), "consumed once")
             jpeg = svc.capture_stream(spec)
-            self.assertTrue(jpeg, "the turn frame is a real full-screen JPEG")
+            self.assertTrue(jpeg, "the turn frame is a real JPEG")
+            self.assertEqual(self.grabber.calls[-1][0], PRIMARY, "no usable window here: falls back to the screen")
             svc.mark_stream_sent(jpeg)
+        window = wm.Rect(250, 180, 1600, 980)
+        svc2 = self.make()
+        with geometry_patch(_foreground_rect=lambda: (window, 4242)):
+            self.assertTrue(svc2.note_user_speech(25.0))
+            jpeg = svc2.capture_stream(svc2.take_turn_frame())
+            self.assertTrue(jpeg)
+            self.assertEqual(self.grabber.calls[-1][0], window, "the active window is captured as the turn frame")
 
     def test_short_pause_is_not_a_new_request(self):
         svc = self.make()

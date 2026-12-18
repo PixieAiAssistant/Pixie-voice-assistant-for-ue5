@@ -10,7 +10,7 @@ import win_mouse
 import vision_stream
 
 # App version
-APP_VERSION = "1.7.2"
+APP_VERSION = "1.7.3"
 
 
 # =========================================================================
@@ -1469,7 +1469,14 @@ tools_list = [
                 "'around_cursor' is a zoomed crop): x,y are then the point's position inside THAT picture "
                 "(left edge x=0, right edge x=1000, top y=0, bottom y=1000) and the tool maps it to the real "
                 "desktop for you — it works for any crop, monitor, resolution and display scaling; every attached "
-                "frame's note says whether it is a crop and how it maps. space='percent' (default) is 0..1000 on "
+                "frame's note says whether it is a crop and how it maps. Every attached picture shows a green "
+                "CROSSHAIR at the mouse cursor (screenshots never show the pointer). Aim from a READABLE picture: "
+                "a downscaled full-screen picture makes a small button very hard to hit — take a zoomed look "
+                "first (see_screen look region='active_window' / 'around_cursor' / 'rect'); the picture attached "
+                "after an action is a 1:1 crop centred on the cursor, so the crosshair shows where the cursor "
+                "really is: correct with another space='frame' move until the crosshair is on the target, then "
+                "click without x/y. space='percent' "
+                "(default) is 0..1000 on "
                 "the WHOLE primary screen — (0,0) top-left corner, (500,500) centre, (1000,1000) bottom-right "
                 "(correct only when the picture you are reading is the full primary screen); add monitor=N "
                 "(action='screens' lists the monitors) to use 0..1000 inside another monitor instead. "
@@ -1533,7 +1540,9 @@ tools_list = [
                 "'around_cursor', or 'rect' with x,y,w,h in the mouse_control coordinate space "
                 "(space='percent'|'desktop'|'pixels'|'frame'). A cropped region is a zoomed, more readable view for "
                 "a small token cost. Every attached picture comes with a note that tells you exactly whether it is "
-                "the full screen or a CROP and how to point at something in it (mouse_control space='frame')."
+                "the full screen or a CROP and how to point at something in it (mouse_control space='frame'); the "
+                "picture also shows a green crosshair at the mouse cursor, and the note warns when a picture is "
+                "downscaled — for a small target look at the active_window or a crop around it (a readable zoom)."
             ),
             parameters=types.Schema(
                 type="OBJECT",
@@ -2299,11 +2308,27 @@ def _build_system_instruction() -> str:
         "Every attached picture comes with a note that says whether it shows the whole primary screen or a CROP\n"
         "and gives its exact rectangle. For a CROP never pass the point's 0..1000 of the picture as\n"
         "space='percent' — that is 0..1000 of the WHOLE screen and the cursor lands somewhere else entirely.\n"
-        "Use the default for any picture instead: `space='frame'` with x, y = the point's position INSIDE the\n"
-        "picture you see, 0..1000 from its own edge to edge (left edge x=0, right edge x=1000, top y=0, bottom\n"
-        "y=1000). Example: a button halfway across the picture and a quarter down = x=500, y=250 with\n"
-        "space='frame'. It maps to the real desktop for you and it is correct for crops, other monitors, 4K at\n"
-        "150 %, any resolution and any downscaling — so when in doubt, use space='frame'.\n"
+        "AIM ONLY FROM A READABLE PICTURE — YOU ARE ONLY AS ACCURATE AS THE PICTURE IS: measured on a 4K screen,\n"
+        "a full-screen picture is downscaled 3x and a small button on it is almost impossible to hit (it misses\n"
+        "by hundreds of pixels), while a zoomed picture (the active window, a crop around the cursor) is aimed\n"
+        "at with a few pixels of error. That is why the picture attached automatically at the start of a\n"
+        "request and after every action is the ACTIVE WINDOW when there is one (a readable zoom), and why the\n"
+        "note says when a picture is DOWNSCALED. For a small target on a wide picture do NOT guess: call\n"
+        "see_screen(action='look', region='active_window') — or region='around_cursor' / 'rect' around the\n"
+        "target — and aim from that readable picture.\n"
+        "AIMING: a point is given with `space='frame'` as 0..1000 INSIDE the picture you see (0 = its left/top\n"
+        "edge, 1000 = its right/bottom edge; e.g. a button in the middle of the right half of the picture is\n"
+        "about x=750, y=500). The tool maps it to the real desktop — correct for crops, other monitors, 4K at\n"
+        "150 %, any resolution and any downscaling. A green CROSSHAIR with a circle marks the mouse cursor's\n"
+        "CURRENT position: Windows screenshots never show the pointer, so the crosshair is the only true sign\n"
+        "of where the cursor stands — look at it before moving.\n"
+        "AIMING LOOP for a small or important target: (1) move or click at the target's place in the readable\n"
+        "picture; (2) the zoomed picture attached automatically after the action is a 1:1 crop CENTRED ON THE\n"
+        "CURSOR — is the target under the green crosshair (i.e. at the centre)? (3) if not, see where the\n"
+        "target sits in that zoomed picture and call mouse_control again with the corrected space='frame'\n"
+        "numbers (the zoom makes 10 grid-1000 units only a few screen pixels); a couple of corrections are\n"
+        "normal; (4) when the crosshair is on the target, click with `action='click'` and NO x/y — it clicks\n"
+        "where the cursor already is.\n"
         "`space='percent'` (default) is 0..1000 of the WHOLE primary screen — (0,0) top-left, (500,500) centre,\n"
         "(1000,1000) bottom-right — use it only when the picture really is the full primary screen; add monitor=N\n"
         "for 0..1000 inside another monitor. On a multi-monitor PC: action='screens' lists every monitor;\n"
@@ -3211,6 +3236,11 @@ async def main():
     # Claude's door into the editor: Pixie's tools over MCP (localhost, one token per task).
     global _MCP
     try:
+        # A session token file left behind by a crashed / force-killed run must not survive into this one.
+        claude_agent.remove_console_mcp()
+    except Exception:
+        pass
+    try:
         _loop = asyncio.get_running_loop()
         _MCP = McpServer(lambda n, a, o: ROUTER.call_from_thread(_loop, n, a, o), lambda: MCP_TOOLS, APP_VERSION)
         _MCP.start()
@@ -3278,9 +3308,11 @@ async def main():
 
             live_config = types.LiveConnectConfig(
                 response_modalities=["AUDIO"],
-                # LOW: 45-70 tokens per streamed frame instead of ~165 at the default resolution (measured live);
-                # stills attached as images are unaffected by this setting.
-                media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW,
+                # MEDIUM: LOW made the on-demand pictures too coarse to aim at UI elements — the model could read
+                # big text from them but could not tell where a button was. With on-demand vision only a few
+                # pictures are sent per task, so the higher per-frame cost is small (measured live on
+                # gemini-4-live: one 1280x720 frame ≈ 165 tokens at the default resolution vs 45-70 at LOW).
+                media_resolution=types.MediaResolution.MEDIA_RESOLUTION_MEDIUM,
                 system_instruction=types.Content(parts=[types.Part.from_text(text=session_instruction)]),
                 tools=tools_list,
                 speech_config=types.SpeechConfig(

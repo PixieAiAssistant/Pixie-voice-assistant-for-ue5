@@ -47,6 +47,11 @@ agent/script_library_index.json
 agent/script_library_index.json.tmp
 agent/ue_temp_scripts/
 *.log
+# Runtime state written next to the agent by a dev run — NEVER commit:
+#   pixie_mcp_console.json — Claude console MCP config: holds a live session Bearer token
+#   openrouter_models.json — OpenRouter model/price cache
+agent/pixie_mcp_console.json
+agent/openrouter_models.json
 
 # Temporary staging folder for VPS deploys (deploy/remote_apply.sh).
 deploy/_upload/

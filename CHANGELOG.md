@@ -2,6 +2,23 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.7.3
+
+* **Mouse control made accurate with the real model — measured on gemini-4-live instead of guessed.** After 1.7.2 the tool mapped every coordinate correctly (the log shows the model already used `space='frame'`), yet clicks still missed: the model's *perception* of the picture was the bottleneck. Measurements on the 4K desktop (a small 110×38 button among similar buttons, real model, `report(x,y)` on the picture):
+  * full-screen picture (3840×2160 downscaled to 1280×720): **0 hits in 8 tries**, 120–1915 px off — regardless of media resolution and of any overlay;
+  * readable zoom picture (the 1600×980 window at 1280 wide): **1–3 px error, 4/4 hits**;
+  * a drawn 0..1000 coordinate grid on the picture did **not** help and made small targets harder to find (zoom frame: 1–3 px without grid vs 16–563 px with it) → the grid is **off** by default (`vision_stream.OVERLAY_GRID`, one flag);
+  * the green crosshair at the cursor is harmless (1 px with and without it) and is kept: Windows screen grabs never contain the mouse pointer, so it is the only way the model can see where the cursor stands.
+  * So the fix is: **aim only from a readable picture**. The automatic picture at the start of a request is now the **active window** when there is one (otherwise the primary screen); the picture after an action is a **1:1 crop capped at 1280 px centred on the cursor** (a 4K 45 % crop was 1728px and got downscaled); the frame note says when a picture is **DOWNSCALED** (`1 picture pixel = N screen pixels`) and tells the model to take a zoomed look (`see_screen look region='active_window' / 'around_cursor' / 'rect'`) for a small target; the prompt teaches the aiming loop (click → read the 1:1 zoom around the crosshair → correct with `space='frame'` → click without x/y).
+  * Session media resolution for on-demand pictures: `MEDIA_RESOLUTION_LOW` → `MEDIA_RESOLUTION_MEDIUM` (LOW was measured/estimated for the old stream; on-demand pictures are few, the higher per-frame cost is small).
+  * Prompt, `mouse_control` / `see_screen` descriptions and the frame notes rewritten around `space='frame'` + readable zooms + the crosshair (no grid claims).
+  * `live_mouse_accuracy_test.py` in the workspace root reproduces the measurement (`report(x,y)` probe, variants overlay/media/frame).
+* **Your keys stay out of git:**
+  * `.gitignore` now also covers the runtime files a dev run writes next to the agent — `agent/pixie_mcp_console.json` (holds a live MCP session token while the agent runs) and `agent/openrouter_models.json` (price cache); `config.json` (DPAPI-encrypted API keys + licence key), `.env`, `pixie_license_state.json`, `pixie_config.json`, `private_key.pem` and `*.log` were already ignored. Verified: `git log` never contained any of them, and the only file in the tree holding key material is `config.json` itself.
+  * The agent now removes a stale `pixie_mcp_console.json` left behind by a crashed / force-killed run when it starts.
+  * New test `tests/test_repo_hygiene.py`: fails if `.gitignore` stops covering any of those files, if git ever tracks one, or if `git check-ignore` stops ignoring them.
+  * Tests: 6 new (accuracy design: crosshair-only overlay, optional grid, downscale warning in the note, cursor-outside note, grabber overlay flag, active-window turn frame; repo hygiene) — 492 in total.
+
 ## 1.7.2
 
 * **The mouse lands where Pixie is looking again — the 1.7 vision rework had broken `mouse_control` on cropped frames.**

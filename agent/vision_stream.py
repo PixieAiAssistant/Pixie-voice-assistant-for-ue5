@@ -137,8 +137,12 @@ def _usable_window_rect(fg_rect: win_mouse.Rect, pid: int):
         return None
 
 
-def _around_point(px: int, py: int, frac: float):
-    """A crop of ~frac of its monitor centred on (px, py), clamped inside that monitor."""
+def _around_point(px: int, py: int, frac: float, max_edge: int = 1280):
+    """A crop of ~frac of its monitor centred on (px, py), clamped inside that monitor.
+
+    The long edge is capped at `max_edge` (1280 px): on a 4K / 8K screen a 45 % crop would otherwise be
+    downscaled before the model sees it (1.35-3 screen pixels per picture pixel). Capped, the picture around the
+    point stays 1:1 with the screen — small UI details and the grid labels stay readable."""
     mons = _monitors()
     mon = win_mouse.monitor_at(px, py, mons) or (mons[0] if mons else None)
     base = mon.rect if mon is not None else _primary()
@@ -146,6 +150,12 @@ def _around_point(px: int, py: int, frac: float):
     height = max(180, int(round(base.height * frac)))
     width = min(width, base.width)
     height = min(height, base.height)
+    cap = int(max_edge or 0)
+    longest = max(width, height)
+    if cap > 0 and longest > cap:
+        scale = cap / float(longest)
+        width = max(320, min(base.width, int(round(width * scale))))
+        height = max(180, min(base.height, int(round(height * scale))))
     left = max(base.left, min(base.right - width + 1, int(px) - width // 2))
     top = max(base.top, min(base.bottom - height + 1, int(py) - height // 2))
     rect = win_mouse.Rect(int(left), int(top), int(width), int(height))
@@ -218,15 +228,104 @@ def resolve_region(region: str = "screen", monitor=None, x=None, y=None, w=None,
 
 
 
-def grab_jpeg(rect: win_mouse.Rect, max_edge: int = 1280, quality: int = 45):
+# ---------------------------------------------------------------------------
+# Picture annotations: the coordinate grid and the cursor crosshair
+# ---------------------------------------------------------------------------
+# Two things were missing from every picture Pixie was shown, and both made the cursor land in the wrong place:
+#   * a COORDINATE GRID — a model estimating "where is the button on a 0..1000 scale" with no ruler is tens of
+#     pixels off. Thin lines every 100 units and labels 200/400/600/800 let it read a position off the picture
+#     like off a ruler, in the same numbers mouse_control space='frame' takes;
+#   * the CURSOR — Windows screen grabs (GDI / mss) never contain the mouse pointer, so the model literally did
+#     not know where the pointer was ("it does not understand where the cursor stands even before moving it").
+#     A green crosshair marks its real position: after a move the model SEES whether the cursor is on the
+#     target and can correct it.
+# The overlay is drawn on the picture only — the desktop is never touched.
+# NOTE: the 0..1000 grid is disabled by default (OVERLAY_GRID = False) — see the note above OVERLAY_GRID.
+GRID_COLOR = (0, 255, 190)
+CURSOR_COLOR = (0, 255, 0)
+OVERLAY_INK = (0, 0, 0)
+# What goes on a picture: the crosshair at the cursor, and (optionally) the 0..1000 grid. Measured on
+# gemini-4-live: the grid on the picture did not help the model read a position and made a small target
+# noticeably harder to find (a zoomed window: 1-3 px error without a grid, 16-563 px with it), so the grid
+# is off and the quiet cursor crosshair is on.
+OVERLAY_GRID = False
+OVERLAY_CURSOR = True
+
+
+def _overlay_font(size: int):
+    from PIL import ImageFont
+    try:
+        return ImageFont.load_default(size=int(size))
+    except TypeError:                                     # old Pillow without a scalable default font
+        return ImageFont.load_default()
+
+
+def annotate_picture(img, rect, cursor=None):
+    """Draws the 0..1000 grid and the cursor crosshair on a screen picture (in place).
+
+    rect: the desktop rectangle the picture shows; cursor: mouse position in desktop pixels (None = unknown).
+    Everything is drawn in the picture's OWN 0..1000 frame — exactly the numbers mouse_control space='frame'
+    accepts. Returns {"cursor_inside": bool}.
+    """
+    from PIL import ImageDraw
+    width, height = img.size
+    if width < 2 or height < 2:
+        return {"cursor_inside": False}
+    draw = ImageDraw.Draw(img)
+    line = max(1, width // 640)                            # 2 px on a 1280-wide picture
+    font = _overlay_font(max(12, width // 64))             # ~20 px on a 1280-wide picture
+    if OVERLAY_GRID:
+        for step in range(1, 10):
+            x = round(step / 10.0 * (width - 1))
+            y = round(step / 10.0 * (height - 1))
+            draw.line([(x, 0), (x, height - 1)], fill=GRID_COLOR, width=line)
+            draw.line([(0, y), (width - 1, y)], fill=GRID_COLOR, width=line)
+        for step in (2, 4, 6, 8):
+            label = str(step * 100)
+            x = round(step / 10.0 * (width - 1))
+            y = round(step / 10.0 * (height - 1))
+            draw.text((x + line + 2, 2), label, fill=GRID_COLOR, font=font, stroke_width=2,
+                      stroke_fill=OVERLAY_INK)
+            draw.text((2, y + 1), label, fill=GRID_COLOR, font=font, stroke_width=2, stroke_fill=OVERLAY_INK)
+    inside = False
+    if OVERLAY_CURSOR and cursor is not None:
+        try:
+            cx, cy = int(cursor[0]), int(cursor[1])
+        except (TypeError, ValueError, IndexError):
+            cx = cy = None
+        if cx is not None and rect is not None and rect.contains(cx, cy):
+            ix = round((cx - rect.left) / max(1, rect.width - 1) * (width - 1))
+            iy = round((cy - rect.top) / max(1, rect.height - 1) * (height - 1))
+            ix = max(0, min(width - 1, ix))
+            iy = max(0, min(height - 1, iy))
+            radius = max(10, width // 55)
+            arm = radius + max(6, width // 100)
+            draw.ellipse([ix - radius, iy - radius, ix + radius, iy + radius], outline=OVERLAY_INK, width=5)
+            draw.ellipse([ix - radius, iy - radius, ix + radius, iy + radius], outline=CURSOR_COLOR, width=2)
+            for start, end in (((ix - arm, iy), (ix + arm, iy)), ((ix, iy - arm), (ix, iy + arm))):
+                draw.line([start, end], fill=OVERLAY_INK, width=5)
+                draw.line([start, end], fill=CURSOR_COLOR, width=2)
+            inside = True
+    return {"cursor_inside": inside}
+
+
+def grab_jpeg(rect: win_mouse.Rect, max_edge: int = 1280, quality: int = 45, overlay: bool = True,
+              cursor=None):
     """Grabs rect from the real desktop and encodes it as JPEG → (bytes, (width, height)).
 
     The grab runs inside win_mouse._dpi_scope(): mss reads the screen with GetSystemMetrics/GDI in the
     CALLING THREAD's DPI context, so the pixels of the picture are the same physical pixels the mouse uses —
-    on any monitor, resolution and Windows scaling (4K at 150 % and 1080p at 100 % in one desktop included)."""
+    on any monitor, resolution and Windows scaling (4K at 150 % and 1080p at 100 % in one desktop included).
+    With overlay=True the picture gets the green cursor crosshair (annotate_picture; the 0..1000 grid is off
+    by default — see OVERLAY_GRID)."""
     import io
     import mss
     from PIL import Image
+    if overlay and cursor is None:
+        try:
+            cursor = win_mouse._get_cursor_pos()
+        except Exception:
+            cursor = None
     region = {"left": int(rect.left), "top": int(rect.top), "width": int(rect.width), "height": int(rect.height)}
     with win_mouse._dpi_scope():
         with mss.MSS() as sct:
@@ -235,6 +334,11 @@ def grab_jpeg(rect: win_mouse.Rect, max_edge: int = 1280, quality: int = 45):
     limit = int(max_edge or 0)
     if limit > 0 and (img.width > limit or img.height > limit):
         img.thumbnail((limit, limit), Image.LANCZOS)
+    if overlay:
+        try:
+            annotate_picture(img, rect, cursor)
+        except Exception:
+            pass
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=int(quality))
     return buf.getvalue(), img.size
@@ -261,6 +365,7 @@ class Attachment:
     region_desc: str
     tokens: int
     rect: win_mouse.Rect | None = None
+    cursor: tuple[int, int] | None = None
 
 
 @dataclass
@@ -274,6 +379,7 @@ class VisionConfig:
     click_crop_frac: float = 0.45
     jpeg_quality: int = 45
     max_edge: int = 1280
+    overlay: bool = True               # draw the green cursor crosshair on every picture (the grid is off)
     context_soft_limit: float = 0.80   # above this context fill a watch/background stream slows down
     context_reduce_fps: float = 0.5
     turn_frame: bool = True            # one fresh frame when the user starts a new request after a pause
@@ -310,6 +416,7 @@ class VisionConfig:
             click_crop_frac=number("vision_click_crop_frac", 0.45, 0.15, 1.0),
             jpeg_quality=int(number("vision_jpeg_quality", 45, 20, 90)),
             max_edge=int(number("vision_max_edge", 1280, 320, 3840)),
+            overlay=flag("vision_overlay", True),
             context_soft_limit=number("vision_context_soft_limit", 0.80, 0.3, 0.98),
             context_reduce_fps=number("vision_context_reduce_fps", 0.5, 0.1, API_MAX_FPS),
             turn_frame=flag("vision_turn_frame", True),
@@ -410,8 +517,26 @@ class VisionService:
                 f"Limits: streamed video JPEG ≤ 1 FPS; one 1280x720 still ≈ 1100 tokens; audio input 25 tokens/s.")
 
     # ------------------------------------------------------------------ capture helpers
+    def _grab(self, rect):
+        """(jpeg, size, cursor) through the configured grabber.
+
+        The real grab_jpeg gets the overlay flag and the cursor position (it draws the green cursor crosshair
+        on the picture); test grabbers keep their 3-argument signature."""
+        cursor = None
+        try:
+            cursor = _cursor()
+        except Exception:
+            cursor = None
+        grab = self._grabber
+        if grab is grab_jpeg:
+            jpeg, size = grab_jpeg(rect, self.cfg.max_edge, self.cfg.jpeg_quality,
+                                   overlay=bool(self.cfg.overlay), cursor=cursor)
+        else:
+            jpeg, size = grab(rect, self.cfg.max_edge, self.cfg.jpeg_quality)
+        return jpeg, size, cursor
+
     def _make_attachment(self, rect, region_desc: str, caption: str):
-        jpeg, size = self._grabber(rect, self.cfg.max_edge, self.cfg.jpeg_quality)
+        jpeg, size, cursor = self._grab(rect)
         if not jpeg:
             return None
         width, height = int(size[0]), int(size[1])
@@ -422,7 +547,7 @@ class VisionService:
             int(rect.left), int(rect.top), int(rect.width), int(rect.height))
         return Attachment(jpeg=jpeg, caption=caption, width=width, height=height,
                           region_desc=region_desc, tokens=estimate_still_tokens(width, height),
-                          rect=self._last_frame_rect)
+                          rect=self._last_frame_rect, cursor=cursor)
 
     def last_frame_rect(self):
         """The desktop rectangle the last screen picture shown to the model covered (None before any picture)."""
@@ -450,12 +575,17 @@ class VisionService:
         return True
 
     def take_turn_frame(self) -> dict | None:
-        """Spec for the pending automatic turn frame (consumed once), or None."""
+        """Spec for the pending automatic turn frame (consumed once), or None.
+
+        The ACTIVE WINDOW when there is a usable one, else the whole primary screen. Measured on the real model
+        with a 4K screen: a full-screen picture (downscaled 3x) makes a small button practically unfindable
+        (0/8 hits), while a readable window / crop picture is aimed at with 1-3 px accuracy — so the first
+        picture of a new request is the readable one."""
         with self._lock:
             if not self._turn_frame_requested:
                 return None
             self._turn_frame_requested = False
-        return {"region": "screen"}
+        return {"region": "active_window"}
 
     def _look_attachment(self, args: dict):
         rect, desc = resolve_region(
@@ -641,7 +771,7 @@ class VisionService:
                                      x=spec.get("x"), y=spec.get("y"), w=spec.get("w"), h=spec.get("h"),
                                      space=spec.get("space") or "percent", last_click=self._last_click,
                                      frac=self.cfg.click_crop_frac)
-        jpeg, _size = self._grabber(rect, self.cfg.max_edge, self.cfg.jpeg_quality)
+        jpeg, _size, _cursor_at_grab = self._grab(rect)
         if not jpeg:
             return b""
         self._last_frame_rect = rect        # the picture the model sees is this rectangle of the desktop
@@ -664,14 +794,21 @@ class VisionService:
 
 
 def attachments_note(attachments) -> str:
-    """Text appended to the tool result so the model knows a fresh frame was just shown to it, and WHERE on the
-    desktop that picture was taken from: the on-demand pictures are mostly crops, so the notes explain that a
-    point is given with mouse_control space='frame' (0..1000 inside the picture, the tool maps it to pixels)."""
+    """Text appended to the tool result so the model knows a fresh frame was just shown to it, WHERE on the
+    desktop that picture was taken from, and HOW TO USE IT to aim: the picture's own 0..1000 frame (left/top 0,
+    right/bottom 1000) is passed with mouse_control space='frame'; a green crosshair marks the mouse cursor
+    (Windows screenshots never show the pointer). A downscaled full-screen picture says so — small UI is hard
+    to read there, aim from a zoomed picture instead."""
     if not attachments:
         return ""
     parts = [f"{att.region_desc} ({att.width}x{att.height} px, ~{att.tokens} tokens)" for att in attachments]
     note = ("📷 Fresh screen frame(s) attached as your latest view: " + "; ".join(parts) +
-            ". Treat them as the CURRENT state of the screen.")
+            ". Treat them as the CURRENT state of the screen.\n"
+            "HOW TO AIM WITH IT: a position is given with mouse_control space='frame' as 0..1000 INSIDE THIS "
+            "PICTURE (x = 0 left edge … 1000 right edge, y = 0 top edge … 1000 bottom edge — read the target's "
+            "place in the picture you see; the tool converts it to real screen pixels). A green CROSSHAIR with "
+            "a circle marks the mouse cursor's CURRENT position — Windows screenshots never include the "
+            "pointer, so the crosshair is the pointer (it is drawn on the picture, not part of the app).")
     try:
         primary, mons = _primary(), _monitors()
     except Exception:
@@ -691,6 +828,28 @@ def attachments_note(attachments) -> str:
             text = ""
         if text:
             note += "\n" + text
+        try:
+            scale = float(rect.width) / max(1, int(att.width))
+            if scale >= 1.5:
+                note += (f" The picture is DOWNSCALED: 1 picture pixel = {scale:.1f} screen pixels, so small "
+                         f"text and small buttons are hard to locate on it — for a small target take a zoomed "
+                         f"look first (see_screen look region='active_window', 'around_cursor' or 'rect' around "
+                         f"the target) and aim from that picture.")
+        except Exception:
+            pass
+        cursor = getattr(att, "cursor", None)
+        if cursor is not None:
+            try:
+                cx, cy = int(cursor[0]), int(cursor[1])
+                if rect.contains(cx, cy):
+                    fx, fy = win_mouse.pixels_to_percent(cx, cy, rect)
+                    note += (f" The green crosshair (the mouse cursor) is at ({fx},{fy}) of 0..1000 in this "
+                             f"picture.")
+                else:
+                    note += (f" The mouse cursor is OUTSIDE this picture (it is at desktop pixels ({cx},{cy})): "
+                             f"move it into view, or look wider with see_screen.")
+            except Exception:
+                pass
     return note
 
 
