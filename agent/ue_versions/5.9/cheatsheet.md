@@ -12,5 +12,5 @@
   editor Python. If a class, method or property moved, trust what the live editor answers, not older version notes.
 - Large World Coordinates: Vector/Rotator are doubles; Blueprint 'float' variables are real (double) pins.
 - C++ (for the second brain): C++20 by default; Visual Studio 2022.
-- PixieBridge: no prebuilt 5.9 build ships yet — Pixie compiles the plugin once on this PC with the UE 5.9 engine
-  (RunUAT BuildPlugin) and installs it into the project; Blueprint GRAPH editing needs that plugin.
+- PixieBridge: the UE 5.9 build ships with Pixie (as it does for 5.8) — picking UE 5.9 on the home screen installs it into
+  the project automatically, no compiler is needed. Blueprint GRAPH editing needs that plugin.

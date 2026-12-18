@@ -2,6 +2,13 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.7.5
+
+* **PixieBridge for UE 5.9 ships prebuilt — no on-PC build any more.** `agent/ue_versions/5.9/plugin/PixieBridge` has the same layout as the 5.8 package (`PixieBridge.uplugin` stamped `EngineVersion 5.9.0`, `Binaries/Win64/UnrealEditor-PixieBridge.dll`, `UnrealEditor.modules`, `UnrealEditor.uclasses`, `Source/`). `ue_versions.shipped_package("5.9")` → `ensure_plugin()` installs it into the project straight away (`installed_now`, then `up_to_date`), and the installer copies it with the other `ue_versions` files. Picking UE 5.9 on the home screen no longer needs Visual Studio or a 5–10 minute build; versions 5.0 – 5.7 still get their plugin built once on the user's PC by `plugin_builder.py`.
+  * Built with `RunUAT BuildPlugin` from the same version-independent source (`ue_plugin/PixieBridge`, every `PIXIE_UE_AT_LEAST` guard compiles on 5.9) against a real UE 5.9 engine, Win64; UE 5.9 also produces the new `UnrealEditor.uclasses` metadata, which is shipped too.
+  * Texts updated: `ue_versions/5.9/cheatsheet.md` and `errors.md` (the plugin ships with Pixie), README (setup, requirements, "build the shipped plugin", roadmap), `ue_versions/README.md`, docstrings of `ue_versions.py` and `plugin_builder.py`.
+  * Tests: `test_engine_versions.py` checks the shipped `Source/` of both 5.8 and 5.9 against `ue_plugin/PixieBridge` and asserts the 5.9 note says the plugin ships; `test_config_and_plugin.py` checks that both shipped packages have binaries and a `.uplugin` stamped with their engine version (`5.8.0` / `5.9.0`).
+
 ## 1.7.4
 
 * **Mouse control and on-demand vision removed — Pixie sees the screen through a stable stream again.**

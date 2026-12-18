@@ -2,5 +2,5 @@
 - data.asset_class is empty ("None") in 5.1+: use data.asset_class_path.asset_name.
 - EditorActorSubsystem.get_editor_world() no longer exists: use UnrealEditorSubsystem.get_editor_world().
 - unreal.ToolsetLibrary is missing or silently zeroes FColor: use get_editor_property / set_editor_property.
-- Blueprint graph editing says the plugin is missing: UE 5.9 gets PixieBridge built once on this PC (the UE 5.9
-  engine + Visual Studio with the C++ game development workload are needed) — the Unreal Engine card shows progress.
+- Blueprint graph editing says the plugin is missing: pick UE 5.9 on Pixie's home screen — the prebuilt 5.9 PixieBridge
+  ships with Pixie and is installed into the project automatically — then restart the editor.

@@ -19,7 +19,7 @@ import ue_versions as uv
 ALL = ["5.9", "5.8", "5.7", "5.6", "5.5", "5.4", "5.3", "5.2", "5.1", "5.0"]
 REPO = Path(_boot.AGENT_DIR).parent
 PLUGIN_SRC = REPO / "ue_plugin" / "PixieBridge" / "Source"
-SHIPPED_SRC = Path(_boot.AGENT_DIR) / "ue_versions" / "5.8" / "plugin" / "PixieBridge" / "Source"
+SHIPPED_SRC = {v: Path(_boot.AGENT_DIR) / "ue_versions" / v / "plugin" / "PixieBridge" / "Source" for v in ("5.8", "5.9")}
 SCRIPT_MODULES = ("ue58_core", "ue_tools", "ue_bridge", "ue_blueprint_tools", "ue_material_tools", "ue_input_tools",
                   "ue_undo", "ue_bp_templates", "ue_python_guard", "ue_script_library")
 
@@ -100,7 +100,7 @@ class VersionNotesTest(unittest.TestCase):
             self.assertIn("Enhanced Input is the default", uv.cheatsheet(v))
         self.assertIn("REMOVED in 5.8", uv.cheatsheet("5.8"))
         self.assertIn("5.9 API drift", uv.cheatsheet("5.9"))
-        self.assertIn("no prebuilt 5.9 build", uv.cheatsheet("5.9"))
+        self.assertIn("ships with Pixie", uv.cheatsheet("5.9"), "UE 5.9 ships a prebuilt PixieBridge like 5.8")
         self.assertIn("Visual Studio 2022", uv.cheatsheet("5.3"))
         self.assertNotIn("or 2022", uv.cheatsheet("5.3"))
         self.assertIn("ue_api_lookup", uv.error_catalog("5.9"))
@@ -210,9 +210,11 @@ class PluginSourceTest(unittest.TestCase):
 
     def test_shipped_source_matches_the_plugin_project(self):
         mine = {p.relative_to(PLUGIN_SRC): p.read_bytes().replace(b"\r\n", b"\n") for p in self.files()}
-        shipped = {p.relative_to(SHIPPED_SRC): p.read_bytes().replace(b"\r\n", b"\n")
-                   for p in SHIPPED_SRC.rglob("*") if p.suffix in (".cpp", ".h", ".cs")}
-        self.assertEqual(mine, shipped, "ue_plugin/PixieBridge and the shipped source must be the same code")
+        for version, shipped_src in SHIPPED_SRC.items():
+            shipped = {p.relative_to(shipped_src): p.read_bytes().replace(b"\r\n", b"\n")
+                       for p in shipped_src.rglob("*") if p.suffix in (".cpp", ".h", ".cs")}
+            self.assertEqual(mine, shipped,
+                             f"ue_plugin/PixieBridge and the shipped {version} source must be the same code")
 
     def test_plugin_source_is_found(self):
         source = uv.plugin_source()

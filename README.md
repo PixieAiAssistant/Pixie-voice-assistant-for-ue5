@@ -99,8 +99,8 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 
 1. In the editor, open **Edit → Project Settings → Plugins → Python** and enable **Remote Execution**. Then restart the editor.
 2. That's it: Pixie installs **PixieBridge** into your project's `Plugins` folder by itself as soon as it knows the project (the **Unreal Engine** card follows the project's engine version; there is no button to press). If the editor has an older plugin loaded, the card waits and installs the update when the editor closes. You need the plugin for full Blueprint graph editing, Enhanced Input nodes and history-aware undo.
-   * **UE 5.8:** the plugin ships prebuilt.
-   * **UE 5.0 – 5.7 and 5.9:** Pixie builds the plugin **once on your PC** with your own engine (about 5–10 minutes, in the background, the card shows the progress) and installs it. This needs Visual Studio with *Game development with C++* — the same toolchain C++ projects use. Without it, the card says so and everything except Blueprint graph editing still works. Without the plugin, Pixie still handles actors, assets, components, properties and simple Blueprint changes, and undo still works as one Ctrl+Z step through the editor's own history (it cannot check whether you edited something after Pixie). If you ask for something that needs the plugin, it tells you.
+   * **UE 5.8 and 5.9:** the plugin ships prebuilt.
+   * **UE 5.0 – 5.7:** Pixie builds the plugin **once on your PC** with your own engine (about 5–10 minutes, in the background, the card shows the progress) and installs it. This needs Visual Studio with *Game development with C++* — the same toolchain C++ projects use. Without it, the card says so and everything except Blueprint graph editing still works. Without the plugin, Pixie still handles actors, assets, components, properties and simple Blueprint changes, and undo still works as one Ctrl+Z step through the editor's own history (it cannot check whether you edited something after Pixie). If you ask for something that needs the plugin, it tells you.
 
 ### Requirements
 
@@ -108,7 +108,7 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 * A microphone and speakers or headphones
 * An internet connection (Gemini Live streams audio, screen frames and tool calls)
 * Your own Google Gemini API key — the free key from [Google AI Studio](https://aistudio.google.com/app/apikey) is enough; Pixie does not include or resell API access
-* **Pro:** Unreal Engine **5.0 – 5.9** with Python Remote Execution enabled. For Blueprint graph editing on 5.0 – 5.7 and 5.9: Visual Studio with *Game development with C++* (Pixie builds its plugin once with it)
+* **Pro:** Unreal Engine **5.0 – 5.9** with Python Remote Execution enabled. For Blueprint graph editing on 5.0 – 5.7: Visual Studio with *Game development with C++* (Pixie builds its plugin once with it); 5.8 and 5.9 get the plugin prebuilt.
 
 ## Free and Pro
 
@@ -138,6 +138,11 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
+
+## What's new in 1.7.5
+
+* **The PixieBridge plugin for UE 5.9 now ships prebuilt, exactly like 5.8.** Picking UE 5.9 on the home screen installs the plugin into the project at once — no Visual Studio, no 5–10 minute on-PC build. The 5.9 build lives in `agent/ue_versions/5.9/plugin/PixieBridge` next to the 5.8 one, is picked up by `ue_versions.ensure_plugin()` (`installed_now`) and goes into the installer together with the other version files. Versions 5.0 – 5.7 still get their plugin built once on the user's PC by `plugin_builder.py`.
+  * The UE 5.9 notes (`cheatsheet.md`, `errors.md`), the README, `agent/ue_versions/README.md`, the module docstrings and the tests now say 5.8 **and 5.9** ship prebuilt; the plugin-source test checks the shipped `Source/` of both versions against `ue_plugin/PixieBridge`, and the shipped-package test checks that both packages have binaries and a matching `.uplugin` (`EngineVersion` 5.8.0 / 5.9.0).
 
 ## What's new in 1.7.4
 
@@ -252,7 +257,7 @@ Or simply double-click **`run_pixie_dev.bat`** in the repository root: it starts
 
 Python 3.11 is required. The installer is built by GitHub Actions (`.github/workflows/build.yml`) when a `v*.*.*` tag is pushed.
 
-To build the shipped plugin (5.8; other versions are built by Pixie on the user's PC):
+To build the shipped plugin (5.8 and 5.9; versions 5.0 – 5.7 are built by Pixie on the user's PC):
 
 ```powershell
 .\ue_plugin\build_plugin.ps1 -EngineDir "C:\Program Files\Epic Games\UE_5.8"
@@ -287,7 +292,8 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 ## Roadmap
 
 - [x] Unreal Engine 5.0 – 5.9 (5.9 in 1.6.1; 5.0 – 5.7 in 1.5.0)
-- [ ] Prebuilt PixieBridge for 5.0 – 5.7 and 5.9, so Blueprint graph editing needs no Visual Studio
+- [x] Prebuilt PixieBridge for 5.8 and 5.9 (5.9 in 1.7.5), so Blueprint graph editing needs no Visual Studio
+- [ ] Prebuilt PixieBridge for 5.0 – 5.7, so Blueprint graph editing needs no Visual Studio there either
 - [ ] More voice AI providers: OpenAI, Anthropic, local models (Claude Code is already available for background coding tasks)
 - [ ] Sequencer and cinematics
 - [ ] Niagara effects

@@ -1,0 +1,14 @@
+{
+  "BuildId": "61469031",
+  "Modules": {
+    "PixieBridge": {
+      "Classes": [
+        "PixieBlueprintLibrary"
+      ],
+      "Structs": [],
+      "Enums": [],
+      "Delegates": [],
+      "ScriptNames": {}
+    }
+  }
+}

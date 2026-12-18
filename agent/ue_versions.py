@@ -2,8 +2,9 @@
 
 Everything that depends on the engine version lives in ue_versions/<version>/ (version notes, the built plugin);
 what holds for every UE 5 version lives in ue_versions/_shared/ (API rules, common errors, recipes), see
-ue_versions/README.md. A version without a shipped plugin build gets one built on the user's PC from the shipped
-plugin source by plugin_builder.py (their engine + Visual Studio), once. The module does not depend on the UI or on
+ue_versions/README.md. Versions 5.8 and 5.9 ship a built plugin; a version without a shipped build (5.0 – 5.7) gets one
+built on the user's PC from the shipped plugin source by plugin_builder.py (their engine + Visual Studio), once.
+The module does not depend on the UI or on
 a connection to Unreal: it works with files, so it is used both by the main screen
 (the "Install" button) and by the agent (prompt, recipe library, voice install).
 """
