@@ -82,6 +82,10 @@ def __pixie_isolated(__pixie_src):
 """
 
 
+# One tag per agent run: "what we added" = actors Pixie spawned since this Pixie was started.
+PIXIE_SESSION_TAG = "PixieSession_" + __import__("time").strftime("%Y%m%d_%H%M%S")
+
+
 def build_remote_script(script_body: str, transact: bool | None = None) -> str:
     """The full text sent to Unreal: helpers + (if needed) an undoable transaction, run in an isolated namespace.
     The tests run this same text inside the editor, so the logic is shared."""
@@ -93,6 +97,7 @@ def build_remote_script(script_body: str, transact: bool | None = None) -> str:
         "import json\n"
         "import warnings\n"
         "warnings.filterwarnings('ignore')\n"
+        f"_PIXIE_SESSION_TAG = {PIXIE_SESSION_TAG!r}\n"
         f"{PIXIE_COMMON_HELPERS}\n"
         f"{script_body}\n"
     )
@@ -459,6 +464,7 @@ actors = subsystem.get_all_level_actors()
 _query = (query or "").lower().strip()
 _class_filter = (class_filter or "").lower().strip()
 _limit = int(limit)
+_created_only = bool(globals().get("created_only"))
 
 rows = []
 matched = 0
@@ -468,6 +474,8 @@ for actor in actors:
     except Exception:
         cls = ""
     if _class_filter and _class_filter not in cls.lower():
+        continue
+    if _created_only and not _pixie_created_here(actor):
         continue
     if _query:
         try:
@@ -487,6 +495,8 @@ _result = {"count": matched, "shown": len(rows), "total_in_level": len(actors),
                    "total_in_level = all actors on the level, not matches", "actors": rows}
 if matched > len(rows):
     _result["note"] += "; only the first %d are listed" % len(rows)
+if _created_only:
+    _result["note"] += "; created_by_pixie: only actors Pixie created since it was started"
 if _pixie_in_pie():
     _result["warning"] = ("Play In Editor is running: the editor level may read as empty or incomplete now. Do not "
                           "conclude actors are missing; stop the game first (ue_play action=stop).")

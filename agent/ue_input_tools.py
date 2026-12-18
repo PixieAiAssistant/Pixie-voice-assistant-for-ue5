@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 import licensing
-from ue_blueprint_tools import PLUGIN_MISSING, _plugin, _run, _s
+from ue_blueprint_tools import PLUGIN_MISSING, _plugin, _run, _s, plugin_cannot
 
 INPUT_SCRIPT = r'''
 VALUE_TYPES = {"bool": "BOOLEAN", "digital": "BOOLEAN", "axis1d": "AXIS1D", "float": "AXIS1D",
@@ -131,7 +131,7 @@ def ue_input(args: dict) -> str:
         if action != "list_mappings":
             req["blueprint"] = context_path  # PLUGIN_CALL_SCRIPT saves the edited context asset after the command
         result = _plugin(req, save_after=action != "list_mappings")
-        if PLUGIN_MISSING[:40] not in result:
+        if not plugin_cannot(result):
             return result
     return _run(
         INPUT_SCRIPT,

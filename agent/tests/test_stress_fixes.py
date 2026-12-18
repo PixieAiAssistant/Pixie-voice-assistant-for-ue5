@@ -456,15 +456,17 @@ class WinAppsTest(unittest.TestCase):
         self.assertTrue(res.startswith("❌"), res)
         self.assertIn("nothing was closed", res)
 
-    def test_close_by_name_kills_and_verifies(self):
+    def test_close_by_name_closes_politely_and_verifies(self):
         hit = [(111, "Калькулятор", 222, "CalculatorApp")]
         with mock.patch.object(win_apps, "_windows_matching", return_value=hit), \
-                mock.patch.object(win_apps, "_kill_pid", return_value=(True, "SUCCESS")) as kill, \
+                mock.patch.object(win_apps.user32, "PostMessageW") as post, \
+                mock.patch.object(win_apps, "kill_pid_verified") as kill, \
                 mock.patch.object(win_apps, "_window_alive", return_value=False):
             res = win_apps.close_by_name("Calculator")
         self.assertTrue(res.startswith("✅"), res)
         self.assertIn("verified", res)
-        kill.assert_called_once()
+        post.assert_called_once_with(111, win_apps.WM_CLOSE, 0, 0)
+        kill.assert_not_called()
 
     def test_paths_decode_and_system_info(self):
         home = os.path.expanduser("~")
@@ -627,7 +629,9 @@ class PromptAndSourceTest(unittest.TestCase):
     def test_win_apps_source_has_no_url_shortcuts_and_never_falls_back_to_browser(self):
         from pathlib import Path
         src = (Path(__file__).resolve().parent.parent / "win_apps.py").read_text(encoding="utf-8")
-        self.assertNotIn('glob("*.url")', src)
+        # Desktop .url shortcuts are read, but only non-web schemes (steam://...) count as programs.
+        self.assertTrue(win_apps._classify({"name": "Site", "target": "https://example.com"}).get("web"))
+        self.assertTrue(win_apps._classify({"name": "Dota 2", "target": "steam://rungameid/570"}).get("protocol"))
         self.assertIn("Do NOT open a website or browser yourself", src)
         self.assertIn("nothing was closed", src)
 

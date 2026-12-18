@@ -2,6 +2,60 @@
 (hasattr checks) inside the helpers, so one module serves every supported version."""
 
 PIXIE_COMMON_HELPERS = '''
+_PIXIE_CREATED_TAG = "PixieCreated"
+
+
+def _pixie_mark_created(actor):
+    # Tag what Pixie put on the level: 'убери всё, что мы добавили' finds every one of them, also the first
+    # objects of a long conversation (the model's memory and the 40-row actor list lost them).
+    try:
+        session = globals().get("_PIXIE_SESSION_TAG") or "PixieSession"
+        tags = list(actor.get_editor_property("tags") or [])
+        have = set(str(t) for t in tags)
+        for tag in (_PIXIE_CREATED_TAG, session):
+            if tag not in have:
+                tags.append(unreal.Name(tag))
+        actor.set_editor_property("tags", tags)
+    except Exception:
+        pass
+
+
+def _pixie_created_here(actor):
+    # True for an actor Pixie created in THIS agent session.
+    try:
+        session = globals().get("_PIXIE_SESSION_TAG") or "PixieSession"
+        return session in set(str(t) for t in (actor.get_editor_property("tags") or []))
+    except Exception:
+        return False
+
+
+def _pixie_skel_mesh(comp):
+    """The skeletal mesh of a SkeletalMeshComponent: 'skeletal_mesh_asset' from UE 5.1, 'skeletal_mesh' on UE 5.0."""
+    for prop in ("skeletal_mesh_asset", "skeletal_mesh"):
+        try:
+            return comp.get_editor_property(prop)
+        except Exception:
+            continue
+    return None
+
+
+def _pixie_set_skel_mesh(comp, mesh):
+    for fn in ("set_skeletal_mesh_asset", "set_skeletal_mesh"):
+        if hasattr(comp, fn):
+            try:
+                getattr(comp, fn)(mesh)
+                return True
+            except Exception:
+                pass
+    for prop in ("skeletal_mesh_asset", "skeletal_mesh"):
+        try:
+            comp.set_editor_property(prop, mesh)
+            return True
+        except Exception:
+            continue
+    return False
+
+
 import ast
 import re
 
@@ -434,7 +488,7 @@ def _pixie_has_solid_mesh(actor):
                 if comp.get_editor_property("static_mesh") is not None:
                     return True
             elif skc is not None and isinstance(comp, skc):
-                if comp.get_editor_property("skeletal_mesh_asset") is not None:
+                if _pixie_skel_mesh(comp) is not None:
                     return True
         except Exception:
             continue
@@ -529,7 +583,7 @@ def _pixie_template_character_mesh():
             if not comps:
                 continue
             comp = comps[0]
-            mesh = comp.get_editor_property("skeletal_mesh_asset")
+            mesh = _pixie_skel_mesh(comp)
             if mesh is None:
                 continue
             anim = None

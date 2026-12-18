@@ -2,6 +2,22 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.8.2
+
+* **Review of the UE 5.6 / 5.7 stress runs and of the 1.8.1 fixes — root causes, not symptoms.**
+  * **Opening apps no longer ends in the browser.** Root cause: `win_apps._classify` treated every `scheme://` Start-menu entry as a web link, so Steam games (`steam://rungameid/…`) were filtered out as "web", reported as not installed, and the model opened a browser search instead. Now only http(s)/ftp links and document files count as web; other protocols launch through `os.startfile`. Desktop `*.url` shortcuts are read too.
+  * **The right app is matched, or none.** Loose prefix/fuzzy matching opened the wrong program: «диспетчер задач» → Debuggable Package Manager, «проводник» → Internet Explorer (matched by its folder name), «vs code» → Visual Studio, «ножницы» → AMD Bug Report Tool, a missing Discord → «Диск восстановления», a missing Word → World of Tanks. Matching now has length guards, matches path entries by file name only, ignores generic words (tool, manager, player…) and has a phonetic key for transliterated names. Built-in Windows programs (Explorer, This PC, Recycle Bin, Settings, Task Manager, cmd, Control Panel, regedit, Calculator, Notepad, Paint) and Russian names are known. A program found only on PATH is started directly.
+  * **«Открой Unreal» opens the user's editor and project** (focuses a running UnrealEditor window, else starts the selected engine with the project) instead of the Epic launcher or a web page. **Folders and drives** («открой загрузки», «диск E») open in Explorer.
+  * **Closing a window is polite.** It was `taskkill` of the whole process: closing «блокнот» also closed the user's own unsaved Notepad tab. Windows now get WM_CLOSE; a window that stays open (a save prompt) is reported, and is force-closed only with `force=true` («закрой без сохранения»). A window Pixie opened itself is closed by its handle. System processes (explorer, dwm, csrss…) are never killed.
+  * **Close results are true on a Russian Windows.** Success was detected by the English word `SUCCESS` in the taskkill output (cp866 there): a closed program was reported as ❌ with garbled text. Process exit is now checked through the OS.
+  * **`manage_file delete` goes to the Recycle Bin and refuses protected folders.** 1.8.1 deleted with `shutil.rmtree` (unrecoverable) and allowed the Desktop, Downloads, the user profile or a drive root. Delete now uses the Recycle Bin (fixed drives only, otherwise refused), and delete/rename refuse drive roots, the profile, its top-level folders (also in OneDrive) and Pixie's own folder.
+  * **Time and date:** a `current_time` tool replaces the «run `time /t`» prompt rule (the model still guessed, and the terminal answer was localized).
+  * **«Убери всё, что мы добавили» removes everything.** Objects Pixie spawns, duplicates or builds are tagged (`PixieCreated` + a session tag); `ue_delete_actor all_created_by_pixie=true` removes them in one call and `ue_list_actors created_by_pixie=true` lists them — the model no longer forgets the first objects of the session.
+  * **One `ue_undo` per reply:** a second plain undo in the same model turn is refused (the model answered «отмени последнее» with two calls and removed an earlier step).
+  * **UE 5.0 – 5.7 material graphs:** nodes not wired to an output were invisible (the fallback read the graph from the outputs only), so they could not be listed, connected or removed; they are now found by name. **UE 5.0** skeletal meshes: `skeletal_mesh_asset` exists from 5.1; a shared helper uses `skeletal_mesh` on 5.0. An asset whose registry class is empty is loaded to read its class.
+  * **Plugin fallback:** an older installed PixieBridge that answers «unknown cmd» now falls back to the Python path for components and Enhanced Input, as when the plugin is missing.
+  * **Tests:** new `test_apps_files_fixes.py`; `pixie_live_tests.py` gained a cleanup test. Python suite **501 tests OK**.
+
 ## 1.8.1
 
 * **UE 5.6 live novice stress run (136 scenarios, 349 tool calls, 0 errors, 0 reconnects) and its fixes — shared code, every version.**

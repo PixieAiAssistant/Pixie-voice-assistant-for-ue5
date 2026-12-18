@@ -248,6 +248,35 @@ def old_actor_tools_full_cycle():
 
 
 @test
+def remove_everything_we_added_finds_the_first_objects_too():
+    """'Убери всё, что мы добавили': every actor Pixie created this session is tagged, so one call removes all of
+    them (the model used to forget the first ones and the actor list stopped at 40), nothing of the level's own."""
+    saved = ue_bridge.PIXIE_SESSION_TAG
+    ue_bridge.PIXIE_SESSION_TAG = "PixieSession_test_cleanup"
+    try:
+        before = set(a.get_name() for a in EAS.get_all_level_actors())
+        ok(spawn("CL_First", "cube", "[6000,6000,50]"))
+        ok(spawn("CL_Second", "sphere", "[6300,6000,50]"))
+        ok(call("ue_duplicate_actor", ue_tools.ue_duplicate_actor, "CL_First", "[0,300,0]", "CL_Copy",
+                _args={"identifier": "CL_First"}))
+        foreign = EAS.spawn_actor_from_class(unreal.PointLight, unreal.Vector(6000, 6600, 200))
+        foreign.set_actor_label("CL_UserOwn")
+        listed = data_of(ok(ue_bridge.run_with_args(ue_bridge.LIST_ACTORS_SCRIPT, query="", class_filter="",
+                                                    limit=100, created_only=True)))
+        labels = sorted(r["label"] for r in listed.get("actors", []))
+        check(labels == ["CL_Copy", "CL_First", "CL_Second"], "created_by_pixie lists exactly ours", labels)
+        res = data_of(ok(call("ue_delete_actor", ue_tools.ue_delete_actor, "", True,
+                              _args={"all_created_by_pixie": True})))
+        check(res.get("deleted_count") == 3 and not res.get("left_created_by_pixie"), "all ours deleted", res)
+        check(actor("CL_UserOwn") is not None, "the user's own actor is untouched")
+        after = set(a.get_name() for a in EAS.get_all_level_actors())
+        check(before <= after, "no actor of the level itself was deleted", before - after)
+        EAS.destroy_actor(foreign)
+    finally:
+        ue_bridge.PIXIE_SESSION_TAG = saved
+
+
+@test
 def teleport_can_be_undone():
     spawn("UN_T")
     call("ue_teleport_actor", ue_tools.ue_teleport_actor, "UN_T", "[777,0,0]", "", _args={"identifier": "UN_T"})

@@ -176,7 +176,7 @@ else:
 # --- UE 5.7 stress run fixes: prompt rules, manage_file action=mkdir, declaration ---
 _rules57 = ("WHEN A TOOL SAYS ❌ THE STEP IS NOT DONE", "MATERIALS: ue_material_create makes an EMPTY material",
             "do NOT call it ready", "do NOT refuse the wish", "A LIST IS NOT A CHECK",
-            "ue_get_actor_info for the actors you", "includes the VERY FIRST objects you made",
+            "ue_get_actor_info for the actors you", "ue_delete_actor all_created_by_pixie=true",
             "manage_file action=mkdir")
 report["prompt_rules_57"] = {m: (m in main.SYSTEM_INSTRUCTION) for m in _rules57}
 import tempfile  # noqa: E402
@@ -204,6 +204,25 @@ _rules56 = ("NEVER CLAIM WHAT YOU DID NOT RUN", "A VALUE THAT DOES NOT FIT THE T
             "FILES: rename with manage_file action=rename",
             "DELETING A BLUEPRINT FUNCTION, VARIABLE OR COMPONENT")
 report["prompt_rules_56"] = {m: (m in main.SYSTEM_INSTRUCTION) for m in _rules56}
+# manage_file delete goes to the Recycle Bin: the tests must not fill the developer's real Recycle Bin.
+import shutil as _sh  # noqa: E402
+_recycled = []
+
+
+_TEMP_ROOT = os.path.normcase(os.path.abspath(tempfile.gettempdir()))
+
+
+def _fake_recycle(path):
+    # Acts ONLY inside the temp folder: if a protection check ever failed, a real folder is never touched.
+    full = os.path.normcase(os.path.abspath(path))
+    if not full.startswith(_TEMP_ROOT + os.sep):
+        return False, "test fake: outside the temp folder, nothing done"
+    _recycled.append(path)
+    (_sh.rmtree if os.path.isdir(path) else os.remove)(path)
+    return True, ""
+
+
+main.win_apps.send_to_recycle_bin = _fake_recycle
 _md56 = tempfile.mkdtemp(prefix="pixie_mf56_")
 _f56 = os.path.join(_md56, "a.txt")
 main.manage_file("write", _f56, "hello")
@@ -237,6 +256,30 @@ _fa_decl = [d for d in decls if getattr(d, "name", "") == "ue_find_actors"]
 report["find_actors_declared"] = bool(_fa_decl)
 report["find_actors_props"] = (sorted(_fa_decl[0].parameters.properties.keys()) if _fa_decl else [])
 report["find_actors_desc"] = (str(_fa_decl[0].description) if _fa_decl else "")
+# --- apps/files/time fixes (1.8.2) ---
+report["fix182"] = {
+    "recycled": len(_recycled),
+    "delete_desktop": main.manage_file("delete", "Desktop")[:120],
+    "delete_profile": main.manage_file("delete", "~")[:120],
+    "delete_drive": main.manage_file("delete", "C:\\")[:120],
+    "rename_downloads": main.manage_file("rename", "Downloads", new_path="Old")[:120],
+    "time": main.current_time(),
+    "time_declared": any(getattr(d, "name", "") == "current_time" for d in decls),
+    "time_rule": "call current_time" in main.SYSTEM_INSTRUCTION,
+    "window_force": ("force" in [d for d in decls if getattr(d, "name", "") == "window_control"][0]
+                     .parameters.properties),
+    "truthy": [main._truthy(v) for v in (True, "true", "да", "false", 0, None)],
+}
+_calls = []
+main.ue_undo.ue_undo_tool = lambda action="undo", steps=1: (_calls.append((action, steps)), "✅ Undone: Pixie #1")[1]
+_u1 = main.ue_undo_tool("undo", 1)
+_u2 = main.ue_undo_tool("undo", 1)
+_u3 = main.ue_undo_tool("undo", 3)
+main._MODEL_TURN["n"] += 1
+_u4 = main.ue_undo_tool("undo", 1)
+report["fix182"]["undo"] = [_u1[:1], _u2[:1], _u3[:1], _u4[:1], len(_calls)]
+_routes = getattr(main, "ROUTER", None)
+report["fix182"]["time_routed"] = bool(_routes is not None and "current_time" in getattr(_routes, "_handlers", {}))
 report["stubbed"] = sorted(set(m.split(".")[0] for m in finder.stubbed))
 sys.stdout.write("\n@@REPORT@@" + json.dumps(report, ensure_ascii=False) + "\n")
 sys.stdout.flush()

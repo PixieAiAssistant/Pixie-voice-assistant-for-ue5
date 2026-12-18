@@ -36,6 +36,14 @@ PLUGIN_MISSING = (
 )
 _auto_install_tried = False
 
+
+def plugin_cannot(result: str) -> bool:
+    """The loaded PixieBridge cannot run this command: no plugin at all, or an older DLL still loaded in the open
+    editor (an update is installed when the editor closes) that answers "unknown cmd 'components'" for commands
+    added later. Either way the Python fallback must run instead of returning the error."""
+    text = str(result or "")
+    return PLUGIN_MISSING[:40] in text or "unknown cmd '" in text
+
 # ---------------------------------------------------------------------------
 # Scripts that run INSIDE Unreal (on top of PIXIE_COMMON_HELPERS from ue58_core)
 # ---------------------------------------------------------------------------
@@ -196,11 +204,11 @@ else:
                     _cdo = _get_blueprint_cdo(bp)
                     _comps = list(_cdo.get_components_by_class(unreal.SkeletalMeshComponent)) if _cdo is not None else []
                     _mc = _comps[0] if _comps else None
-                    if _mc is not None and _mc.get_editor_property("skeletal_mesh_asset") is None:
+                    if _mc is not None and _pixie_skel_mesh(_mc) is None:
                         _mesh, _anim = _pixie_template_character_mesh()
                         if _mesh is not None:
                             _mc.modify()
-                            _mc.set_editor_property("skeletal_mesh_asset", _mesh)
+                            _pixie_set_skel_mesh(_mc, _mesh)
                             if _anim is not None:
                                 try:
                                     _mc.set_editor_property("anim_class", _anim)
@@ -801,7 +809,7 @@ def ue_bp_components(args: dict) -> str:
         if _s(args, key):
             req[field] = _s(args, key)
     result = _plugin(req, save_after=action != "list")
-    if PLUGIN_MISSING[:40] in result:
+    if plugin_cannot(result):
         # No plugin: UE's Python SubobjectData API can still add components on 5.1+ (UE 5.0 loses the native
         # handle pointer in Python, which is why the plugin has a C++ components command).
         return _run(

@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "1.8.1"
+APP_VERSION = "1.8.2"
 
 
 # =========================================================================
@@ -884,7 +884,7 @@ def minimize_current_window() -> str:
         return "Minimized"
     except Exception as e: return f"Error: {str(e)}"
 
-def close_current_window() -> str:
+def close_current_window(force: bool = False) -> str:
     """Close the active foreground Windows window through taskkill.
     Alt+F4 is NOT used: it may close the wrong window.
     Works through GetForegroundWindow + GetWindowThreadProcessId + taskkill /pid.
@@ -909,22 +909,19 @@ def close_current_window() -> str:
         if pid.value == our_pid:
             return "❌ This is the agent's own console: I will not close it."
 
-        proc = subprocess.run(
-            f'taskkill /pid {pid.value} /f',
-            shell=True, capture_output=True, text=True,
-            encoding='utf-8', errors='replace',
-        )
-        out = (proc.stdout or proc.stderr or '').strip()
-        if proc.returncode == 0 and "SUCCESS" in out.upper():
-            return f"✅ Closed the window '{title}' (PID {pid.value})"
-        return f"❌ Could not close '{title}' (PID {pid.value}): {out[:200] or 'taskkill reported no success'}"
+        if win_apps._class(hwnd) in win_apps._SHELL_CLASSES:
+            return "❌ The active window is the desktop/taskbar: there is no program window to close."
+        # The polite close of THIS window (not taskkill of the whole program) and a verified result.
+        real_pid = win_apps.window_pid(hwnd) or pid.value
+        exe = win_apps._exe(real_pid).rsplit(".", 1)[0] if real_pid else ""
+        return win_apps.close_windows([(hwnd, title, real_pid, exe)], force=force)
     except Exception as e:
         return f"❌ close_current_window: {e}"
 
-def close_window_by_name(name: str) -> str:
+def close_window_by_name(name: str, force: bool = False) -> str:
     """Close a window/process by exe name, title or app name and verify that it really closed (win_apps.close_by_name)."""
     try:
-        return win_apps.close_by_name(name)
+        return win_apps.close_by_name(name, force=force)
     except Exception as e:
         return f"❌ Close error: {e}"
 
@@ -935,14 +932,15 @@ def show_desktop() -> str:
         return "Desktop"
     except Exception as e: return f"Error: {str(e)}"
 
-def window_control(action: str, name: str = "") -> str:
+def window_control(action: str, name: str = "", force: bool = False) -> str:
     action = (action or "").strip().lower()
     if action == "minimize":
         return minimize_current_window()
     if action == "close_active":
-        return close_current_window()
+        return close_current_window(force=force)
     if action == "close_by_name":
-        return close_window_by_name(name) if name.strip() else "❌ For close_by_name give name (notepad, chrome…)."
+        return (close_window_by_name(name, force=force) if name.strip()
+                else "❌ For close_by_name give name (notepad, chrome…).")
     if action == "show_desktop":
         return show_desktop()
     return "❌ action: minimize | close_active | close_by_name | show_desktop"
@@ -1031,12 +1029,13 @@ def _run_ue_script(script_body: str) -> str:
 # are available only with an active Pixie Pro subscription.
 
 @licensing.requires_pro("UE actor tools")
-def ue_list_actors(query: str = "", class_filter: str = "", limit: int = 40) -> str:
+def ue_list_actors(query: str = "", class_filter: str = "", limit: int = 40, created_by_pixie=False) -> str:
     return run_with_args(
         LIST_ACTORS_SCRIPT,
         query=query,
         class_filter=class_filter,
         limit=max(1, min(limit, 100)),
+        created_only=_truthy(created_by_pixie),
     )
 
 # NOTE: ue_list_actors no longer uses LIST_ACTORS_SCRIPT.format().
@@ -1152,8 +1151,27 @@ def ue_api_lookup(query: str, limit: int = 12) -> str:
     return ue_python_guard.api_lookup(query, limit)
 
 
+# Model turns (turn_complete from Gemini): 'отмени последнее' was answered with TWO ue_undo calls in one reply (UE 5.6
+# run D4, again after a prompt rule), and the second one silently removed the user's earlier step.
+_MODEL_TURN = {"n": 0, "undo_turn": -1}
+
+
 @licensing.requires_pro("UE tools")
 def ue_undo_tool(action: str = "undo", steps=1) -> str:
+    act = str(action or "undo").strip().lower()
+    try:
+        many = int(steps or 1) > 1
+    except (TypeError, ValueError):
+        many = False
+    if act == "undo" and not many:
+        if _MODEL_TURN["undo_turn"] == _MODEL_TURN["n"]:
+            return ("❌ Not run: you already undid one command in this reply, and one 'отмени' is ONE undo. A second "
+                    "call would remove the user's earlier step. If the user wants more undone, they will say so "
+                    "(then pass steps=N once).")
+        result = ue_undo.ue_undo_tool(action, steps)
+        if str(result).startswith("✅"):
+            _MODEL_TURN["undo_turn"] = _MODEL_TURN["n"]
+        return result
     return ue_undo.ue_undo_tool(action, steps)
 
 async def execute_unreal_python(script_code: str) -> str:
@@ -1294,6 +1312,9 @@ def manage_file(action: str, path: str, content: str = "", new_path: str = "") -
                 return "❌ Give new_path for action=rename: the new name or path of the file/folder."
             if not is_path_safe(target): return "❌ Security: access to system folders is denied."
             if not os.path.exists(resolved): return f"❌ No such file or folder: {resolved}"
+            reason = win_apps.protected_folder_reason(resolved)
+            if reason:
+                return f"❌ Refused to rename {resolved}: {reason}."
             if os.path.abspath(target) == os.path.abspath(resolved):
                 return f"❌ The new path is the same as the old one: {resolved}"
             if os.path.exists(target):
@@ -1306,14 +1327,28 @@ def manage_file(action: str, path: str, content: str = "", new_path: str = "") -
         elif action == "delete":
             if not os.path.exists(resolved):
                 return f"❌ No such file or folder: {resolved}"
-            if os.path.isdir(resolved):
-                import shutil as _shutil
-                _shutil.rmtree(resolved)
-                return f"✅ Folder deleted: {resolved}"
-            os.remove(resolved)
-            return f"✅ Deleted: {resolved}"
+            # Was shutil.rmtree / os.remove: permanent, and 'Desktop' or '.' resolved to the whole Desktop/profile.
+            reason = win_apps.protected_folder_reason(resolved)
+            if reason:
+                return f"❌ Refused to delete {resolved}: {reason}. Name the exact file or subfolder inside it."
+            kind = "Folder" if os.path.isdir(resolved) else "File"
+            ok, why = win_apps.send_to_recycle_bin(resolved)
+            if not ok:
+                return f"❌ Nothing was deleted ({resolved}): {why}"
+            return f"✅ {kind} moved to the Recycle Bin (can be restored from there): {resolved}"
         return "❌ action must be write | mkdir | read | list | rename | delete"
     except Exception as e: return f"❌ {action or 'file'} failed for {resolved}: {str(e)}"
+
+def current_time() -> str:
+    """Local date and time of this PC. The model has no clock: it guessed 'почти два часа дня' at 16:45, and
+    `time /t` printed '05:21 PM' that it then misread."""
+    import datetime as _dt
+    now = _dt.datetime.now().astimezone()
+    days = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+    offset = now.strftime("%z")
+    return (f"✅ Local time {now.strftime('%H:%M')} (24-hour), date {now.strftime('%Y-%m-%d')}, "
+            f"{now.strftime('%A')} / {days[now.weekday()]}, UTC{offset[:3]}:{offset[3:]}")
+
 
 TERMINAL_QUICK_TIMEOUT = 5
 
@@ -1413,7 +1448,10 @@ tools_list = [
                 "Open an INSTALLED program (desktop version): finds it like the Start menu does (also Microsoft Store "
                 "apps, desktop shortcuts and programs registered in the registry App Paths, e.g. Chrome/Edge/VLC), "
                 "launches the desktop .exe, waits for its window and makes it active. Use for ANY "
-                "'открой <программу>' request — Discord, Telegram, Steam, Блокнот/Notepad, Калькулятор, Unreal, Photoshop. "
+                "'открой <программу>' request — Discord, Telegram, Steam and its games, Блокнот/Notepad, Калькулятор, "
+                "Unreal (focuses the open editor or starts it with the user's project), Photoshop. It also opens FOLDERS "
+                "in File Explorer: 'Загрузки', 'Документы', 'Рабочий стол', a drive ('диск E') or a folder path — "
+                "'открой папку X' is open_app, never manage_file list. "
                 "Pass the program's real name, preferably as it is spelled by its maker ('Discord', 'Telegram', 'Notepad'). "
                 "If it says the program is not installed, tell the user and ASK before opening a web version. Never "
                 "substitute a website or the browser for a desktop program on your own; a 'web' request uses open_url."
@@ -1485,18 +1523,22 @@ tools_list = [
         types.FunctionDeclaration(
             name="window_control",
             description=(
-                "Windows window control. minimize: minimize the active window; close_active: close the active window "
-                "(taskkill by PID, it will not close the Pixie console); close_by_name: close a window/process by exe name, "
-                "window title or app name, e.g. 'notepad', 'Calculator', 'Блокнот'; it checks that the window really closed "
-                "(❌ = nothing was closed). It kills the WHOLE program: for a browser (chrome, msedge, firefox, yandex, "
-                "opera) only when the user explicitly asked to close the browser — a tab opened with open_url is not a "
-                "reason to kill all their tabs. show_desktop: the desktop (Win+D)."
+                "Windows window control. minimize: minimize the active window; close_active: close the active window; "
+                "close_by_name: close a program's window by exe name, window title or app name, e.g. 'notepad', "
+                "'Calculator', 'Блокнот' (a window you opened with open_app is closed alone, the user's other windows "
+                "stay). It closes politely like the X button and checks the window is gone (❌ = nothing closed; "
+                "⚠️ still open = the program asks whether to save: ask the user). force=true stops the WHOLE program "
+                "without saving — only when the user said 'без сохранения' / 'закрой полностью' or answered the save "
+                "question with 'не сохраняй'. A browser (chrome, msedge, firefox, yandex, opera) only when the user "
+                "explicitly asked to close the browser — a tab opened with open_url is not a reason to close their "
+                "windows. show_desktop: the desktop (Win+D)."
             ),
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
                     "action": types.Schema(type="STRING", format="enum", enum=["minimize", "close_active", "close_by_name", "show_desktop"]),
                     "name": types.Schema(type="STRING", description="For close_by_name: notepad.exe or part of the title"),
+                    "force": types.Schema(type="BOOLEAN", description="Close WITHOUT saving (stops the whole program). Default false."),
                 },
                 required=["action"],
             ),
@@ -1510,6 +1552,7 @@ tools_list = [
                     "query": types.Schema(type="STRING", description="Substring to search in name/label/class"),
                     "class_filter": types.Schema(type="STRING", description="Class filter, e.g. StaticMeshActor"),
                     "limit": types.Schema(type="INTEGER", description="Max count (up to 100)"),
+                    "created_by_pixie": types.Schema(type="BOOLEAN", description="true = only the actors YOU created since Pixie started ('что мы добавили')"),
                 },
             ),
         ),
@@ -1788,11 +1831,11 @@ tools_list = [
         ),
         types.FunctionDeclaration(
             name="ue_delete_actor",
-            description="Delete (destroy) an actor from the level by name/label.",
+            description="Delete (destroy) an actor from the level by name/label. 'Убери всё, что мы добавили / что ты поставила' = all_created_by_pixie=true: deletes EVERY actor you created since Pixie started (also the very first ones) and nothing of the level itself or the user's own.",
             parameters=types.Schema(
                 type="OBJECT",
-                properties={"identifier": types.Schema(type="STRING")},
-                required=["identifier"],
+                properties={"identifier": types.Schema(type="STRING"),
+                            "all_created_by_pixie": types.Schema(type="BOOLEAN", description="true = delete everything you created (identifier is ignored)")},
             ),
         ),
         types.FunctionDeclaration(
@@ -1915,7 +1958,8 @@ tools_list = [
                 required=["action"],
             ),
         ),
-        types.FunctionDeclaration(name="manage_file", description="Read, write, rename, delete, create or list files and folders on disk (UTF-8). action: write (create/overwrite a FILE with content; parent folders are created), mkdir (create a FOLDER — write on a folder path would make a 0-byte file), read, list (folder listing), rename (rename a file or folder to new_path — the old name disappears), delete (delete a file or folder; irreversible). path may be absolute, start with ~ or %USERPROFILE% (e.g. ~/Downloads/plan.txt), or be relative to the user's profile folder (Downloads/plan.txt, Desktop/notes.txt) — the exact folders are in the WINDOWS SECTION below. Use it for ALL text files (never cmd echo for Cyrillic). Never fake a rename by writing the old file again.", parameters=types.Schema(type="OBJECT", properties={"action": types.Schema(type="STRING", description="write | mkdir | read | list | rename | delete"), "path": types.Schema(type="STRING", description="File or folder path (absolute, ~/..., %USERPROFILE%/..., or Downloads/plan.txt)"), "content": types.Schema(type="STRING", description="Only for write: the file content (UTF-8)"), "new_path": types.Schema(type="STRING", description="Only for action=rename: new_path — the new name or path (a bare name stays in the same folder)")}, required=["action", "path"])),
+        types.FunctionDeclaration(name="manage_file", description="Read, write, rename, delete, create or list files and folders on disk (UTF-8). action: write (create/overwrite a FILE with content; parent folders are created), mkdir (create a FOLDER — write on a folder path would make a 0-byte file), read, list (folder listing), rename (rename a file or folder to new_path — the old name disappears), delete (move a file or folder to the Recycle Bin; whole drives, the profile and Desktop/Documents/Downloads themselves are refused; ask the user first before deleting a folder). path may be absolute, start with ~ or %USERPROFILE% (e.g. ~/Downloads/plan.txt), or be relative to the user's profile folder (Downloads/plan.txt, Desktop/notes.txt) — the exact folders are in the WINDOWS SECTION below. Use it for ALL text files (never cmd echo for Cyrillic). Never fake a rename by writing the old file again.", parameters=types.Schema(type="OBJECT", properties={"action": types.Schema(type="STRING", description="write | mkdir | read | list | rename | delete"), "path": types.Schema(type="STRING", description="File or folder path (absolute, ~/..., %USERPROFILE%/..., or Downloads/plan.txt)"), "content": types.Schema(type="STRING", description="Only for write: the file content (UTF-8)"), "new_path": types.Schema(type="STRING", description="Only for action=rename: new_path — the new name or path (a bare name stays in the same folder)")}, required=["action", "path"])),
+        types.FunctionDeclaration(name="current_time", description="The current local time, date and weekday of this PC. Call it for ANY question about the time or date ('который час', 'какое сегодня число') — never guess.", parameters=types.Schema(type="OBJECT", properties={})),
         types.FunctionDeclaration(name="execute_terminal_command", description="Run a command in the Windows system terminal (cmd). Quick CLI commands (dir, echo, git status, python -c) return their output (OEM code page output is decoded automatically). For GUI apps and long CLI tasks it starts them and returns after 5 s without blocking you: a long task keeps running as a background command and its output arrives as a note when it ends. For creating/reading text files use manage_file (cmd echo/PowerShell redirects write cp866 and break Cyrillic); in PowerShell scripts use -Encoding utf8.", parameters=types.Schema(type="OBJECT", properties={"command": types.Schema(type="STRING", description="Command to run in cmd.exe (shell). Give the full path if needed.")}, required=["command"])),
         *ue_blueprint_tools.build_declarations(types),
         *ue_material_tools.build_declarations(types),
@@ -1943,6 +1987,13 @@ def _i(value, default):
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _truthy(value) -> bool:
+    """A model boolean that may arrive as true / "true" / "да" / 1."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "y", "да", "on")
+    return bool(value)
 
 
 # What the user's Unreal looked like at startup (filled in main(); used to brief Claude).
@@ -1999,15 +2050,18 @@ def _build_router() -> ToolRouter:
     r.register("pixie_audio", lambda a: pixie_audio_tool(a.get("action", "status"), a.get("value")), inline)
     r.register("minimize_current_window", lambda a: minimize_current_window(), inline)
     r.register("close_current_window", lambda a: close_current_window(), inline)
-    r.register("close_window_by_name", lambda a: close_window_by_name(a.get("name", "")), inline)
+    r.register("close_window_by_name", lambda a: close_window_by_name(a.get("name", ""), _truthy(a.get("force"))), inline)
     r.register("show_desktop", lambda a: show_desktop(), inline)
-    r.register("window_control", lambda a: window_control(a.get("action", ""), a.get("name", "")), inline)
+    r.register("window_control", lambda a: window_control(a.get("action", ""), a.get("name", ""),
+                                                          _truthy(a.get("force"))), inline)
     r.register("manage_file", lambda a: manage_file(a.get("action", ""), a.get("path", ""), a.get("content", ""),
                                                     str(a.get("new_path") or "")))
+    r.register("current_time", lambda a: current_time(), inline)
     r.register("execute_terminal_command", lambda a: execute_terminal_command(str(a.get("command", ""))))
     r.register("gdd_search", lambda a: gdd.search(a.get("query", ""), _i(a.get("limit"), 3)), inline)
     # Unreal (blocking calls through the bridge: run in worker threads)
-    r.register("ue_list_actors", lambda a: ue_list_actors(a.get("query", ""), a.get("class_filter", ""), _i(a.get("limit"), 40)))
+    r.register("ue_list_actors", lambda a: ue_list_actors(a.get("query", ""), a.get("class_filter", ""), _i(a.get("limit"), 40),
+                                                          a.get("created_by_pixie", False)))
     r.register("ue_find_actors", lambda a: ue_find_actors(a.get("name_part", ""), a.get("label_part", ""), a.get("class_part", "")))
     r.register("ue_get_actor_info", lambda a: ue_get_actor_info(a.get("identifier", ""), a.get("properties", "")))
     r.register("ue_select_actors", lambda a: ue_select_or_focus(a.get("identifiers", ""), a.get("focus", False)))
@@ -2052,7 +2106,7 @@ def _build_router() -> ToolRouter:
                                                          a.get("gap")))
     r.register("ue_add_brush", lambda a: ue_add_brush(a.get("shape", "box"), a.get("location", ""), a.get("rotation", ""),
                                                      a.get("brush_type", "additive"), a.get("params", ""), a.get("label", "")))
-    r.register("ue_delete_actor", lambda a: ue_delete_actor(a.get("identifier", "")))
+    r.register("ue_delete_actor", lambda a: ue_delete_actor(a.get("identifier", ""), _truthy(a.get("all_created_by_pixie"))))
     r.register("ue_duplicate_actor", lambda a: ue_duplicate_actor(a.get("identifier", ""), a.get("offset", ""), a.get("label", "")))
     r.register("ue_save_level", lambda a: ue_save_level(resource_locks.truthy(a.get("save_all", False))))
     r.register("ue_play_in_editor", lambda a: ue_play_in_editor())
@@ -2240,7 +2294,7 @@ def _build_system_instruction() -> str:
         "(after open_app the app is already active). The result names the window the text went into; if it is the wrong window or ❌, fix focus first — do not paste again blindly.\n"
         "- Window switching via `focus_window` (find a window by part of its title and bring it to focus).\n"
         "- Windows: `window_control` — minimize, close_active (the foreground window), close_by_name ('notepad', 'Calculator' — works without focus, the most reliable way to close an app), show_desktop.\n"
-        "  close_by_name kills the WHOLE program. 'закрой всё, что мы открывали' → close only the desktop programs YOU opened with open_app; never call close_by_name on a browser (chrome, msedge, firefox, yandex, opera) after open_url — the user has their own tabs there: say the website was opened in their browser tab and they can close that tab themselves (only close the browser itself if the user explicitly asks to close the browser).\n"
+        "  close_by_name closes politely like the X button (a window YOU opened is closed alone). '⚠️ Still open' means the program asks whether to save: ask the user; 'закрой без сохранения' / 'не сохраняй' → close_by_name with force=true (stops the whole program). Never use force on your own. 'закрой всё, что мы открывали' → close only the desktop programs YOU opened with open_app; never call close_by_name on a browser (chrome, msedge, firefox, yandex, opera) after open_url — the user has their own tabs there: say the website was opened in their browser tab and they can close that tab themselves (only close the browser itself if the user explicitly asks to close the browser).\n"
         "- FILE PATHS: never invent a user name like C:\\Users\\username. Use the exact folders from WINDOWS SYSTEM below, "
         "~ or %USERPROFILE%, or a path relative to the profile like Downloads/plan.txt (manage_file resolves it).\n"
         "- TEXT FILES: create/read them with `manage_file` (UTF-8). Do not use cmd echo or PowerShell > redirects for Cyrillic "
@@ -2321,9 +2375,9 @@ def _build_system_instruction() -> str:
         "   - A LIST IS NOT A CHECK: to say 'ничего не висит и не провалилось' call ue_get_actor_info for the actors you\n"
         "     built and read bottom_z / gap_to_surface / floating_above_surface / sunk_into_surface — ue_list_actors alone\n"
         "     proves nothing (do not report a geometry check you did not run).\n"
-        "   - 'убери всё, что мы добавляли' includes the VERY FIRST objects you made in this conversation (the first cube,\n"
-        "     table, light), not only the last ones: list the actors you created across the whole conversation, delete each,\n"
-        "     then call ue_list_actors once more and confirm none of them is left before replying.\n"
+        "   - 'убери всё, что мы добавляли' = ONE call ue_delete_actor all_created_by_pixie=true (it finds every actor you\n"
+        "     created, also the very first ones, and reports left_created_by_pixie). 'Что мы добавили?' = ue_list_actors\n"
+        "     created_by_pixie=true. To keep some of them ('убери всё, кроме героя') list them that way and delete one by one.\n"
         "   - Creating a FOLDER: manage_file action=mkdir (action=write on a folder path makes a 0-byte file, not a folder).\n"
         "   - NEVER CLAIM WHAT YOU DID NOT RUN: if no tool returned ✅ in this turn, nothing was created or changed —\n"
         "     call the tool (ue_spawn_actor / ue_bp_variables / ue_material_edit / manage_file …) before saying it is done.\n"
@@ -2340,8 +2394,7 @@ def _build_system_instruction() -> str:
         "   - A VERIFICATION QUESTION ('ты уверена?', 'точно?', 'готово?', 'проверил?') needs a check in THIS turn: call\n"
         "     ue_get_actor_info (geometry) or ue_list_actors (what is on the level) and answer from its reply; never say\n"
         "     'абсолютно / всё готово' with zero tool calls.\n"
-        "   - TIME AND DATE are never guessed: run `time /t` or `date /t` (or `Get-Date`) with execute_terminal_command and\n"
-        "     say its output.\n"
+        "   - TIME AND DATE are never guessed: call current_time and say its answer.\n"
         "   - MISSING THING THE USER NAMED (a sphere, a room, a door): do not refuse — create it from basic shapes\n"
         "     (ue_spawn_actor sphere/cube/...) and continue the wish.\n"
         "   - A STRUCTURE NEEDS REAL SIZE: one default 100 cm cube is not a bridge, corridor or road — scale it\n"
@@ -2842,6 +2895,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         _PLAYBACK_STATE["turn_playing"] = False
                         # The user's next command is a new group for "undo the last one".
                         journal.end_turn()
+                        _MODEL_TURN["n"] += 1
 
                     if response.server_content and response.server_content.model_turn:
                         _PLAYBACK_STATE["generating"] = not getattr(response.server_content, "turn_complete", False)

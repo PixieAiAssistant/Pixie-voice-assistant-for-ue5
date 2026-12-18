@@ -296,7 +296,9 @@ class OpenWindowTest(unittest.TestCase):
         def popen(cmd, **kwargs):
             calls.append((cmd, kwargs))
 
-        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaSECRET", "ANTHROPIC_API_KEY": "sk-live"}):
+        # Hermetic: a developer's real pixie_mcp_console.json next to the agent must not leak into the command.
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaSECRET", "ANTHROPIC_API_KEY": "sk-live"}), \
+                mock.patch.object(ca, "console_mcp_path", return_value=folder / "no_console_mcp.json"):
             ok = ca.open_claude_window({"claude_cli_path": str(self.cli), "ue_project_path": str(folder)},
                                        popen=popen)
         self.assertTrue(ok)

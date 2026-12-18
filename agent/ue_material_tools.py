@@ -213,7 +213,46 @@ def _mel_expressions(material):
         for src in (sources or []):
             if src is not None:
                 stack.append(src)
+    _add_unwired_expressions(material, nodes, seen)
     return nodes
+
+
+_COMMON_EXPR = ("VectorParameter", "ScalarParameter", "Constant", "Constant3Vector", "Constant4Vector",
+                "Constant2Vector", "TextureSampleParameter2D", "TextureSample", "TextureCoordinate", "Multiply",
+                "Add", "Subtract", "Divide", "LinearInterpolate", "OneMinus", "Power", "Fresnel", "Time", "Panner",
+                "ComponentMask", "AppendVector", "StaticSwitchParameter", "Clamp", "Saturate", "Desaturation")
+
+
+def _add_unwired_expressions(material, nodes, seen):
+    """The walk from the outputs cannot see a node that is not wired to an output yet (a parameter created in one
+    ue_material_edit call and connected in the next one was 'unknown node', and the read under-counted, so the model
+    created duplicates it could never remove). Expressions are sub-objects of the material named
+    MaterialExpression<Class>_<N>: find them by name until the engine's own node count is reached."""
+    try:
+        total = int(MEL.get_num_material_expressions(material))
+    except Exception:
+        return
+    if total <= len(nodes):
+        return
+    classes = list(_COMMON_EXPR) + sorted(c for c in _expr_classes() if c not in _COMMON_EXPR)
+    for short in classes:
+        misses, index = 0, 0
+        while misses < 3 and index < 200:
+            obj = unreal.find_object(material, "MaterialExpression%s_%d" % (short, index))
+            index += 1
+            if obj is None:
+                misses += 1
+                continue
+            misses = 0
+            try:
+                key = obj.get_path_name()
+            except Exception:
+                key = obj.get_name()
+            if key not in seen and isinstance(obj, unreal.MaterialExpression):
+                seen.add(key)
+                nodes.append(obj)
+        if len(nodes) >= total:
+            return
 
 
 def _mel_output_names(expr):
@@ -683,7 +722,7 @@ ASSIGN_SCRIPT += r'''
                     try:
                         has = False
                         if isinstance(c, unreal.SkeletalMeshComponent):
-                            has = c.get_editor_property("skeletal_mesh_asset") is not None
+                            has = _pixie_skel_mesh(c) is not None
                         elif isinstance(c, unreal.StaticMeshComponent):
                             has = c.get_editor_property("static_mesh") is not None
                         if has:

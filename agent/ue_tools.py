@@ -106,9 +106,10 @@ def _pixie_asset_class(path):
         if data:
             d = data[0]
             acp = getattr(d, "asset_class_path", None)
-            if acp is not None and getattr(acp, "asset_name", None) is not None:
+            if acp is not None and getattr(acp, "asset_name", None) is not None and str(acp.asset_name):
                 return str(acp.asset_name)
-            return str(getattr(d, "asset_class", "") or "")
+            if str(getattr(d, "asset_class", "") or ""):
+                return str(d.asset_class)
     except Exception:
         pass
     try:
@@ -708,7 +709,7 @@ else:
                 if _mc is not None:
                     _mc.modify()
                     if isinstance(mesh, unreal.SkeletalMesh):
-                        _mc.set_skeletal_mesh_asset(mesh) if hasattr(_mc, "set_skeletal_mesh_asset") else _mc.set_editor_property("skeletal_mesh_asset", mesh)
+                        _pixie_set_skel_mesh(_mc, mesh)
                     else:
                         _mc.set_static_mesh(mesh)
             _label_to_set = label.strip() if label else ""
@@ -722,6 +723,7 @@ else:
                     actor.set_actor_label(_final_label)
                 except Exception:
                     pass
+            _pixie_mark_created(actor)
             _result = {"spawned": True}
             if _label_adjusted_from:
                 _result["label_adjusted_from"] = _label_adjusted_from
@@ -759,7 +761,7 @@ else:
                 if len(_skel) > 1 and any(c.get_editor_property("only_owner_see") for c in _skel):
                     _result["note"] = ("First-person character: in the editor its first-person and third-person bodies "
                                        "overlap (in Play it is one body). For a human/NPC figure spawn class_path=human.")
-                if _skel and all(c.get_editor_property("skeletal_mesh_asset") is None for c in _skel):
+                if _skel and all(_pixie_skel_mesh(c) is None for c in _skel):
                     _result["warning"] = ("The spawned actor has NO skeletal mesh, so it is INVISIBLE in the level. "
                                           "Assign one first: ue_set_blueprint_property(component_name='CharacterMesh0', "
                                           "property_name='skeletal_mesh_asset', value='/Game/.../SKM_Name'), or create the "
@@ -800,9 +802,26 @@ else:
 """
 
 DELETE_ACTOR_SCRIPT = r"""
-_amb = _pixie_ambiguous(identifier)
-actor = None if _amb else _find_actor(identifier)
-if _amb:
+_all_created = bool(globals().get("all_created"))
+_amb = None if _all_created else _pixie_ambiguous(identifier)
+actor = None if (_amb or _all_created) else _find_actor(identifier)
+if _all_created:
+    subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    _mine = [a for a in subsystem.get_all_level_actors() if _pixie_created_here(a)]
+    _gone, _failed = [], []
+    for a in _mine:
+        _lbl = _safe_label(a) or a.get_name()
+        (_gone if subsystem.destroy_actor(a) else _failed).append(_lbl)
+    _left = [_safe_label(a) or a.get_name() for a in subsystem.get_all_level_actors() if _pixie_created_here(a)]
+    _res = {"deleted_count": len(_gone), "deleted": _gone, "left_created_by_pixie": _left,
+            "note": "every actor Pixie created since it was started (also the first ones); actors of the level "
+                    "itself and the user's own were not touched"}
+    if _failed:
+        _res["error"] = "Unreal refused to delete: " + ", ".join(_failed)
+    elif not _gone:
+        _res["note"] = "Pixie has not created any actor on this level since it was started: nothing to delete"
+    _output(_res)
+elif _amb:
     _output(_pixie_ambiguous_error(identifier, _amb))
 elif not actor:
     _output(_pixie_not_found(identifier))
@@ -833,6 +852,7 @@ else:
     if not dup:
         _output({"error": "Could not duplicate the actor", "identifier": identifier})
     else:
+        _pixie_mark_created(dup)
         if label:
             try:
                 dup.set_actor_label(label)
@@ -1337,10 +1357,12 @@ def ue_spawn_actor(class_path: str, location: str = "", rotation: str = "", labe
 
 
 @licensing.requires_pro("UE actor tools")
-def ue_delete_actor(identifier: str) -> str:
+def ue_delete_actor(identifier: str, all_created_by_pixie=False) -> str:
+    if truthy(all_created_by_pixie):
+        return _run(pie_guarded(DELETE_ACTOR_SCRIPT), identifier="", all_created=True)
     if not identifier.strip():
         return "❌ Give the identifier of the actor to delete."
-    return _run(pie_guarded(DELETE_ACTOR_SCRIPT), identifier=identifier.strip())
+    return _run(pie_guarded(DELETE_ACTOR_SCRIPT), identifier=identifier.strip(), all_created=False)
 
 
 @licensing.requires_pro("UE actor tools")
@@ -1410,6 +1432,11 @@ else:
         _output({"error": res.get("error", "brush_add failed"), "hints": res.get("hints", [])})
     else:
         res.pop("ok", None)
+        for _key in ("name", "actor", "label"):
+            _brush = _find_actor(str(res.get(_key) or "")) if res.get(_key) else None
+            if _brush is not None:
+                _pixie_mark_created(_brush)
+                break
         if str(brush_type or "").strip().lower() == "subtractive":
             res["warning"] = ("A subtractive BSP brush only cuts other BSP/Geometry brushes. Walls and floors made with "
                               "ue_spawn_actor (StaticMeshActors) are NOT cut: there will be no opening in them. To make a "

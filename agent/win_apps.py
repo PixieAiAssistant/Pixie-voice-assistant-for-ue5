@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -269,19 +270,82 @@ def _variants(text: str) -> set[str]:
     return {v for v in (base, base.translate(_TRANSLIT)) if v}
 
 
+_WEB_SCHEME = re.compile(r"^(https?|ftp)://", re.IGNORECASE)
+# Start-menu entries that are documents (help pages, release notes, web links): launching them opens the browser.
+_DOC_EXT = (".htm", ".html", ".url", ".pdf", ".chm", ".txt", ".md", ".rtf")
+
+
+def _classify(entry: dict) -> dict:
+    """Mark what an entry really launches.
+    Only http(s) links and documents are 'web' (they open in the browser). Other URL schemes are programs:
+    Steam lists every installed game in the Start menu as steam://rungameid/<id>, Epic/Ubisoft/Battle.net use their
+    own schemes too — these used to be flagged as websites and skipped, so 'открой доту' answered 'not installed'
+    and the model offered (or silently opened) a browser."""
+    ref = str(entry.get("app_id") or entry.get("target") or "")
+    low = ref.lower()
+    if _WEB_SCHEME.match(ref):
+        entry["web"] = True
+    elif re.match(r"^[a-z][a-z0-9+.-]{1,}://", ref, re.IGNORECASE):
+        entry["protocol"] = True
+    elif low.endswith(_DOC_EXT):
+        entry["web"] = True
+    return entry
+
+
+def _read_url_file(path: Path) -> str:
+    """The URL= line of an Internet Shortcut (.url): Steam/Epic desktop game shortcuts are .url files."""
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.strip().lower().startswith("url="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
 def _shortcut_apps() -> list[dict]:
-    """Desktop shortcuts (some programs live only there, not in the Start menu)."""
+    """Desktop shortcuts (some programs live only there, not in the Start menu), including .url game shortcuts."""
     apps = []
     dirs = [Path(os.environ.get("USERPROFILE", "")) / "Desktop",
             Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Desktop",
             Path(os.environ.get("OneDrive", "~")) / "Desktop"]
+    seen: set[str] = set()
     for folder in dirs:
+        try:
+            key = str(folder.resolve()).lower()
+        except OSError:
+            key = str(folder).lower()
+        if key in seen:
+            continue
+        seen.add(key)
         try:
             for item in folder.glob("*.lnk"):
                 apps.append({"name": item.stem, "target": str(item)})
+            for item in folder.glob("*.url"):
+                url = _read_url_file(item)
+                if url:
+                    apps.append(_classify({"name": item.stem, "target": url}))
         except Exception:
             continue
     return apps
+
+
+# System programs that exist on every Windows, launched by their command — the Start menu shows them under
+# localized names («Проводник», «Параметры», «Диспетчер задач»), and 'explorer' used to match the
+# 'Internet Explorer' folder of IEXPLORE.EXE (which opens Edge, i.e. a browser) instead of File Explorer.
+_BUILTINS: tuple[dict, ...] = (
+    {"name": "File Explorer", "target": "explorer.exe"},
+    {"name": "This PC", "target": "explorer.exe", "args": "shell:MyComputerFolder"},
+    {"name": "Recycle Bin", "target": "explorer.exe", "args": "shell:RecycleBinFolder"},
+    {"name": "Settings", "target": "ms-settings:"},
+    {"name": "Task Manager", "target": "taskmgr.exe"},
+    {"name": "Command Prompt", "target": "cmd.exe"},
+    {"name": "Control Panel", "target": "control.exe"},
+    {"name": "Registry Editor", "target": "regedit.exe"},
+    {"name": "Calculator", "target": "calc.exe"},
+    {"name": "Notepad", "target": "notepad.exe"},
+    {"name": "Paint", "target": "mspaint.exe"},
+)
 
 
 # Friendly names for programs registered only in the registry (no Start-menu entry to read the name from).
@@ -374,14 +438,12 @@ def installed_apps(refresh: bool = False) -> list[dict]:
         for item in data:
             name, app_id = item.get("Name") or "", item.get("AppID") or ""
             if name and app_id:
-                entry = {"name": name, "app_id": app_id}
-                if re.match(r"^[a-z][a-z0-9+.-]*://", app_id, re.IGNORECASE):
-                    entry["web"] = True   # a Start-menu website entry, not a program
-                apps.append(entry)
+                apps.append(_classify({"name": name, "app_id": app_id}))
     except Exception as exc:
         logger.warning("Get-StartApps failed: %s", exc)
     apps.extend(_shortcut_apps())
     apps.extend(_registry_app_paths())
+    apps.extend(dict(b, builtin=True) for b in _BUILTINS)
     _apps_cache.update(time=time.time(), apps=apps)
     return apps
 
@@ -391,12 +453,35 @@ _NOISE = ("uninstall", "удал", "readme", "help", "справк", "website", 
 
 # Common ways users/models name programs (including Russian), mapped to the real installed-app names.
 _ALIASES: dict[str, tuple[str, ...]] = {
-    "проводник": ("File Explorer", "explorer"), "provodnik": ("File Explorer", "explorer"),
-    "explorer": ("File Explorer", "explorer"),
-    "настройки": ("Settings",), "параметры": ("Settings",), "nastroyki": ("Settings",),
-    "диспетчер задач": ("Task Manager",), "task manager": ("Task Manager",), "taskmgr": ("Task Manager",),
-    "командная строка": ("Command Prompt",), "cmd": ("Command Prompt",), "command prompt": ("Command Prompt",),
-    "терминал": ("Terminal",), "terminal": ("Terminal",),
+    # System programs: the English name, the Russian Start-menu name and the built-in launcher (_BUILTINS).
+    "проводник": ("File Explorer", "Проводник"), "provodnik": ("File Explorer", "Проводник"),
+    "explorer": ("File Explorer", "Проводник"), "file explorer": ("File Explorer", "Проводник"),
+    "файлы": ("File Explorer", "Проводник"), "папки": ("File Explorer", "Проводник"),
+    "этот компьютер": ("This PC", "Этот компьютер"), "мой компьютер": ("This PC", "Этот компьютер"),
+    "компьютер": ("This PC", "Этот компьютер"), "this pc": ("This PC",), "my computer": ("This PC",),
+    "корзина": ("Recycle Bin", "Корзина"), "recycle bin": ("Recycle Bin", "Корзина"),
+    "настройки": ("Settings", "Настройки", "Параметры"), "параметры": ("Settings", "Настройки", "Параметры"),
+    "nastroyki": ("Settings", "Настройки"), "settings": ("Settings", "Настройки", "Параметры"),
+    "параметры windows": ("Settings", "Настройки", "Параметры"), "настройки windows": ("Settings", "Настройки"),
+    "диспетчер задач": ("Task Manager", "Диспетчер задач"), "task manager": ("Task Manager", "Диспетчер задач"),
+    "taskmgr": ("Task Manager", "Диспетчер задач"), "диспетчер": ("Task Manager", "Диспетчер задач"),
+    "командная строка": ("Command Prompt", "Командная строка"), "cmd": ("Command Prompt", "Командная строка"),
+    "command prompt": ("Command Prompt", "Командная строка"), "консоль": ("Command Prompt", "Командная строка"),
+    "панель управления": ("Control Panel", "Панель управления"), "control panel": ("Control Panel",),
+    "редактор реестра": ("Registry Editor", "Редактор реестра"), "regedit": ("Registry Editor", "Редактор реестра"),
+    "реестр": ("Registry Editor", "Редактор реестра"),
+    "calc": ("Calculator", "Калькулятор"), "калк": ("Calculator", "Калькулятор"),
+    "пэйнт": ("Paint",), "пейнт": ("Paint",), "паинт": ("Paint",), "paint": ("Paint",), "mspaint": ("Paint",),
+    "почта": ("Outlook", "Почта", "Mail"), "mail": ("Outlook", "Почта", "Mail"),
+    "магазин": ("Microsoft Store",), "store": ("Microsoft Store",), "microsoft store": ("Microsoft Store",),
+    "магазин приложений": ("Microsoft Store",),
+    "часы": ("Часы", "Clock", "Alarms & Clock"), "будильник": ("Часы", "Clock", "Alarms & Clock"),
+    "таймер": ("Часы", "Clock", "Alarms & Clock"), "clock": ("Clock", "Часы", "Alarms & Clock"),
+    "скриншот": ("Snipping Tool", "Ножницы"), "снимок экрана": ("Snipping Tool", "Ножницы"),
+    "камера": ("Camera", "Камера"), "camera": ("Camera", "Камера"),
+    "медиаплеер": ("Media Player", "Медиаплеер"), "media player": ("Media Player", "Медиаплеер"),
+    "терминал": ("Terminal", "Терминал", "Windows Terminal"), "terminal": ("Terminal", "Терминал", "Windows Terminal"),
+    "windows terminal": ("Terminal", "Терминал", "Windows Terminal"),
     "vs code": ("Visual Studio Code", "Visual Studio Code"), "vscode": ("Visual Studio Code",),
     "вс код": ("Visual Studio Code",), "vs code insiders": ("Visual Studio Code Insiders",),
     "хром": ("Google Chrome", "Chrome", "chrome"), "chrome": ("Google Chrome", "Chrome", "chrome"),
@@ -412,11 +497,13 @@ _ALIASES: dict[str, tuple[str, ...]] = {
     "тг": ("Telegram", "Telegram Desktop"),
     "дискорд": ("Discord",), "discord": ("Discord",),
     "стим": ("Steam",), "steam": ("Steam",),
+    "танки": ("World of Tanks",), "вот": ("World of Tanks",), "wot": ("World of Tanks",),
+    "world of tanks": ("World of Tanks",), "мир танков": ("Мир танков", "World of Tanks"),
     "блокнот": ("Notepad", "Блокнот"), "notepad": ("Notepad", "Блокнот"),
     "калькулятор": ("Calculator", "Калькулятор"), "calculator": ("Calculator", "Калькулятор"),
     "ножницы": ("Snipping Tool", "ScreenSketch"), "snipping tool": ("Snipping Tool", "ScreenSketch"),
-    "фотографии": ("Photos",), "photos": ("Photos",),
-    "погода": ("Weather",), "weather": ("Weather",),
+    "фотографии": ("Photos", "Фотографии"), "фото": ("Photos", "Фотографии"), "photos": ("Photos", "Фотографии"),
+    "погода": ("Weather", "Погода"), "weather": ("Weather", "Погода"),
     "панель управления": ("Control Panel",), "control panel": ("Control Panel",),
     "ворд": ("Microsoft Word", "Word"), "word": ("Microsoft Word", "Word"),
     "эксель": ("Microsoft Excel", "Excel"), "excel": ("Microsoft Excel", "Excel"),
@@ -472,47 +559,122 @@ def _token_forms(text: str) -> set[str]:
     return out
 
 
+# Words that name a KIND of program, not which one: 'task manager' matched 'Debuggable Package Manager' by
+# 'manager', 'ножницы' (Snipping Tool) matched 'AMD Bug Report Tool' by 'tool'. They count only as part of the
+# whole name, never as a lone matching word.
+_GENERIC_WORDS = {"tool", "tools", "manager", "player", "center", "centre", "prompt", "command", "app", "apps",
+                  "launcher", "edition", "client", "help", "native", "cross", "package", "packaging", "for", "the",
+                  "and", "of", "new", "classic", "legacy", "x86", "x64", "software", "kit", "development", "sdk",
+                  "documentation", "samples", "sample", "uwp", "preview", "beta", "setup", "installer", "service",
+                  "services", "editor", "viewer", "monitor", "settings", "options", "version", "free", "pro",
+                  "plus", "лаунчер", "редактор", "средство", "просмотр", "монитор", "служба", "службы",
+                  "инструменты", "управление", "версия", "для"}
+
+
+def _skeleton(text: str) -> str:
+    """A rough phonetic key: transliterate, unify the letters that sound alike in English and Russian spelling,
+    drop vowels. «зум» == zoom, «клод» == Claude, «иксбокс» == Xbox, «павер поинт» == PowerPoint,
+    «вижуал студио» == Visual Studio, «фейсит» == FACEIT, «танки» == Tanks."""
+    s = _norm(text).translate(_TRANSLIT)
+    for a, b in (("sch", "sh"), ("tch", "ch"), ("wh", "v"), ("ph", "f"), ("ck", "k"), ("qu", "kv"), ("th", "t"),
+                 ("kh", "h"), ("ch", "h"), ("zh", "z"), ("ts", "s"), ("tz", "s"), ("x", "ks"), ("q", "k"),
+                 ("w", "v"), ("j", "dz"), ("y", "i")):
+        s = s.replace(a, b)
+    s = re.sub(r"c(?=[eiy])", "s", s).replace("c", "k").replace("z", "s")
+    s = re.sub(r"(.)\1+", r"\1", s)                      # doubled letters: Terraria == Терария
+    s = re.sub(r"[aeiou0-9]", "", s)
+    if len(s) > 3 and s.endswith("s"):
+        s = s[:-1]                                         # plural: tanks == танки
+    return s
+
+
+def _skeleton_score(query: str, name: str) -> float:
+    """Fallback for a program name said in the other alphabet ('зум', 'эпик геймс', 'вижуал студио')."""
+    q = _skeleton(query)
+    if len(q) < 2 or len(_norm(query)) < 3:
+        return 0.0
+    toks = _tokens(name)
+    wholes = {_skeleton("".join(toks)), _skeleton("".join(t for t in toks if t not in _VENDOR_WORDS))}
+    best = 0.0
+    for w in wholes:
+        if len(q) >= 3 and q == w:
+            best = max(best, 0.8)
+        elif len(q) >= 4 and w.startswith(q):
+            best = max(best, 0.78)
+    for i, tok in enumerate(toks):
+        if tok in _GENERIC_WORDS:
+            continue
+        t = _skeleton(tok)
+        # Any word for a 4+ letter key; a short key only for the FIRST word ('зум' -> Zoom Workplace): 'эксель'
+        # (ksl) must not open 'Solitaire & Casual Games' by its third word when Excel is not installed.
+        if t == q and (len(q) >= 4 or i == 0):
+            best = max(best, 0.78)
+    return best
+
+
 def _name_score(q_variants: set[str], name: str) -> float:
     best = 0.0
     forms = _forms(name)
-    tokens = _token_forms(name)
+    tokens = _token_forms(name) - _GENERIC_WORDS
     for q in q_variants:
         if not q:
             continue
         for n in forms:
             if q == n:
                 score = 1.0
-            elif n.startswith(q) or q.startswith(n):
-                score = 0.93
-            elif q in n:
+            elif len(q) >= 3 and n.startswith(q):
+                score = 0.93                                   # 'калк' -> Калькулятор, 'fire' -> Firefox
+            elif len(n) >= 3 and q.startswith(n) and len(n) >= 0.6 * len(q):
+                score = 0.93                                   # 'steam client' -> Steam (not 'дискорд' -> 'Диск…')
+            elif len(q) >= 4 and q in n:
                 score = 0.86
-            else:
+            elif min(len(q), len(n)) >= 6:
                 ratio = difflib.SequenceMatcher(None, q, n).ratio()
-                score = ratio * 0.9 if ratio >= 0.86 else 0.0   # near-typos only
+                score = ratio * 0.9 if ratio >= 0.86 else 0.0   # near-typos of a long name only
+            else:
+                score = 0.0
             best = max(best, score)
         for tok in tokens:
+            if len(tok) < 2:
+                continue
             if q == tok:
                 score = 0.95
-            elif len(q) >= 4 and len(tok) >= 4 and (tok.startswith(q) or q.startswith(tok)):
+            elif len(q) >= 4 and len(tok) >= 4 and tok.startswith(q):
+                score = 0.9
+            elif len(tok) >= 4 and q.startswith(tok) and len(tok) >= 0.75 * len(q):
                 score = 0.9
             elif len(q) >= 4 and len(tok) >= 5 and q in tok:
                 score = 0.84
-            elif len(q) >= 4 and len(tok) >= 4:
+            elif min(len(q), len(tok)) >= 6:
                 ratio = difflib.SequenceMatcher(None, q, tok).ratio()
-                score = ratio * 0.9 if ratio >= 0.88 else 0.0
+                score = ratio * 0.9 if ratio >= 0.88 else 0.0   # 'word' no longer matches 'world' (short words)
             else:
                 score = 0.0
             best = max(best, score)
     return best
 
 
+def _id_pieces(app: dict) -> list[str]:
+    """English words hidden in the app ID / exe (localized «Блокнот» is Microsoft.WindowsNotepad!App).
+    For a file path only the file name counts: folder names matched by accident ('explorer' hit the
+    'Internet Explorer' folder of IEXPLORE.EXE)."""
+    ref = str(app.get("app_id") or app.get("target") or "")
+    if not ref or app.get("protocol"):
+        return []
+    if "\\" in ref or "/" in ref:
+        ref = re.split(r"[\\/]", ref)[-1]
+        ref = re.sub(r"\.(exe|lnk|msc)$", "", ref, flags=re.IGNORECASE)
+    return [p for p in (_norm(x) for x in re.split(r"[!_.\s]+", ref)) if p]
+
+
 def match_apps(query: str, apps: list[dict] | None = None) -> list[tuple[float, dict]]:
     apps = installed_apps() if apps is None else apps
     q_variants = set(_variants(query))
-    for target in _alias_targets(query):
+    alias_names = _alias_targets(query)
+    for target in alias_names:
+        # Whole names only: the separate words of an alias target ('Visual', 'Tool') matched unrelated programs.
         q_variants |= _variants(target)
         q_variants |= _forms(target)
-        q_variants |= _token_forms(target)
     noisy_query = any(n in query.lower() for n in _NOISE)
     scored = []
     for app in apps:
@@ -520,26 +682,32 @@ def match_apps(query: str, apps: list[dict] | None = None) -> list[tuple[float, 
         if not noisy_query and any(n in name.lower() for n in _NOISE):
             continue
         if app.get("web") and not noisy_query:
-            continue   # a website shortcut in the Start menu is never "the installed program"
+            continue   # a website / help page in the Start menu is never "the installed program"
         best = _name_score(q_variants, name)
-        # System programs have localized names («Блокнот» in Russian Windows), but the model often calls them
-        # by English names ("notepad"): the app ID / exe path contains the English name.
-        for piece in re.split(r"[\\/!_.\s]+", app.get("app_id", "") or app.get("target", "")):
-            piece = _norm(piece)
+        for piece in _id_pieces(app):
             if len(piece) >= 4 and piece not in ("microsoft", "windows", "program", "files", "app", "exe", "lnk"):
                 for q in q_variants:
                     if q == piece or (len(q) >= 5 and q in piece):
                         best = max(best, 0.88)
+        if best < 0.8:
+            for spoken in [query, *alias_names]:
+                best = max(best, _skeleton_score(spoken, name))
         if best >= 0.5:
-            scored.append((best - len(name) * 0.0005, app))   # tie-break: the shorter name
+            # tie-break: a real installed entry beats the built-in launcher of the same program, then the shorter name
+            scored.append((best - len(name) * 0.0005 - (0.001 if app.get("builtin") else 0.0), app))
     scored.sort(key=lambda t: -t[0])
     return scored
 
 
 def _launch(app: dict) -> None:
-    if app.get("app_id"):
-        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app['app_id']}"],
+    ref = app.get("app_id") or ""
+    if app.get("protocol"):
+        os.startfile(ref or app["target"])  # noqa: S606 — steam://rungameid/..., the launcher starts the game
+    elif ref:
+        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{ref}"],
                          creationflags=subprocess.CREATE_NO_WINDOW)
+    elif app.get("args"):
+        subprocess.Popen([app["target"], app["args"]], creationflags=subprocess.CREATE_NO_WINDOW)
     else:
         os.startfile(app["target"])  # noqa: S606 — a shortcut the user has on their own desktop
 
@@ -563,6 +731,91 @@ def _wait_window(before: set[int], name: str, timeout: float = 12.0) -> tuple[in
     return None
 
 
+_UNREAL_WORDS = re.compile(r"^(ue|ue4|ue5|уе|уе5|unreal|unrealengine|unrealengine5|unrealeditor|unreal5|анрил|анреал|"
+                           r"унреал|анрилэнджин|анрилэнжин|анрилдвижок|анрилредактор|движок|движокунреал|"
+                           r"движоканрил|редакторанрил|редакторunreal|редактордвижка)$")
+
+
+def _is_unreal_query(name: str) -> bool:
+    return bool(_UNREAL_WORDS.match(_norm(name)))
+
+
+def _unreal_window() -> tuple[int, str] | None:
+    for hwnd, title in top_windows():
+        pid = window_pid(hwnd)
+        exe = (_exe(pid) if pid else "").lower()
+        if exe.startswith("unrealeditor") and "unreal editor" in title.lower():
+            return hwnd, title
+    return None
+
+
+def _open_unreal() -> str:
+    """'открой анрил': Unreal Engine has no Start-menu entry (the Launcher installs it without one), so the name was
+    'not installed' and the model looked for it on the web. Focus the running editor, or start the editor of the
+    selected UE version with the user's project from Pixie's settings. '' = nothing to launch (fall back)."""
+    hit = _unreal_window()
+    if hit:
+        hwnd, title = hit
+        _remember_window("Unreal Editor", hwnd, title)
+        if force_foreground(hwnd):
+            return f"✅ The Unreal editor is already open, active window «{title}»."
+        return f"✅ The Unreal editor is already open («{title}»), but Windows did not let it become active."
+    try:
+        import ue_versions
+        from config_loader import load_config
+        cfg = load_config()
+        project = ue_versions.find_uproject(cfg.get("ue_project_path"))
+        # The project's own engine first: opening it in another version would start a project conversion.
+        version = ue_versions.project_engine_version(project) or ue_versions.selected_version(cfg)
+        engine = ue_versions.installed_engines(cfg).get(version)
+    except Exception as exc:
+        logger.warning("open_app unreal: %s", exc)
+        return ""
+    editor = Path(engine) / "Engine" / "Binaries" / "Win64" / "UnrealEditor.exe" if engine else None
+    if not editor or not editor.is_file():
+        return ""
+    before = {hwnd for hwnd, _ in top_windows()}
+    try:
+        subprocess.Popen([str(editor)] + ([str(project)] if project else []),
+                         creationflags=subprocess.CREATE_NO_WINDOW)
+    except OSError as exc:
+        return f"❌ Could not start the Unreal editor ({editor}): {exc}"
+    what = f"project «{project.stem}»" if project else "the Project Browser (no project is set in Pixie's settings)"
+    hit = _wait_window(before, "Unreal Editor", timeout=8.0)
+    if hit:
+        _remember_window("Unreal Editor", hit[0], hit[1])
+    return (f"✅ Started Unreal Editor {version} with {what}. The editor takes a minute or two to load — "
+            "Unreal tools work once it is open.")
+
+
+_SHELL_FOLDERS = {
+    "загрузки": "shell:Downloads", "downloads": "shell:Downloads", "закачки": "shell:Downloads",
+    "документы": "shell:Personal", "мои документы": "shell:Personal", "documents": "shell:Personal",
+    "рабочий стол": "shell:Desktop", "desktop": "shell:Desktop",
+    "изображения": "shell:My Pictures", "картинки": "shell:My Pictures", "pictures": "shell:My Pictures",
+}
+_CYR_DRIVE = {"с": "C", "д": "D", "е": "E", "ф": "F", "г": "G", "а": "A", "б": "B", "х": "H"}
+
+
+def _folder_target(name: str) -> tuple[str, str] | None:
+    """(explorer argument, shown name) when 'open X' means a FOLDER: Downloads/Documents/Desktop, a drive
+    ('диск E', 'E:'), or an existing folder path. 'Открой папку Загрузки' used to end in manage_file list (a text
+    listing, no window) and 'открой диск E' in a terminal command."""
+    text = (name or "").strip().strip('"').strip("'")
+    low = re.sub(r"^(папк[ау]|папочк[ау]|folder)\s+", "", text.lower()).strip()
+    if low in _SHELL_FOLDERS:
+        return _SHELL_FOLDERS[low], text
+    m = re.fullmatch(r"(?:(?:локальный\s+)?диск|drive)?\s*([a-zа-я])\s*(?::\\?|:/?)?", low)
+    if m and (low.startswith(("диск", "drive", "локальный")) or ":" in low):
+        letter = _CYR_DRIVE.get(m.group(1), m.group(1)).upper()
+        root = f"{letter}:\\"
+        if re.fullmatch(r"[A-Z]", letter) and os.path.isdir(root):
+            return root, f"drive {letter}:"
+    if (":" in text or text.startswith(("\\", "~", "%"))) and os.path.isdir(resolve_file_path(text)):
+        return resolve_file_path(text), text
+    return None
+
+
 def open_app(name: str) -> str:
     name = (name or "").strip()
     if not name:
@@ -571,9 +824,32 @@ def open_app(name: str) -> str:
         # "открой дискорд веб": this is a website request, not a desktop program (never fall back to a browser here).
         return (f"❌ «{name}» is a web-version request, so no desktop program was launched and no browser was opened. "
                 "For a website use open_url (for example https://web.telegram.org or https://discord.com/app).")
+    folder = _folder_target(name)
+    if folder:
+        target, shown = folder
+        before = {hwnd for hwnd, _ in top_windows()}
+        try:
+            subprocess.Popen(["explorer.exe", target], creationflags=subprocess.CREATE_NO_WINDOW)
+        except OSError as exc:
+            return f"❌ Could not open the folder {shown}: {exc}"
+        hit = _wait_window(before, "explorer", timeout=6.0)
+        if hit:
+            _remember_window(name, hit[0], hit[1])
+            force_foreground(hit[0])
+            return f"✅ Opened the folder «{shown}» in File Explorer, window «{hit[1]}»."
+        return f"✅ Opened the folder «{shown}» in File Explorer."
+    if _is_unreal_query(name):
+        res = _open_unreal()
+        if res:
+            return res
     matches = match_apps(name)
     if not matches or matches[0][0] < 0.75:
         matches = match_apps(name, installed_apps(refresh=True))
+    if (not matches or matches[0][0] < 0.75) and re.fullmatch(r"[A-Za-z0-9_.-]{2,40}", name):
+        # A program on PATH that has no Start-menu entry (obs64, blender, a portable tool the user added to PATH).
+        exe = shutil.which(name) or shutil.which(name + ".exe")
+        if exe and exe.lower().endswith(".exe"):
+            matches = [(1.0, {"name": Path(exe).stem, "target": exe})]
     if not matches or matches[0][0] < 0.75:
         near = ", ".join(dict.fromkeys(a["name"] for s, a in matches[:5] if s >= 0.6)) or "—"
         return (f"❌ Program «{name}» was not found among installed apps (Start menu, desktop shortcuts and registry "
@@ -641,19 +917,55 @@ def _windows_matching(name: str) -> list[tuple[int, str, int, str]]:
     return hits
 
 
-def _kill_pid(pid: int, exe: str = "") -> tuple[bool, str]:
-    """taskkill one PID. Only a real 'SUCCESS' counts: taskkill also exits 0 with 'No tasks running'."""
+def pid_alive(pid: int) -> bool:
+    """True while the process exists (language-independent, no console output to parse)."""
+    if not pid:
+        return False
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.GetExitCodeProcess.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    except Exception:
+        return False
+    if not handle:
+        # ERROR_ACCESS_DENIED (5): the process exists but belongs to another user / runs elevated.
+        return ctypes.get_last_error() == 5
+    try:
+        code = wintypes.DWORD()
+        if k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return code.value == STILL_ACTIVE
+        return True
+    finally:
+        k32.CloseHandle(handle)
+
+
+def kill_pid_verified(pid: int, tree: bool = False, timeout: float = 3.0) -> tuple[bool, str]:
+    """taskkill one PID and CHECK that the process is gone.
+    Success used to be detected by the English word 'SUCCESS' in taskkill's output, but taskkill prints in the
+    console language and OEM code page («Успешно: процесс … завершен» in cp866 on Russian Windows), so every close
+    on a non-English Windows was reported as ❌ with mojibake although the program was closed."""
     if not pid:
         return False, "no process id"
+    args = ["taskkill", "/pid", str(int(pid)), "/f"] + (["/t"] if tree else [])
     try:
-        proc = subprocess.run(["taskkill", "/pid", str(pid), "/f"], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
-        out = ((proc.stdout or "") + " " + (proc.stderr or "")).strip()
-        upper = out.upper()
-        ok = proc.returncode == 0 and "SUCCESS" in upper and "NO TASKS" not in upper
-        return ok, out[:160]
+        proc = subprocess.run(args, capture_output=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+        out = (decode_console_output(proc.stdout or b"") + " " + decode_console_output(proc.stderr or b"")).strip()
     except Exception as exc:
-        return False, str(exc)
+        return (not pid_alive(pid)), str(exc)
+    deadline = time.monotonic() + timeout
+    while pid_alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return (not pid_alive(pid)), out[:200]
+
+
+def _kill_pid(pid: int, exe: str = "") -> tuple[bool, str]:
+    return kill_pid_verified(pid)
 
 
 def _wait_until_gone(hwnds: list[int], timeout: float = 2.0) -> bool:
@@ -669,10 +981,9 @@ def _kill_processes_by_name(name: str) -> str:
     """Kill processes whose image name matches (English name or translit); returns their exe names."""
     keys = _variants(name)
     try:
-        proc = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW,
-                              timeout=10)
-        lines = (proc.stdout or "").splitlines()
+        proc = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
+        lines = decode_console_output(proc.stdout or b"").splitlines()
     except Exception:
         return ""
     killed = []
@@ -684,7 +995,7 @@ def _kill_processes_by_name(name: str) -> str:
         stem = _norm(exe.rsplit(".", 1)[0])
         if stem and any(k == stem or (len(k) >= 4 and (k in stem or stem in k)) for k in keys):
             pid = int(raw_pid) if raw_pid.isdigit() else 0
-            if pid == os.getpid():
+            if pid == os.getpid() or stem in _NEVER_KILL:
                 continue
             ok, _detail = _kill_pid(pid, exe)
             if ok:
@@ -692,36 +1003,96 @@ def _kill_processes_by_name(name: str) -> str:
     return ", ".join(sorted(set(killed)))
 
 
-def close_by_name(name: str) -> str:
-    """Close a window/process by exe name, title or app name (localized UWP apps too) and verify it closed."""
+WM_CLOSE = 0x0010
+# Never force-killed: explorer.exe is the taskbar/desktop shell too (its folder windows are closed politely).
+_NEVER_KILL = {"explorer", "dwm", "csrss", "winlogon", "lsass", "services", "svchost", "smss", "wininit",
+               "searchhost", "startmenuexperiencehost", "shellexperiencehost", "textinputhost"}
+
+
+def _owned_popups(hwnd) -> list[str]:
+    """Titles of visible windows owned by hwnd — a 'Save changes?' dialog after WM_CLOSE."""
+    titles: list[str] = []
+    proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    def handler(win, _):
+        try:
+            if user32.IsWindowVisible(win) and user32.GetWindow(win, 4) == hwnd:
+                titles.append(_title(win) or _class(win))
+        except Exception:
+            pass
+        return True
+
+    try:
+        user32.EnumWindows(proc(handler), 0)
+    except Exception:
+        pass
+    return titles
+
+
+def close_windows(hits: list[tuple[int, str, int, str]], force: bool = False) -> str:
+    """Close exactly these windows and verify.
+    First the polite way (WM_CLOSE — what the X button does): the program closes only that window and asks about
+    unsaved changes itself. A whole-process 'taskkill /f' used to close every other window of the program too
+    (all Notepad tabs with unsaved text, all browser windows, and for 'проводник' the Windows taskbar itself).
+    The process is killed only with force=True (the user asked to close without saving / the whole program)."""
+    hits = [h for h in hits if h[2] != os.getpid()]
+    if not hits:
+        return "❌ Nothing to close (that is Pixie's own window)."
+    hwnds = [h[0] for h in hits]
+    for hwnd in hwnds:
+        try:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        except Exception:
+            pass
+    _wait_until_gone(hwnds, timeout=3.0)
+    closed = [t or e for h, t, _p, e in hits if not _window_alive(h)]
+    left = [hit for hit in hits if _window_alive(hit[0])]
+    asking: list[str] = []
+    killed: list[str] = []
+    stuck: list[str] = []
+    for hwnd, title, pid, exe in left:
+        if force and _norm(exe) not in _NEVER_KILL:
+            ok, _detail = kill_pid_verified(pid)
+            (killed if ok else stuck).append(title or exe)
+            continue
+        # Still open after the polite close: almost always a 'Save changes?' question (a dialog, or an in-app
+        # prompt like Windows 11 Notepad's). Killing it here would throw the user's text away.
+        popups = _owned_popups(hwnd)
+        asking.append(f"«{title}»" + (f" shows «{popups[0]}»" if popups else ""))
+    parts = []
+    if closed:
+        parts.append(f"✅ Closed «{', '.join(closed)}» (verified: the window is gone)")
+    if killed:
+        parts.append(f"✅ Force-closed «{', '.join(killed)}» (the process was stopped; unsaved changes are lost)")
+    if asking:
+        parts.append("⚠️ Still open: " + "; ".join(asking) + ". It is most likely asking whether to save changes "
+                     "(or is busy). Ask the user: save, or close WITHOUT saving (then call window_control "
+                     "action=close_by_name with force=true — that stops the whole program).")
+    if stuck:
+        parts.append(f"❌ Could not stop «{', '.join(stuck)}».")
+    return " ".join(parts) or "❌ Nothing was closed."
+
+
+def close_by_name(name: str, force: bool = False) -> str:
+    """Close a program's window(s) by exe name, title or app name (localized UWP apps too) and verify it closed.
+    When Pixie itself opened a window for this name, only that window is closed (the user's own windows stay)."""
     name = (name or "").strip()
     if not name:
         return "❌ Give a program or window name (e.g. notepad, Calculator, Блокнот)."
     hits = _windows_matching(name)
+    remembered = _recent_windows.get(_norm(name))
+    if remembered and _window_alive(remembered[1]):
+        # The window Pixie opened for exactly this name ('папку Загрузки' -> «Загрузки — проводник»).
+        hwnd = remembered[1]
+        pid = window_pid(hwnd)
+        hits = [(hwnd, _title(hwnd) or remembered[2], pid, _exe(pid).rsplit(".", 1)[0] if pid else "")]
     if not hits:
         killed = _kill_processes_by_name(name)
         if killed:
             return f"✅ Closed the process «{killed}»"
         return (f"❌ Window/process «{name}» was not found: nothing was closed (it may already be closed or named "
                 "differently). open_app opens programs; focus_window lists the exact window title.")
-    killed_titles: list[str] = []
-    failed: list[str] = []
-    for hwnd, title, pid, exe in hits:
-        if pid and pid == os.getpid():
-            failed.append(f"{title or exe} (Pixie itself)")
-            continue
-        ok, detail = _kill_pid(pid, exe)
-        if ok:
-            killed_titles.append(title or exe or str(pid))
-        else:
-            failed.append(f"{title or exe}: {detail}")
-    still = [title for hwnd, title, _pid_, _exe_ in hits if _window_alive(hwnd)]
-    if killed_titles and _wait_until_gone([hwnd for hwnd, *_ in hits]):
-        return f"✅ Closed «{', '.join(killed_titles)}» (verified: its window is gone)"
-    if killed_titles:
-        return (f"⚠️ Sent close to «{', '.join(killed_titles)}», but the window(s) are still open: "
-                f"{', '.join(still) or 'unknown'}. Tell the user what the result says.")
-    return f"❌ Could not close «{name}»: {'; '.join(failed) or 'Windows refused'}"
+    return close_windows(hits, force=force)
 
 
 # ---------------------------------------------------------------------------
@@ -740,6 +1111,69 @@ def resolve_file_path(path: str) -> str:
     if not os.path.isabs(text):
         text = os.path.join(os.path.expanduser("~"), text)
     return os.path.normpath(text)
+
+
+_KNOWN_USER_FOLDERS = ("desktop", "documents", "downloads", "pictures", "music", "videos", "appdata", "onedrive",
+                       "favorites", "contacts", "links", "saved games", "searches", "3d objects", "рабочий стол",
+                       "документы", "загрузки", "изображения", "музыка", "видео")
+
+
+def protected_folder_reason(path: str) -> str:
+    """Why this path must not be deleted/renamed as a whole ('' = fine): a drive root, the user profile or one of
+    its parents, a top-level user folder (Desktop, Documents, Downloads…), or a parent of Pixie itself.
+    'удали папку рабочий стол' resolved to the whole Desktop, '.' to the whole profile."""
+    try:
+        full = os.path.normcase(os.path.abspath(path)).rstrip("\\/")
+    except Exception:
+        return "the path could not be read"
+    drive, rest = os.path.splitdrive(full)
+    if not rest.strip("\\/"):
+        return "it is a whole drive"
+    profile = os.path.normcase(os.path.abspath(os.path.expanduser("~"))).rstrip("\\/")
+    if full == profile or profile.startswith(full + os.sep):
+        return "it is your user folder (or contains it)"
+    parent = os.path.dirname(full)
+    name = os.path.basename(full).lower()
+    onedrive = os.path.normcase(os.environ.get("OneDrive", "") or "").rstrip("\\/")
+    if name in _KNOWN_USER_FOLDERS and (parent == profile or (onedrive and parent == onedrive)):
+        return f"it is the whole «{os.path.basename(os.path.abspath(path))}» folder of your profile"
+    here = os.path.normcase(os.path.abspath(os.path.dirname(__file__)))
+    if here == full or here.startswith(full + os.sep):
+        return "Pixie itself lives in it"
+    return ""
+
+
+def send_to_recycle_bin(path: str) -> tuple[bool, str]:
+    """Delete to the Recycle Bin (recoverable), never permanently. Refuses drives without a Recycle Bin
+    (removable/network), where the shell would delete for good without asking."""
+    full = os.path.abspath(path)
+    try:
+        drive_type = kernel32.GetDriveTypeW(os.path.splitdrive(full)[0] + "\\")
+    except Exception:
+        drive_type = 0
+    if drive_type != 3:   # DRIVE_FIXED
+        return False, ("this drive has no Recycle Bin (removable or network drive), so it would be deleted forever — "
+                       "nothing was deleted; the user can delete it by hand")
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+
+    FO_DELETE, FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_WANTNUKEWARNING = (
+        3, 0x4, 0x10, 0x40, 0x400, 0x4000)
+    op = SHFILEOPSTRUCTW(None, FO_DELETE, full + "\0", None,
+                         FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI | FOF_WANTNUKEWARNING,
+                         False, None, None)
+    try:
+        rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    except Exception as exc:
+        return False, str(exc)
+    if rc != 0 or op.fAnyOperationsAborted:
+        return False, f"Windows refused (code {rc}; the file may be open in another program)"
+    if os.path.exists(full):
+        return False, "it is still there (open in another program?)"
+    return True, ""
 
 
 def decode_console_output(data: bytes | str) -> str:
