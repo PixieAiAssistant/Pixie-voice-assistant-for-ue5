@@ -107,10 +107,12 @@ class StreamTest(unittest.TestCase):
                 grabbed["format"], grabbed["quality"] = format, quality
                 buffer.write(b"\xff\xd8jpeg")
 
-        with mock.patch.dict("sys.modules", mss=mock.Mock(mss=lambda: FakeMss())), \
+        fake_pil = types.SimpleNamespace(
+            Image=types.SimpleNamespace(LANCZOS=1,
+                                        frombytes=lambda mode, size, rgb: SmallImage((3840, 2160))))
+        with mock.patch.dict("sys.modules", mss=mock.Mock(mss=lambda: FakeMss()), PIL=fake_pil), \
                 mock.patch.object(wd, "_dpi_scope", lambda: Scope()), \
-                mock.patch.object(wd, "pick_video_monitor", lambda mons: mons[1]), \
-                mock.patch("PIL.Image.frombytes", lambda mode, size, rgb: SmallImage((3840, 2160))):
+                mock.patch.object(wd, "pick_video_monitor", lambda mons: mons[1]):
             data = v.grab_primary_jpeg()
         self.assertTrue(data.startswith(b"\xff\xd8"))
         self.assertEqual(grabbed["monitor"]["width"], 3840, "the primary display is grabbed, not monitor 1")
