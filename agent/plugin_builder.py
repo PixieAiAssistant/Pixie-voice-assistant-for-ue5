@@ -247,11 +247,37 @@ def _child_env() -> dict:
 
 _ERROR_LINE = re.compile(r"(error\s*[A-Z]*\d*\s*:|: error|ERROR:|fatal error|Unable to find|not installed|"
                          r"must be installed|No .*compiler|BUILD FAILED|AutomationException)", re.IGNORECASE)
+_BANNED_MSVC = re.compile(r"banned the MSVC\s+([0-9.]+(?:\s*-\s*[0-9.]+)?)\s+toolchains?", re.IGNORECASE)
+_PREFERRED_TOOLCHAIN = re.compile(r"\bpreferred\s+([0-9.]+(?:\.[0-9]+)*)", re.IGNORECASE)
+
+
+def toolchain_problem(text: str) -> str:
+    """A plain-language reason when UnrealBuildTool refuses the installed C++ compiler, '' when the log shows none.
+    UE 5.9 bans MSVC 14.51 (VS 2026) with 'Optimizer miscompile causes memory corruption'; the old summarize_log
+    missed those lines and the user only saw 'BUILD FAILED' (F7)."""
+    banned = _BANNED_MSVC.search(text or "")
+    if banned:
+        preferred = _PREFERRED_TOOLCHAIN.search(text or "")
+        want = f" Install the MSVC {preferred.group(1)} build tools (Visual Studio Installer -> Build Tools -> Individual components)." if preferred else ""
+        return ("UnrealBuildTool has BANNED the MSVC %s compiler toolchain for this engine: Pixie cannot build "
+                "PixieBridge with it (the engine rejects it, not Pixie).%s" % (banned.group(1).strip(), want))
+    lowered = (text or "").lower()
+    if "is out of date or missing a valid c++ toolchain" in lowered or "missing a valid c++ toolchain" in lowered:
+        return ("Visual Studio is installed, but this UE version is out of date with it / the C++ toolchain is "
+                "missing: install the 'Desktop development with C++' workload (MSVC + Windows SDK) that matches "
+                "this engine.")
+    if "unable to find visual studio" in lowered or re.search(r"no .{0,30}compiler", lowered):
+        return ("Visual Studio with the C++ game development workload was not found: install Visual Studio 2022 "
+                "(or Build Tools) with 'Desktop development with C++'.")
+    return ""
 
 
 def summarize_log(text: str, limit: int = 6) -> str:
     """The lines a human needs from a failed BuildPlugin log (compiler errors, missing toolchain)."""
     picked: list[str] = []
+    problem = toolchain_problem(text)
+    if problem:
+        picked.append(problem)
     for line in text.splitlines():
         line = line.strip()
         if line and _ERROR_LINE.search(line) and line not in picked:

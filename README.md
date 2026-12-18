@@ -139,6 +139,16 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
+## What's new in 1.7.6
+
+* **Actors stand where you put them on UE 5.9.** A character spawned at the origin no longer jumps 9.4 m into the air (editor-only DrawFrustum / camera-proxy components inflated its bounds to 1010 cm) and a lift over 2.5 m is refused with a warning instead of moving anything. `relative_to` + `left/right/front/behind` puts the actor on the floor/table under the new spot, a lamp placed `above` a table sits on its top, and changing `RelativeScale3D` keeps an actor that was standing on a surface on it (`kept_on_surface`).
+* **Verification you can trust:** spawn / teleport / `ue_get_actor_info` return `bottom_z`; `ue_get_actor_info` adds `support_z`, `gap_to_surface`, and `floating_above_surface` / `sunk_into_surface` when a solid mesh is off the surface by more than 5 cm. Transform names (`Location`, `RelativeScale3D`, `ActorLocation`…) are read from the top-level fields and unknown properties answer with similar real names — no more `<error: …>` noise.
+* **Rotator template honours a string vector:** `rotation_speed: "0,0,100"` turns at 100°/s on Yaw; an unreadable value refuses the template instead of silently building 90°/s.
+* **Shipped PixieBridge in C++ projects stays put:** the installer copies only the binaries (marked `Installed`), and a rebuild the editor did itself is not treated as «outdated» — no more locked re-install note on every start.
+* **Apps open as desktop programs:** `open_app` also reads the registry App Paths (Chrome, Edge, VLC … without a Start-menu entry), name matching no longer confuses `Word` with `Microsoft To Do` or «Яндекс» with Яндекс Музыка, and Pixie never replaces a missing program with its website by herself. A browser is not killed by «закрой всё, что открывали» unless you ask to close the browser itself.
+* **Clearer build errors and script library:** a banned MSVC toolchain (UE 5.9 + VS 2026) is explained with the toolchain to install; the script library is indexed for the UE version in your settings.
+* **Honest voice replies:** compare template `Params used` with what was asked, verify geometry with the new fields before saying «всё ровно», use the adjusted label from `label_adjusted_from`, ask/state sizes for vague words, and check the level list before «остался только герой». An invisible Blueprint (no mesh) and a duplicate component now come as ⚠️ with the exact fix. Tests: 444 total.
+
 ## What's new in 1.7.5
 
 * **The PixieBridge plugin for UE 5.9 now ships prebuilt, exactly like 5.8.** Picking UE 5.9 on the home screen installs the plugin into the project at once — no Visual Studio, no 5–10 minute on-PC build. The 5.9 build lives in `agent/ue_versions/5.9/plugin/PixieBridge` next to the 5.8 one, is picked up by `ue_versions.ensure_plugin()` (`installed_now`) and goes into the installer together with the other version files. Versions 5.0 – 5.7 still get their plugin built once on the user's PC by `plugin_builder.py`.

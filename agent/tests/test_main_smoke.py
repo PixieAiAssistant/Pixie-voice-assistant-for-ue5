@@ -76,6 +76,15 @@ class MainSmokeTest(unittest.TestCase):
             self.assertTrue(text.startswith("❌"), f"{key}: {text}")
             self.assertIn("Pixie Pro", text, key)
 
+    def test_actor_info_transform_properties_are_handled(self):
+        aliases = self.report["transform_aliases"]
+        self.assertEqual(aliases["Location"], "location")
+        self.assertEqual(aliases["RelativeScale3D"], "scale")
+        self.assertEqual(aliases["Rotation"], "rotation")
+        self.assertEqual(self.report["info_props_sent"], ["bHidden"],
+                         "transform names are dropped from the property list (no <error: …> noise)")
+        self.assertEqual(self.report["info_transform_wanted"], ["Location", "RelativeScale3D"])
+
 
 if __name__ == "__main__":
     unittest.main()

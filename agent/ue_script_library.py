@@ -18,8 +18,18 @@ import ue_versions
 from config_loader import BASE_DIR as _BASE_DIR  # exe folder (frozen) or source folder (dev)
 
 _CONFIG_PATH = _BASE_DIR / "pixie_config.json"
-_APP_CONFIG_PATH = _BASE_DIR / "config.json"
 _INDEX_PATH = _BASE_DIR / "script_library_index.json"
+
+
+def _app_config_path() -> Path:
+    """config.json where config_loader reads it (honours PIXIE_CONFIG_PATH: tests, in-editor tests, harnesses).
+    The module used to read BASE_DIR/config.json directly, so a redirected config was ignored and the index was
+    built for the wrong UE version (F8)."""
+    try:
+        import config_loader
+        return Path(getattr(config_loader, "CONFIG_PATH", _BASE_DIR / "config.json"))
+    except Exception:
+        return _BASE_DIR / "config.json"
 
 _SKIP_PARTS = {
     "binaries", "intermediate", "saved", "deriveddatacache",
@@ -40,9 +50,10 @@ def _load_config() -> dict:
        + the project folder ue_project_path.
     """
     app_cfg: dict = {}
-    if _APP_CONFIG_PATH.exists():
+    _app_cfg_path = _app_config_path()
+    if _app_cfg_path.exists():
         try:
-            with open(_APP_CONFIG_PATH, encoding="utf-8") as f:
+            with open(_app_cfg_path, encoding="utf-8") as f:
                 app_cfg = json.load(f)
         except (OSError, json.JSONDecodeError):
             app_cfg = {}

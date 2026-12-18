@@ -284,6 +284,78 @@ def _shortcut_apps() -> list[dict]:
     return apps
 
 
+# Friendly names for programs registered only in the registry (no Start-menu entry to read the name from).
+_EXE_NAMES = {
+    "chrome": "Google Chrome", "msedge": "Microsoft Edge", "firefox": "Mozilla Firefox", "opera": "Opera",
+    "brave": "Brave", "yandex": "Yandex Browser", "browser": "Yandex Browser", "vivaldi": "Vivaldi",
+    "code": "Visual Studio Code", "vlc": "VLC media player", "7zfm": "7-Zip File Manager",
+    "devenv": "Visual Studio", "adguardvpn": "AdGuard VPN", "powershell": "Windows PowerShell",
+    "pwsh": "PowerShell 7", "notepad": "Notepad", "calc": "Calculator", "spotify": "Spotify",
+    "telegram": "Telegram", "discord": "Discord", "steam": "Steam", "obs64": "OBS Studio",
+    "mspaint": "Paint", "explorer": "File Explorer", "taskmgr": "Task Manager", "cmd": "Command Prompt",
+    "wt": "Windows Terminal", "wmplayer": "Windows Media Player", "tabtip": "Touch Keyboard",
+}
+_REG_APP_PATHS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+
+
+def _registry_app_paths() -> list[dict]:
+    """Programs from the 'App Paths' registry keys: the key's default value is the exe path.
+    Some installers create no Start-menu shortcut (Chrome on this PC), so Get-StartApps never lists them and
+    open_app answered 'not installed' — after which the web version in a browser looked like the only option.
+    Launching the exe directly keeps desktop programs desktop."""
+    found: list[dict] = []
+    try:
+        import winreg
+    except ImportError:
+        return found
+    views = []
+    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for view in (getattr(winreg, "KEY_WOW64_64KEY", 0), getattr(winreg, "KEY_WOW64_32KEY", 0), 0):
+            views.append((root, winreg.KEY_READ | view))
+    seen: set[str] = set()
+    for root, flags in views:
+        try:
+            base = winreg.OpenKey(root, _REG_APP_PATHS, 0, flags)
+        except OSError:
+            continue
+        try:
+            index = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(base, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    with winreg.OpenKey(base, sub) as key:
+                        path, _kind = winreg.QueryValueEx(key, "")
+                except OSError:
+                    continue
+                path = str(path or "").strip().strip('"')
+                if not path.lower().endswith(".exe"):
+                    continue
+                if "\\windowsapps\\" in path.lower():
+                    continue   # Store apps live in an ACL-protected folder: they are launched by AppID (Start menu)
+                try:
+                    if not Path(path).is_file():
+                        continue
+                except OSError:
+                    continue
+                norm = path.lower()
+                if norm in seen:
+                    continue
+                seen.add(norm)
+                stem = Path(path).stem
+                name = _EXE_NAMES.get(_norm(stem)) or stem
+                found.append({"name": name, "target": path, "exe": stem})
+        finally:
+            try:
+                winreg.CloseKey(base)
+            except OSError:
+                pass
+    return found
+
+
 def installed_apps(refresh: bool = False) -> list[dict]:
     if not refresh and _apps_cache["apps"] and time.time() - _apps_cache["time"] < _CACHE_TTL:
         return _apps_cache["apps"]
@@ -309,6 +381,7 @@ def installed_apps(refresh: bool = False) -> list[dict]:
     except Exception as exc:
         logger.warning("Get-StartApps failed: %s", exc)
     apps.extend(_shortcut_apps())
+    apps.extend(_registry_app_paths())
     _apps_cache.update(time=time.time(), apps=apps)
     return apps
 
@@ -326,15 +399,21 @@ _ALIASES: dict[str, tuple[str, ...]] = {
     "терминал": ("Terminal",), "terminal": ("Terminal",),
     "vs code": ("Visual Studio Code", "Visual Studio Code"), "vscode": ("Visual Studio Code",),
     "вс код": ("Visual Studio Code",), "vs code insiders": ("Visual Studio Code Insiders",),
-    "хром": ("Google Chrome", "Chrome"), "chrome": ("Google Chrome", "Chrome"),
-    "google chrome": ("Google Chrome", "Chrome"), "гугл хром": ("Google Chrome", "Chrome"),
+    "хром": ("Google Chrome", "Chrome", "chrome"), "chrome": ("Google Chrome", "Chrome", "chrome"),
+    "google chrome": ("Google Chrome", "Chrome", "chrome"), "гугл хром": ("Google Chrome", "Chrome", "chrome"),
+    "браузер": ("Google Chrome", "Chrome", "Microsoft Edge", "Yandex Browser"),
+    "browser": ("Google Chrome", "Chrome", "Microsoft Edge", "Yandex Browser"),
+    "edge": ("Microsoft Edge", "MSEdge", "msedge"), "эдж": ("Microsoft Edge", "MSEdge", "msedge"),
+    "яндекс": ("Yandex Browser", "Yandex"), "yandex": ("Yandex Browser", "Yandex"),
+    "яндекс браузер": ("Yandex Browser", "Yandex"), "yandex browser": ("Yandex Browser", "Yandex"),
+    "опера": ("Opera",), "opera": ("Opera",),
     "фаерфокс": ("Mozilla Firefox", "Firefox"), "firefox": ("Mozilla Firefox", "Firefox"),
     "телеграм": ("Telegram", "Telegram Desktop"), "telegram": ("Telegram", "Telegram Desktop"),
     "тг": ("Telegram", "Telegram Desktop"),
     "дискорд": ("Discord",), "discord": ("Discord",),
     "стим": ("Steam",), "steam": ("Steam",),
-    "блокнот": ("Notepad", "Блокнот"), "notepad": ("Notepad",),
-    "калькулятор": ("Calculator", "Калькулятор"), "calculator": ("Calculator",),
+    "блокнот": ("Notepad", "Блокнот"), "notepad": ("Notepad", "Блокнот"),
+    "калькулятор": ("Calculator", "Калькулятор"), "calculator": ("Calculator", "Калькулятор"),
     "ножницы": ("Snipping Tool", "ScreenSketch"), "snipping tool": ("Snipping Tool", "ScreenSketch"),
     "фотографии": ("Photos",), "photos": ("Photos",),
     "погода": ("Weather",), "weather": ("Weather",),
@@ -359,11 +438,81 @@ def _alias_targets(query: str) -> list[str]:
     return out
 
 
+# Vendor words that say nothing about WHICH program it is: "Microsoft Word" vs "Microsoft To Do" matched 0.75+
+# by their shared "microsoft" part (open_app('Word') launched To Do). Compared on the core words instead.
+_VENDOR_WORDS = {"microsoft", "google", "windows", "adobe", "nvidia", "mozilla", "logitech", "steelseries",
+                 "epic", "games", "apple", "samsung", "intel", "amd", "realtek", "razer", "corsair", "sony",
+                 "corporation", "inc", "ltd", "studio", "desktop", "store"}
+
+
+def _tokens(text: str) -> list[str]:
+    return [t for t in re.split(r"[^0-9a-zа-яёіїє]+", str(text or "").lower()) if t]
+
+
+def _forms(text: str) -> set[str]:
+    """Whole name and its vendor-stripped core, each in the original and transliterated spelling."""
+    toks = _tokens(text)
+    core = [t for t in toks if t not in _VENDOR_WORDS] or toks
+    out: set[str] = set()
+    for words in (toks, core):
+        joined = "".join(words)
+        if joined:
+            out.add(joined)
+            out.add(joined.translate(_TRANSLIT))
+    return out
+
+
+def _token_forms(text: str) -> set[str]:
+    out: set[str] = set()
+    for tok in _tokens(text):
+        if tok in _VENDOR_WORDS:
+            continue
+        out.add(tok)
+        out.add(tok.translate(_TRANSLIT))
+    return out
+
+
+def _name_score(q_variants: set[str], name: str) -> float:
+    best = 0.0
+    forms = _forms(name)
+    tokens = _token_forms(name)
+    for q in q_variants:
+        if not q:
+            continue
+        for n in forms:
+            if q == n:
+                score = 1.0
+            elif n.startswith(q) or q.startswith(n):
+                score = 0.93
+            elif q in n:
+                score = 0.86
+            else:
+                ratio = difflib.SequenceMatcher(None, q, n).ratio()
+                score = ratio * 0.9 if ratio >= 0.86 else 0.0   # near-typos only
+            best = max(best, score)
+        for tok in tokens:
+            if q == tok:
+                score = 0.95
+            elif len(q) >= 4 and len(tok) >= 4 and (tok.startswith(q) or q.startswith(tok)):
+                score = 0.9
+            elif len(q) >= 4 and len(tok) >= 5 and q in tok:
+                score = 0.84
+            elif len(q) >= 4 and len(tok) >= 4:
+                ratio = difflib.SequenceMatcher(None, q, tok).ratio()
+                score = ratio * 0.9 if ratio >= 0.88 else 0.0
+            else:
+                score = 0.0
+            best = max(best, score)
+    return best
+
+
 def match_apps(query: str, apps: list[dict] | None = None) -> list[tuple[float, dict]]:
     apps = installed_apps() if apps is None else apps
     q_variants = set(_variants(query))
     for target in _alias_targets(query):
         q_variants |= _variants(target)
+        q_variants |= _forms(target)
+        q_variants |= _token_forms(target)
     noisy_query = any(n in query.lower() for n in _NOISE)
     scored = []
     for app in apps:
@@ -372,18 +521,7 @@ def match_apps(query: str, apps: list[dict] | None = None) -> list[tuple[float, 
             continue
         if app.get("web") and not noisy_query:
             continue   # a website shortcut in the Start menu is never "the installed program"
-        best = 0.0
-        for q in q_variants:
-            for n in _variants(name):
-                if q == n:
-                    score = 1.0
-                elif n.startswith(q) or q.startswith(n):
-                    score = 0.93
-                elif q in n:
-                    score = 0.86
-                else:
-                    score = difflib.SequenceMatcher(None, q, n).ratio() * 0.9
-                best = max(best, score)
+        best = _name_score(q_variants, name)
         # System programs have localized names («Блокнот» in Russian Windows), but the model often calls them
         # by English names ("notepad"): the app ID / exe path contains the English name.
         for piece in re.split(r"[\\/!_.\s]+", app.get("app_id", "") or app.get("target", "")):
@@ -437,10 +575,10 @@ def open_app(name: str) -> str:
     if not matches or matches[0][0] < 0.75:
         matches = match_apps(name, installed_apps(refresh=True))
     if not matches or matches[0][0] < 0.75:
-        near = ", ".join(a["name"] for _, a in matches[:5]) or "—"
-        return (f"❌ Program «{name}» was not found among installed apps (Start menu and desktop shortcuts). "
-                f"Similar: {near}. Do NOT open a website or browser yourself: tell the user the desktop program is not "
-                "installed and ASK whether to open the web version (then use open_url).")
+        near = ", ".join(dict.fromkeys(a["name"] for s, a in matches[:5] if s >= 0.6)) or "—"
+        return (f"❌ Program «{name}» was not found among installed apps (Start menu, desktop shortcuts and registry "
+                f"App Paths). Similar: {near}. Do NOT open a website or browser yourself: tell the user the desktop "
+                "program is not installed and ASK whether to open the web version (then use open_url).")
     app = matches[0][1]
     before = {hwnd for hwnd, _ in top_windows()}
     try:

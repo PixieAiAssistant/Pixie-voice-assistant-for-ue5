@@ -149,6 +149,19 @@ else:
     report["router_create_false"] = seen["load"][1] if "load" in seen else "not called"
     report["router_save_all_false"] = seen["save"][0] if "save" in seen else "not called"
 
+    # --- F4 (UE 5.9 stress run): transform names are read from the top-level fields, never as properties ---
+    report["transform_aliases"] = {name: main._transform_alias(name) for name in
+                                   ("Location", "RelativeScale3D", "ActorLocation", "Rotation", "Scale")}
+    _sent = {}
+    _orig_rwa = main.run_with_args
+    main.run_with_args = lambda template, **kw: (_sent.update(kw), "✅ ok")[1]
+    try:
+        main.ue_get_actor_info("Cube", "Location,RelativeScale3D,bHidden")
+    finally:
+        main.run_with_args = _orig_rwa
+    report["info_props_sent"] = _sent.get("properties")
+    report["info_transform_wanted"] = _sent.get("transform_wanted")
+
     # --- BUG-2: every guarded tool in main.py must refuse without an active Pro license ---
     orig_pro = main.licensing.is_pro_active
     main.licensing.is_pro_active = lambda *a, **k: False

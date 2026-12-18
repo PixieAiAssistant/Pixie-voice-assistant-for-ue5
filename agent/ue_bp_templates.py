@@ -12,6 +12,7 @@ GameplayStatics.h, SceneComponent.h, NavMovementComponent.h).
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -86,34 +87,73 @@ def _pkey(name: Any) -> str:
     return text.replace("ё", "е")
 
 
-def _normalize_rotator_speed(params: dict) -> dict:
-    """rotation_speed may be a number (deg/s), [x, y, z]/[pitch, yaw, roll] vector or {axis: deg}."""
+def _three_numbers(value):
+    """[0, 0, 100] / "(0,0,100)" / "0,0,100" / "0 0 100" -> [0.0, 0.0, 100.0], else None."""
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        try:
+            return [float(v) for v in value]
+        except (TypeError, ValueError):
+            return None
+    if isinstance(value, str):
+        text = value.strip().strip("()[] ")
+        if not text:
+            return None
+        parts = [p for p in re.split(r"[,;\s]+", text) if p]
+        if len(parts) == 3:
+            try:
+                return [float(p) for p in parts]
+            except ValueError:
+                return None
+    return None
+
+
+def _axis_name(value) -> str:
+    """'Z' / 'z axis' / 'ось z' / 'yaw' -> roll|pitch|yaw ('' when unknown)."""
+    key = _pkey(value).replace("ось", "").replace("axis", "").strip("_- ")
+    return {"x": "roll", "y": "pitch", "z": "yaw", "roll": "roll", "pitch": "pitch", "yaw": "yaw"}.get(key, key)
+
+
+def _normalize_rotator_speed(params: dict) -> tuple[dict, str]:
+    """rotation_speed may be a number (deg/s), [x, y, z]/[pitch, yaw, roll] vector, "0,0,100" or {axis: deg}.
+    Returns (params, error): an unreadable value is an error — it must never silently fall back to 90°/s (A9)."""
     speed = params.get("speed_deg_per_sec")
-    axis = str(params.get("axis") or "").strip().lower()
+    axis = _axis_name(params.get("axis") or "")
+    error = ""
     if isinstance(speed, dict):
-        low = {str(k).lower(): v for k, v in speed.items()}
-        if "axis" in low:
-            axis = axis or str(low["axis"]).lower()
-        for name in ("yaw", "pitch", "roll"):
-            if name in low:
+        low = {_pkey(k): v for k, v in speed.items()}
+        if "axis" in low and not axis:
+            axis = _axis_name(low["axis"])
+        picked = False
+        for name in ("yaw", "pitch", "roll", "z", "y", "x"):
+            if name in low and low[name] not in (None, ""):
                 try:
                     params["speed_deg_per_sec"] = float(low[name])
                 except (TypeError, ValueError):
-                    pass
-                axis = axis or name
+                    error = f"could not read rotation_speed {speed!r}: give a number in degrees per second"
+                    break
+                axis = axis or {"z": "yaw", "y": "pitch", "x": "roll"}.get(name, name)
+                picked = True
                 break
-    elif isinstance(speed, (list, tuple)) and len(speed) == 3:
-        try:
-            comps = [float(v) for v in speed]
-        except (TypeError, ValueError):
-            comps = []
-        if comps:
-            idx = max(range(3), key=lambda i: abs(comps[i]))
+        if not picked and not error:
+            error = (f"could not read rotation_speed {speed!r}: give the axis, e.g. {{'z': 100}} or a vector "
+                     "[0, 0, 100]")
+    elif speed not in (None, ""):
+        comps = _three_numbers(speed)
+        if comps is not None:
+            idx = 2 if not any(abs(c) > 0 for c in comps) else max(range(3), key=lambda i: abs(comps[i]))
             params["speed_deg_per_sec"] = abs(comps[idx])
             axis = axis or _AXIS_NAMES[idx]
-    if axis in ("pitch", "yaw", "roll"):
+        else:
+            try:
+                params["speed_deg_per_sec"] = float(str(speed).strip().replace(",", "."))
+            except (TypeError, ValueError):
+                error = (f"could not read rotation_speed {speed!r}: give a number in degrees per second (e.g. 100) "
+                         "or an axis vector like [0, 0, 100]")
+    if axis and axis not in ("pitch", "yaw", "roll"):
+        error = error or (f"unknown rotation_speed axis {axis!r}: use yaw (Z), pitch (Y) or roll (X)")
+    elif axis:
         params["axis"] = axis
-    return params
+    return params, error
 
 
 def _normalize_params(template: str, params: dict) -> tuple[dict, list[str], dict]:
@@ -133,7 +173,9 @@ def _normalize_params(template: str, params: dict) -> tuple[dict, list[str], dic
         if _pkey(key) != _pkey(canonical):
             renamed[str(key)] = canonical
     if template == "rotator":
-        out = _normalize_rotator_speed(out)
+        out, error = _normalize_rotator_speed(out)
+        if error:
+            raise ValueError(error)
     return out, unknown, renamed
 
 
@@ -393,7 +435,10 @@ def ue_bp_template(args: dict, tools: Any = None) -> str:
             return "❌ params must be a JSON object, e.g. {\"min_height_m\": 5}."
     if not isinstance(params, dict):
         return "❌ params must be a JSON object, e.g. {\"min_height_m\": 5}."
-    clean_params, unknown, renamed = _normalize_params(name, dict(params))
+    try:
+        clean_params, unknown, renamed = _normalize_params(name, dict(params))
+    except ValueError as exc:
+        return f"❌ Template '{name}' not applied (nothing was changed): {exc}"
     if unknown:
         allowed = ", ".join(sorted(_PARAM_ALIASES.get(name, {})))
         return (f"❌ Template '{name}' not applied (nothing was changed): unknown parameter(s) {', '.join(unknown)}. "

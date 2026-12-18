@@ -528,6 +528,10 @@ _output(_res)
 """
 
 GET_ACTOR_INFO_SCRIPT = r"""
+try:
+    _transform_wanted = list(transform_wanted or [])
+except Exception:
+    _transform_wanted = []
 _amb = _pixie_ambiguous(identifier)
 actor = None if _amb else _find_actor(identifier)
 if _amb:
@@ -542,13 +546,44 @@ else:
             props[prop] = _value
             continue
         try:
-            props[prop] = _serialize(actor.get_editor_property(_normalize_prop_name(prop)))
+            props[prop] = _serialize(actor.get_editor_property(_resolve_prop_name(actor, prop)))
         except Exception as exc:
-            props[prop] = f"<error: {exc}>"
+            _msg = str(exc)
+            if "no property" not in _msg and "Failed to find property" not in _msg:
+                props[prop] = "<read failed: %s>" % _msg[:160]
+            elif "Similar:" in _msg:
+                # "Actor: no property 'Foo'. Similar: foo, bar" — a hint the model can act on, no <error: …> noise
+                props[prop] = _msg[:240]
+            else:
+                props[prop] = ("not a property of this actor. location / rotation / scale are the TOP-LEVEL fields "
+                               "of this reply; components: ue_list_actor_components; other values: ue_inspect_properties")
 
     loc = actor.get_actor_location()
     rot = actor.get_actor_rotation()
     scl = actor.get_actor_scale3d()
+    _bottom = _pixie_bottom_z(actor)
+    _support = None
+    _gap = None
+    try:
+        if _bottom is not None and _pixie_has_solid_mesh(actor):
+            _bo, _be = _pixie_actor_bounds(actor)
+            # The surface at/below the actor's bottom: the one it stands on or floats above.
+            _support = _pixie_support_surface(actor, _bo.x, _bo.y, _bottom + 1.0)
+            if _support is None:
+                # Nothing under its bottom: it may be buried UNDER the surrounding ground. Look at the ring
+                # around it for the local ground level.
+                _ring = []
+                _rx, _ry = _be.x + 100.0, _be.y + 100.0
+                for _dx, _dy in ((_rx, 0.0), (-_rx, 0.0), (0.0, _ry), (0.0, -_ry)):
+                    _s = _pixie_support_surface(actor, _bo.x + _dx, _bo.y + _dy, _bottom + 300.0)
+                    if _s is not None:
+                        _ring.append(_s)
+                if _ring:
+                    _support = min(_ring)
+            if _support is not None:
+                _gap = round(_bottom - _support, 2)
+    except Exception:
+        _support = _gap = None
     info = {
         "name": actor.get_name(),
         "label": _safe_label(actor),
@@ -556,8 +591,20 @@ else:
         "location": [round(loc.x, 2), round(loc.y, 2), round(loc.z, 2)],
         "rotation": [round(rot.pitch, 2), round(rot.yaw, 2), round(rot.roll, 2)],
         "scale": [round(scl.x, 2), round(scl.y, 2), round(scl.z, 2)],
+        "bottom_z": _bottom,
         "properties": props,
     }
+    if _support is not None:
+        info["support_z"] = round(_support, 2)
+        info["gap_to_surface"] = _gap
+        if _gap is not None and _gap > 5.0:
+            info["floating_above_surface"] = _gap
+        elif _gap is not None and _gap < -5.0:
+            info["sunk_into_surface"] = round(-_gap, 2)
+    if _transform_wanted:
+        info["note"] = ("location, rotation and scale are not actor properties: they are the top-level fields of "
+                        "this reply (always returned). Asked as: "
+                        + ", ".join(str(p) for p in _transform_wanted[:6]))
     _output(info)
 """
 
@@ -630,12 +677,18 @@ else:
 
 SET_PROPERTY_SCRIPT = r"""
 _COMPONENT_PROPS = {
-    "relative_location", "relative_rotation", "field_of_view",
-    "target_arm_length", "relative_scale3d",
+    "relativelocation", "relativerotation", "fieldofview",
+    "targetarmlength", "relativescale3d",
 }
 _CAMERA_PROPS = {
-    "relative_location", "relative_rotation", "field_of_view", "target_arm_length",
+    "relativelocation", "relativerotation", "fieldofview", "targetarmlength",
 }
+_SCALE_PROPS = {"relativescale3d", "scale", "actorscale3d"}
+
+def _prop_key(name):
+    # 'RelativeScale3D' / 'relative_scale3d' / 'Relative Location' -> one key. The old check compared
+    # 'relativescale3d' with 'relative_scale3d', so a transform prop never routed to the root component.
+    return _normalize_prop_name(str(name or "").strip()).lower().replace("_", "").replace(" ", "")
 
 def _try_set(obj, obj_name, prop_name, val):
     try:
@@ -683,6 +736,20 @@ else:
     target = actor
     target_display = actor.get_name()
     result = {"ok": False, "error": "not done"}
+    _prop_k = _prop_key(prop)
+
+    # A scale change moves the actor's bottom: remember the surface it was standing on so it can stay on it
+    # (a floor scaled ×0.2 floated 40 cm, a chair scaled ×0.5 floated 25 cm — C1).
+    _rest_surface = None
+    if _prop_k in _SCALE_PROPS:
+        try:
+            _bo, _be = _pixie_actor_bounds(actor)
+            _bb = _bo.z - _be.z
+            _bs = _pixie_support_surface(actor, _bo.x, _bo.y, _bb + 1.0)
+            if _bs is not None and abs(_bb - _bs) <= 1.0:
+                _rest_surface = _bs
+        except Exception:
+            _rest_surface = None
 
     routed = False
     if _component_hint:
@@ -710,12 +777,22 @@ else:
             })
 
     if routed or ((not _component_hint and not _component_class) or target != actor):
-        prop_key = prop.lower()
+        prop_key = _prop_k
         camera_only = prop_key in _CAMERA_PROPS
 
         if target == actor and prop_key in _COMPONENT_PROPS:
             result = {"ok": False}
-            for comp, display in _sort_components(_list_components(actor), camera_only=camera_only):
+            _order = _sort_components(_list_components(actor), camera_only=camera_only)
+            if prop_key in ("relativelocation", "relativerotation", "relativescale3d"):
+                # A component transform asked for the ACTOR is the root component's transform; a child mesh
+                # would scale/move only the mesh. Root first, the usual order otherwise.
+                try:
+                    _root = actor.root_component
+                except Exception:
+                    _root = None
+                if _root is not None:
+                    _order = [(_root, "root")] + list(_order)
+            for comp, display in _order:
                 result2 = _try_set(comp, display or comp.get_name(), prop, value)
                 if result2["ok"]:
                     result = result2
@@ -745,13 +822,30 @@ else:
                         result = result2   # property exists on a component but the value failed: keep that error
 
         if result["ok"]:
-            _output({
+            _out = {
                 "actor": actor.get_name(),
                 "target": result["target"],
                 "property": prop,
                 "value": result["value"],
                 "auto_routed": result.get("auto_routed", False),
-            })
+            }
+            if _rest_surface is not None:
+                try:
+                    _no, _ne = _pixie_actor_bounds(actor)
+                    _nb = _no.z - _ne.z
+                    _delta = _rest_surface - _nb
+                    if abs(_delta) > 0.5 and abs(_delta) <= 2000.0:
+                        _cur = actor.get_actor_location()
+                        actor.modify()
+                        actor.set_actor_location(unreal.Vector(_cur.x, _cur.y, _cur.z + _delta), False, True)
+                        _out["kept_on_surface"] = {"surface_z": round(_rest_surface, 2),
+                                                   "bottom_after_scale": round(_nb, 2), "moved_z_by": round(_delta, 2)}
+                        _out["floor_note"] = ("the scale changed the actor's height, so it was moved by %g cm in Z "
+                                              "to keep standing on z=%g (its bottom is on that surface again)"
+                                              % (round(_delta, 2), round(_rest_surface, 2)))
+                except Exception:
+                    pass
+            _output(_out)
         else:
             _output({
                 "error": f"Could not set {prop} on {actor.get_name()}: {result.get('error')}",

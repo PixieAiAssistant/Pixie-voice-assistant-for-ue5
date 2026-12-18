@@ -378,13 +378,24 @@ class PluginState:
 
 
 def _plugin_outdated(installed_version: str, package_version: str,
-                     installed_fingerprint: str, package_fingerprint: str) -> bool:
-    """Newer VersionName, or the same version with a different build (a rebuilt DLL)."""
+                     installed_fingerprint: str, package_fingerprint: str,
+                     locally_rebuilt: bool = False) -> bool:
+    """Newer VersionName, or the same version with a different build (a rebuilt DLL).
+    locally_rebuilt: Unreal compiled the plugin itself inside a C++ project (Intermediate/Build exists) — the
+    binaries changed, but that is not an older plugin, so it must not be re-installed on every start."""
     installed_key, package_key = _version_key(installed_version), _version_key(package_version)
     if installed_key != package_key:
         return installed_key < package_key
+    if locally_rebuilt:
+        return False
     return bool(installed_fingerprint and package_fingerprint
                 and installed_fingerprint != package_fingerprint)
+
+
+def _editor_rebuilt(folder: Path) -> bool:
+    """True when Unreal compiled this plugin inside the project: UBT leaves Intermediate/Build and replaces
+    the DLL. In a C++ project the editor did that for the shipped plugin because the package carried Source/."""
+    return (folder / "Intermediate" / "Build").is_dir()
 
 
 def plugin_state(project_path: str | os.PathLike | None, version: str) -> PluginState:
@@ -406,7 +417,8 @@ def plugin_state(project_path: str | os.PathLike | None, version: str) -> Plugin
             state.code = "wrong_engine"
         elif package is not None and _plugin_outdated(
                 state.installed_version, state.package_version,
-                state.installed_fingerprint, state.package_fingerprint):
+                state.installed_fingerprint, state.package_fingerprint,
+                locally_rebuilt=_editor_rebuilt(installed)):
             state.code = "outdated"
         else:
             state.code = "installed"
@@ -431,7 +443,21 @@ def install_plugin(project_path: str | os.PathLike | None, version: str) -> tupl
     try:
         if staging.exists():
             shutil.rmtree(staging)
-        shutil.copytree(package, staging, ignore=shutil.ignore_patterns("Intermediate", "*.pdb"))
+        # Source/ is NOT copied into the project: a C++ project compiles a plugin that carries source together with
+        # its own target, which replaced the shipped DLL (fingerprint changed -> "outdated" + a locked re-install on
+        # every start, F6) and cost 10-20 s per editor start. The shipped/local build has its Binaries; the source
+        # stays in Pixie's own ue_versions folder (plugin_source() -> builds for 5.0-5.7).
+        shutil.copytree(package, staging, ignore=shutil.ignore_patterns("Intermediate", "*.pdb", "Source"))
+        staged_uplugin = staging / f"{PLUGIN_NAME}.uplugin"
+        try:
+            info = json.loads(staged_uplugin.read_text(encoding="utf-8-sig"))
+            if info.get("Installed") is not True:
+                # Without Source/ Unreal loads the precompiled Binaries only for a plugin marked as installed;
+                # otherwise it asks for a rebuild from source (that no longer exists).
+                info["Installed"] = True
+                staged_uplugin.write_text(json.dumps(info, indent="\t"), encoding="utf-8")
+        except (OSError, ValueError):
+            pass
         old = target.with_name(PLUGIN_NAME + ".pixie_old")
         if old.exists():
             shutil.rmtree(old, ignore_errors=True)

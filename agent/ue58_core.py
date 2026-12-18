@@ -363,6 +363,114 @@ def _pixie_not_found(identifier, kind="Actor"):
     return res
 
 
+def _pixie_bounds_ignored(comp):
+    """Editor-only visuals whose bounds are not the actor's geometry: a DrawFrustumComponent reports 1000 cm
+    (FrustumEndDist), CameraProxyMeshComponent is a camera preview mesh, billboard/sprite/arrow icons are huge
+    compared to the actor. BP_ThirdPersonCharacter carried them, so get_actor_bounds(False) returned extent 1010
+    and the floor-snap lifted a character spawned at z=0 to z=940 (UE 5.9 stress run, C10)."""
+    try:
+        cname = comp.get_class().get_name().lower()
+    except Exception:
+        return True
+    for word in ("drawfrustum", "cameraproxy", "billboard", "sprite", "arrowcomponent", "textrender"):
+        if word in cname:
+            return True
+    return False
+
+def _pixie_actor_bounds(actor):
+    """(origin, extent) of the actor's real geometry, ignoring editor-only visuals.
+    1) colliding components only (DrawFrustum / CameraProxy declare NoCollision);
+    2) union of the component bounds without the debug/icon components (lights keep extent 0 instead of a
+       128 cm billboard); 3) plain engine bounds as the last resort."""
+    try:
+        _o, _e = actor.get_actor_bounds(True)
+        if _e.x > 0 and _e.y > 0 and _e.z > 0:
+            return _o, _e
+    except Exception:
+        pass
+    _scene = getattr(unreal, "SceneComponent", None)
+    _sys = getattr(unreal, "SystemLibrary", None)
+    _fn = getattr(_sys, "get_component_bounds", None) if _sys is not None else None
+    if _scene is not None and _fn is not None:
+        try:
+            lo = [None, None, None]
+            hi = [None, None, None]
+            for comp in actor.get_components_by_class(_scene):
+                if _pixie_bounds_ignored(comp):
+                    continue
+                try:
+                    _co, _ce, _cr = _fn(comp)
+                except Exception:
+                    continue
+                for i in range(3):
+                    c = (_co.x, _co.y, _co.z)[i]
+                    e = (_ce.x, _ce.y, _ce.z)[i]
+                    if e <= 0:
+                        continue
+                    low, high = c - e, c + e
+                    lo[i] = low if lo[i] is None else min(lo[i], low)
+                    hi[i] = high if hi[i] is None else max(hi[i], high)
+            if lo[0] is not None:
+                return (unreal.Vector((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0),
+                        unreal.Vector((hi[0] - lo[0]) / 2.0, (hi[1] - lo[1]) / 2.0, (hi[2] - lo[2]) / 2.0))
+            # Nothing contributed bounds (a light, a trigger): zero extent at the actor location.
+            _loc = actor.get_actor_location()
+            return unreal.Vector(_loc.x, _loc.y, _loc.z), unreal.Vector(0.0, 0.0, 0.0)
+        except Exception:
+            pass
+    return actor.get_actor_bounds(False)
+
+def _pixie_has_solid_mesh(actor):
+    # True when the actor draws a real Static/Skeletal mesh (lights, triggers and markers are not floors).
+    try:
+        comps = list(actor.get_components_by_class(unreal.MeshComponent))
+    except Exception:
+        return False
+    smc = getattr(unreal, "StaticMeshComponent", None)
+    skc = getattr(unreal, "SkeletalMeshComponent", None)
+    for comp in comps:
+        try:
+            if smc is not None and isinstance(comp, smc):
+                if comp.get_editor_property("static_mesh") is not None:
+                    return True
+            elif skc is not None and isinstance(comp, skc):
+                if comp.get_editor_property("skeletal_mesh_asset") is not None:
+                    return True
+        except Exception:
+            continue
+    return False
+
+def _pixie_support_surface(actor, x, y, below_z):
+    # Top Z of the highest solid mesh surface under (x, y) at or below below_z (the template floor top is z=0).
+    best = None
+    try:
+        all_actors = list(_eas().get_all_level_actors())
+    except Exception:
+        return None
+    self_name = ""
+    try:
+        self_name = actor.get_name()
+    except Exception:
+        pass
+    for other in all_actors:
+        try:
+            if other is actor or (self_name and other.get_name() == self_name):
+                continue
+            if not _pixie_has_solid_mesh(other):
+                continue
+            origin, extent = _pixie_actor_bounds(other)
+            if extent.x <= 0 or extent.y <= 0:
+                continue
+            if not (origin.x - extent.x - 2 <= x <= origin.x + extent.x + 2
+                    and origin.y - extent.y - 2 <= y <= origin.y + extent.y + 2):
+                continue
+            top = origin.z + extent.z
+            if top <= below_z + 1.0 and (best is None or top > best):
+                best = top
+        except Exception:
+            continue
+    return best
+
 def _pixie_template_character_mesh():
     """(skeletal_mesh_asset, anim_class) of the project's default character, for new Character Blueprints.
     Without a mesh a fresh Character Blueprint is invisible in the level, which made 'create a hero' pointless."""
@@ -428,6 +536,47 @@ def _get_blueprint_for_actor(actor):
         pass
     try:
         return unreal.BlueprintEditorLibrary.get_blueprint_asset(actor.get_outer())
+    except Exception:
+        return None
+
+_PIXIE_MAX_SNAP_LIFT = 250.0
+
+def _pixie_snap_to_surface(actor):
+    # An actor whose bounds straddle a solid surface (a cube spawned at z=0 has its bottom 50 cm under the floor)
+    # is lifted so its bottom rests ON that surface. Returns (new_location, info) or (None, None) if unchanged.
+    # A lift above 2.5 m means the bounds are not the real geometry: nothing is moved and info says why.
+    try:
+        origin, extent = _pixie_actor_bounds(actor)
+    except Exception:
+        return None, None
+    if extent.x <= 0 or extent.y <= 0 or extent.z <= 0:
+        return None, None
+    try:
+        cur = actor.get_actor_location()
+    except Exception:
+        return None, None
+    bottom = origin.z - extent.z
+    top = origin.z + extent.z
+    surface = _pixie_support_surface(actor, origin.x, origin.y, cur.z)
+    if surface is None:
+        return None, None
+    if bottom < surface - 0.5 and top > surface + 0.5:
+        lift = surface - bottom
+        if lift > _PIXIE_MAX_SNAP_LIFT:
+            return None, {"surface_z": round(surface, 2), "bottom_before": round(bottom, 2),
+                          "lifted_by": round(lift, 2),
+                          "refused": ("the actor would have to move %g cm up to reach the surface, so the bounds "
+                                      "look wrong (editor-only visuals) and it was left where it was" % lift)}
+        new_loc = unreal.Vector(cur.x, cur.y, cur.z + lift)
+        info = {"surface_z": round(surface, 2), "bottom_before": round(bottom, 2), "lifted_by": round(lift, 2)}
+        return new_loc, info
+    return None, None
+
+def _pixie_bottom_z(actor):
+    """World Z of the actor's lowest real geometry point (the actor location for a light)."""
+    try:
+        origin, extent = _pixie_actor_bounds(actor)
+        return round(origin.z - extent.z, 2)
     except Exception:
         return None
 
@@ -500,13 +649,29 @@ def _find_component(owner, component_name="", component_class=None):
     return None, None
 
 def _pixie_special_prop(obj, prop):
-    """ActorLabel/FolderPath are methods, not UPROPERTYs: reading them as a property always failed with an
-    <error: ...> string that littered every ue_get_actor_info reply. Returns (handled, value)."""
-    key = _normalize_prop_name(str(prop or "").strip()).lower()
+    """ActorLabel/FolderPath are methods, not UPROPERTYs, and Location/Rotation/Scale are not properties of an
+    ACTOR at all: reading them with get_editor_property always failed with an <error: ...> string that littered
+    every ue_get_actor_info / ue_inspect_properties reply (C5, D3). Returns (handled, value)."""
+    key = _normalize_prop_name(str(prop or "").strip()).lower().replace("_", "").replace(" ", "")
     _actor_cls = getattr(unreal, "Actor", None)
     _is_actor = _actor_cls is not None and isinstance(obj, _actor_cls)
-    if key in ("actor_label", "actorlabel", "label"):
+    if key in ("actorlabel", "label"):
         return True, _serialize(_safe_label(obj)) if _is_actor else None
+    if _is_actor and key in ("location", "actorlocation", "relativelocation", "worldlocation", "actorrelativelocation"):
+        try:
+            return True, _serialize(obj.get_actor_location())
+        except Exception:
+            return True, None
+    if _is_actor and key in ("rotation", "actorrotation", "relativerotation", "worldrotation", "actorrelativerotation"):
+        try:
+            return True, _serialize(obj.get_actor_rotation())
+        except Exception:
+            return True, None
+    if _is_actor and key in ("scale", "actorscale", "actorscale3d", "relativescale3d", "relativescale"):
+        try:
+            return True, _serialize(obj.get_actor_scale3d())
+        except Exception:
+            return True, None
     if key in ("folder_path", "folderpath"):
         if _is_actor:
             for attr in ("get_folder_path",):
@@ -545,11 +710,11 @@ def _toolset_get_properties(obj, properties):
         except Exception:
             pass
     for prop in remaining:
-        snaked = _normalize_prop_name(prop)
         try:
+            snaked = _resolve_prop_name(obj, prop)
             result[prop] = _serialize(obj.get_editor_property(snaked))
         except Exception as exc:
-            result[prop] = f"<error: {exc}>"
+            result[prop] = str(exc)[:240]
     return result
 
 def _pixie_struct_kind(obj, prop):

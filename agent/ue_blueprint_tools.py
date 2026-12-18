@@ -179,6 +179,10 @@ else:
             _output({"error": "UE could not create the Blueprint " + path})
         else:
             _result = {"created": path, "parent": cls.get_name(), "plugin_installed": _pixie_lib() is not None}
+            _low_path = path.lower()
+            if any(tag in _low_path for tag in ("/thirdperson/", "/firstperson/", "/variant_")):
+                _result["folder_note"] = ("created inside the template's folder; project Blueprints usually live in "
+                                          "/Game/Blueprints/BP_Name (the template folder is reset with the template)")
             _compile_and_save_blueprint(bp)
             try:
                 _char_cls = getattr(unreal, "Character", None)
@@ -305,6 +309,7 @@ else:
             if result is None:
                 if parent is None:
                     parent = next((it for it in items if it["root"]), None) or items[0]
+                _dup = next((it for it in items if not it["is_actor"] and it["class"].lower() == str(comp_cls.get_name()).lower()), None)
                 params = unreal.AddNewSubobjectParams(parent_handle=parent["handle"], new_class=comp_cls, blueprint_context=bp)
                 res = sds.add_new_subobject(params)
                 new_handle, fail = (res if isinstance(res, tuple) else (res, None))
@@ -315,6 +320,20 @@ else:
                         sds.rename_subobject(new_handle, unreal.Text(component_name))
                     info = _info(new_handle)
                     result = {"added": info["name"], "class": info["class"], "parent": parent["name"]}
+                    if str(info["class"]).lower() == "staticmeshcomponent":
+                        # A mesh component with no mesh is invisible (B14/A9): say how to make it visible.
+                        result["hint"] = ("A StaticMeshComponent without a StaticMesh is INVISIBLE: set its mesh with "
+                                          "ue_set_blueprint_property(blueprint_path='/Game/.../BP_Name', "
+                                          "component_name='%s', property_name='StaticMesh', "
+                                          "value='/Engine/BasicShapes/Cube.Cube')" % info["name"])
+                    if _dup is not None:
+                        # B14: a second PointLightComponent was added next to an existing one (the template then
+                        # used the first). Tell the model instead of silently stacking duplicates.
+                        result["existing_same_class"] = {"name": _dup["name"], "class": _dup["class"]}
+                        result["warning"] = ("The Blueprint already has %s '%s': a second %s was added. If the logic or a "
+                                             "template was meant for the existing component, use '%s' as component_name "
+                                             "(or remove the duplicate with ue_bp_components action=remove)."
+                                             % (_dup["class"], _dup["name"], info["class"], _dup["name"]))
                     changed = True
     elif act in ("remove", "rename", "attach"):
         target = _find(items, component_name)
@@ -1182,13 +1201,19 @@ interfaces AND the Event Graph logic itself (nodes + wires). Work only through t
    Combine them: health_system + fall_damage with damage_mode=apply_damage → falls go through the same health logic.
 STRICT WORKFLOW for everything else — never skip a step, never act from memory:
 1. Locate: an existing Blueprint → `ue_find_assets` / `ue_list_assets` (never invent /Game paths). A new one → `ue_bp_create`.
+   New project Blueprints go to /Game/Blueprints/BP_Name — not into the template's /Game/ThirdPerson/Blueprints folder.
 2. Inspect: `ue_bp_describe` before ANY change. It is the only truth about components, variables, functions, graphs and event ids.
 3. Structure: `ue_bp_components` (components), `ue_bp_variables`, `ue_bp_functions` (functions, params, overrides, dispatchers),
    `ue_bp_manage` (reparent, interfaces). Component/Class Defaults property values → `ue_set_blueprint_property`.
    To colour a mesh or assign a material to a Blueprint component use `ue_set_material` (never OverrideMaterials through a
    property tool). A new Character Blueprint gets the project's default mesh from `ue_bp_create`; if the reply warns that
    the mesh is missing, the actor is invisible: fix CharacterMesh0's mesh before telling the user the hero is ready.
+   A non-Character Blueprint needs a StaticMeshComponent WITH a StaticMesh to be visible: a Blueprint actor without a mesh
+   (or whose component has no mesh) spawns invisible — the spawn reply warns about it; fix the mesh before saying 'ready'.
+   ue_bp_components add warns when the same component class is already there: use the existing component's name instead
+   of adding a duplicate.
    Template params: use only names from `ue_bp_template template=list` (an unknown param is refused, nothing is changed).
+   The template reply echoes 'Params used' — compare it with the request (e.g. 100°/s asked → the reply must say 100°/s).
 4. Logic (Event Graph or a function graph):
    a. `ue_bp_find_nodes` for EVERY function / event / macro you plan to place, with blueprint_path set. Copy the exact
       `function` / `event` / `macro` value it returns. A name that did not come from ue_bp_find_nodes, ue_bp_describe,

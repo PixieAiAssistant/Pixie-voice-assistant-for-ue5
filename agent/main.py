@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "1.7.5"
+APP_VERSION = "1.7.6"
 
 
 # =========================================================================
@@ -1056,10 +1056,13 @@ def ue_find_actors(name_part: str = "", label_part: str = "", class_part: str = 
 # Names the model invents for an actor's transform. They are not editor properties: the transform is read from the
 # top-level location/rotation/scale of ue_get_actor_info and changed with ue_teleport_actor (field test BUG-F4).
 _TRANSFORM_ALIASES = {
-    "actorlocation": "location", "k2_setactorlocation": "location", "setactorlocation": "location",
-    "worldlocation": "location", "actorrotation": "rotation", "k2_setactorrotation": "rotation",
-    "setactorrotation": "rotation", "worldrotation": "rotation", "actortransform": "transform",
-    "actorscale": "scale", "actorscale3d": "scale", "setactorscale3d": "scale",
+    "location": "location", "relativelocation": "location", "actorlocation": "location",
+    "k2_setactorlocation": "location", "setactorlocation": "location", "worldlocation": "location",
+    "rotation": "rotation", "relativerotation": "rotation", "actorrotation": "rotation",
+    "k2_setactorrotation": "rotation", "setactorrotation": "rotation", "worldrotation": "rotation",
+    "scale": "scale", "relativescale3d": "scale", "relativescale": "scale", "actorscale": "scale",
+    "actorscale3d": "scale", "setactorscale3d": "scale",
+    "transform": "transform", "actortransform": "transform",
 }
 
 
@@ -1073,11 +1076,13 @@ def ue_get_actor_info(identifier: str, properties: str = "") -> str:
         return "❌ Give the actor name or label."
     prop_list = [p.strip() for p in properties.split(",") if p.strip()] if properties else COMMON_ACTOR_PROPERTIES
     # location/rotation/scale are always in the reply: do not try to read them as properties (an error the model trips on).
+    transform_wanted = [p for p in prop_list if _transform_alias(p)]
     prop_list = [p for p in prop_list if not _transform_alias(p)]
     return run_with_args(
         GET_ACTOR_INFO_SCRIPT,
         identifier=identifier.strip(),
         properties=prop_list,
+        transform_wanted=transform_wanted,
     )
 
 @licensing.requires_pro("UE actor tools")
@@ -1370,7 +1375,8 @@ tools_list = [
             name="open_app",
             description=(
                 "Open an INSTALLED program (desktop version): finds it like the Start menu does (also Microsoft Store "
-                "apps and desktop shortcuts), launches it, waits for its window and makes it active. Use for ANY "
+                "apps, desktop shortcuts and programs registered in the registry App Paths, e.g. Chrome/Edge/VLC), "
+                "launches the desktop .exe, waits for its window and makes it active. Use for ANY "
                 "'открой <программу>' request — Discord, Telegram, Steam, Блокнот/Notepad, Калькулятор, Unreal, Photoshop. "
                 "Pass the program's real name, preferably as it is spelled by its maker ('Discord', 'Telegram', 'Notepad'). "
                 "If it says the program is not installed, tell the user and ASK before opening a web version. Never "
@@ -1446,7 +1452,9 @@ tools_list = [
                 "Windows window control. minimize: minimize the active window; close_active: close the active window "
                 "(taskkill by PID, it will not close the Pixie console); close_by_name: close a window/process by exe name, "
                 "window title or app name, e.g. 'notepad', 'Calculator', 'Блокнот'; it checks that the window really closed "
-                "(❌ = nothing was closed). show_desktop: the desktop (Win+D)."
+                "(❌ = nothing was closed). It kills the WHOLE program: for a browser (chrome, msedge, firefox, yandex, "
+                "opera) only when the user explicitly asked to close the browser — a tab opened with open_url is not a "
+                "reason to kill all their tabs. show_desktop: the desktop (Win+D)."
             ),
             parameters=types.Schema(
                 type="OBJECT",
@@ -2172,8 +2180,8 @@ def _build_system_instruction() -> str:
 
         "🖥️ FULL PC CONTROL (unrestricted Windows assistant):\n"
         "You are a full-featured voice assistant for Windows. You can perform ANY action on the PC:\n"
-        "- OPEN A PROGRAM → `open_app` ('открой дискорд' → open_app name='Discord'). It launches the installed DESKTOP version and makes its window active.\n"
-        "  Never open a program through the browser, a web search or `execute_terminal_command`. If open_app says it is not installed, say so and ask whether to open the web version.\n"
+        "- OPEN A PROGRAM → `open_app` ('открой дискорд' → open_app name='Discord'). It launches the installed DESKTOP version (Start menu, desktop shortcut and the registry App Paths, so Chrome/Edge/VLC and other apps without a Start-menu entry are found too) and makes its window active.\n"
+        "  Never open a program through the browser, a web search or `execute_terminal_command`. If open_app says it is not installed, say so and ask whether to open the web version (then `open_url`). A web version is a separate, explicit choice — never a silent fallback for 'открой <программу>'.\n"
         "- OPEN A WEBSITE → `open_url` (default browser, new tab): 'открой телеграм веб' → https://web.telegram.org, 'найди на ютубе X' → https://www.youtube.com/results?search_query=X.\n"
         "  Never open sites by focusing a browser and typing the address with hotkeys, never press Win+D or minimize windows for this.\n"
         "- File operations via `manage_file` (create/read/list files and folders).\n"
@@ -2182,7 +2190,8 @@ def _build_system_instruction() -> str:
         "- Text input via `type_text` (paste via clipboard). Pass window=<program or title> when the text is meant for a specific app "
         "(after open_app the app is already active). The result names the window the text went into; if it is the wrong window or ❌, fix focus first — do not paste again blindly.\n"
         "- Window switching via `focus_window` (find a window by part of its title and bring it to focus).\n"
-        "- Windows: `window_control` — minimize, close_active (the foreground window), close_by_name ('notepad', 'chrome' — works without focus, the most reliable way to close an app), show_desktop.\n"
+        "- Windows: `window_control` — minimize, close_active (the foreground window), close_by_name ('notepad', 'Calculator' — works without focus, the most reliable way to close an app), show_desktop.\n"
+        "  close_by_name kills the WHOLE program. 'закрой всё, что мы открывали' → close only the desktop programs YOU opened with open_app; never call close_by_name on a browser (chrome, msedge, firefox, yandex, opera) after open_url — the user has their own tabs there: say the website was opened in their browser tab and they can close that tab themselves (only close the browser itself if the user explicitly asks to close the browser).\n"
         "- FILE PATHS: never invent a user name like C:\\Users\\username. Use the exact folders from WINDOWS SYSTEM below, "
         "~ or %USERPROFILE%, or a path relative to the profile like Downloads/plan.txt (manage_file resolves it).\n"
         "- TEXT FILES: create/read them with `manage_file` (UTF-8). Do not use cmd echo or PowerShell > redirects for Cyrillic "
@@ -2225,6 +2234,31 @@ def _build_system_instruction() -> str:
         "   - 'matches 2 actors' / 'Actor not found' come with candidates/similar names: use them (ask ONE short question\n"
         "     if ambiguous, or retry once with the exact name from the list). Never silently skip a failed step.\n"
         "   - After 'make it X' (colour, size, text, material) check the echoed value; if it differs — fix it before replying.\n"
+        "   - Templates echo 'Params used: …': if a number/text differs from the request (90°/s instead of 100, generic text), it\n"
+        "     is NOT done — fix it or tell the user what was applied. A ❌ 'not applied (nothing changed)' is an honest failure.\n"
+        "   - POSITION: spawn/teleport replies carry bottom_z (and snapped_to_surface / snap_skipped / kept_on_surface).\n"
+        "     If the user asked 'on the floor / ровно на полу' and bottom_z is not on the surface (floor top is z=0, so bottom_z\n"
+        "     must be ~0), or the reply has snap_skipped / warning — say so and fix it (ue_teleport_actor) before calling it done.\n"
+        "     Never say 'в центре / на полу / ровно' when the reply shows lifted_by > 100 or snap_skipped.\n"
+        "   - 'всё ровно / проверь' is a VERIFICATION task: after a multi-step build (room, stairs, arena) read the key actors\n"
+        "     once with ue_get_actor_info (it returns location, scale, bottom_z, support_z, gap_to_surface and, when it is\n"
+        "     off by >5 cm, 'floating_above_surface' / 'sunk_into_surface'). gap_to_surface ≈ 0 = stands on the surface;\n"
+        "     floating_above_surface = hangs N cm in the air; sunk_into_surface = sank N cm into it. If any reply shows\n"
+        "     floating/sunk, the user's 'ничего не висит и не провалилось' is NOT true: fix it (ue_teleport_actor / Z) or\n"
+        "     tell the user exactly what is off. ✅ on the edit calls is NOT a proof the result is straight.\n"
+        "   - Vague words with no default ('большой', 'поменьше', 'по-домашнему', 'красиво'): ask ONE short question to pin it\n"
+        "     ('большой — это ×2 к обычному кубу?') OR state the value you chose and apply it; never ignore the word silently\n"
+        "     and then describe the result as if it matched.\n"
+        "   - 'наши / созданные нами объекты / убери всё, что построили' = the actors YOU spawned in this conversation (their\n"
+        "     labels came in your own earlier replies), not every actor whose label contains 'Cube': list the level actors\n"
+        "     (ue_list_actors with coordinates/classes) and pick the ones you created (Table, CozyTable, Button…), plus the\n"
+        "     original ones the user asked to keep. Lights and props you made count too. Before saying 'остался только …'\n"
+        "     compare that ue_list_actors reply with the actors you created — one you did not delete is NOT gone.\n"
+        "     'герой' = the hero of this project/session (e.g. BP_Hero or the actor you created/placed); do not swap in the\n"
+        "     template's default pawn unless the user says 'стандартный персонаж'.\n"
+        "   - If a spawn reply has label_adjusted_from (you asked 'Floor', the new actor is 'Floor (1)'), every following\n"
+        "     call must use the NEW label 'Floor (1)': 'Floor' is a pre-existing actor — scaling it changes the template's\n"
+        "     floor instead of what you built.\n"
         "\n"
         "🚨 WINDOW FOCUS RULE:\n"
         "Do not force a `focus_window` call before every single operation.\n"
@@ -2315,7 +2349,10 @@ def _build_system_instruction() -> str:
         "then SPAWN X at an offset location — never duplicate the selected actor unless the user says 'дублируй/копию'.\n"
         "LOCATION is the actor CENTRE: a 100 cm cube at z=0 has its bottom 50 cm under the floor. Pixie checks the solid "
         "surface under a spawned/moved actor and lifts one that straddles it to stand on the floor ('snapped_to_surface', "
-        "'floor_note'); to stack on another actor use relative_to + placement=above.\n"
+        "'floor_note', 'bottom_z'); to stack on another actor use relative_to + placement=above; relative_to + left/right/"
+        "front/behind places it on the surface under the new spot (floor, table). Changing the scale of an actor that "
+        "stands on a surface keeps its bottom on it ('kept_on_surface', 'floor_note'). A 'snap_skipped' means the floor "
+        "check was refused — the actor stayed where it was put: read the reason and tell the user or fix it.\n"
         "COLOURS/MATERIALS: 'сделай красным / назначь материал' → ue_set_material(target=actor name/label or BP path, "
         "material_path=/Game/.../M_Name, component_name optional) — never Material/OverrideMaterials through a property tool. "
         "LightColor is an FColor: [r, g, b] 0-255 (e.g. [255, 200, 100] warm), and the result echoes the value read back.\n"
