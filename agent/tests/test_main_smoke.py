@@ -52,6 +52,9 @@ class MainSmokeTest(unittest.TestCase):
         self.assertTrue(self.report["system_instruction_has_delegation"])
         self.assertTrue(self.report["system_instruction_has_templates"])
         self.assertTrue(self.report["system_instruction_has_mouse"])
+        self.assertTrue(self.report["system_instruction_has_mouse_frame"],
+                        "the prompt must teach space='frame' for cropped pictures")
+        self.assertIn("frame", self.report["mouse_space_enum"])
         self.assertEqual(self.report["install_button_mentions"], 0)
         self.assertEqual(self.report["model"], "gemini-4-live")
 

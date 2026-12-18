@@ -10,7 +10,7 @@ import win_mouse
 import vision_stream
 
 # App version
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.7.2"
 
 
 # =========================================================================
@@ -1463,11 +1463,19 @@ tools_list = [
             name="mouse_control",
             description=(
                 "The REAL mouse cursor for any program's interface that has no dedicated tool. Coordinate spaces: "
-                "space='percent' (default) is 0..1000 on the primary screen shown in the video — (0,0) top-left "
-                "corner, (500,500) centre, (1000,1000) bottom-right; add monitor=N (action='screens' lists the "
-                "monitors) to use 0..1000 inside another monitor instead. space='desktop' is 0..1000 over ALL "
-                "monitors together (the picture a full-desktop screenshot shows; a point in a gap between displays is "
-                "refused). space='pixels' is exact desktop pixels (negative left of the primary). Actions: screens "
+                "space='frame' is 0..1000 INSIDE THE LAST SCREEN PICTURE YOU WERE SHOWN (the see_screen look or the "
+                "automatic frame above your last action) — use it for any CROPPED picture (the automatic frame "
+                "after a click is a ~45 % crop, region='active_window' is just that window, 'around_last_click' / "
+                "'around_cursor' is a zoomed crop): x,y are then the point's position inside THAT picture "
+                "(left edge x=0, right edge x=1000, top y=0, bottom y=1000) and the tool maps it to the real "
+                "desktop for you — it works for any crop, monitor, resolution and display scaling; every attached "
+                "frame's note says whether it is a crop and how it maps. space='percent' (default) is 0..1000 on "
+                "the WHOLE primary screen — (0,0) top-left corner, (500,500) centre, (1000,1000) bottom-right "
+                "(correct only when the picture you are reading is the full primary screen); add monitor=N "
+                "(action='screens' lists the monitors) to use 0..1000 inside another monitor instead. "
+                "space='desktop' is 0..1000 over ALL monitors together (the picture a full-desktop screenshot "
+                "shows; a point in a gap between displays is refused). space='pixels' is exact desktop pixels "
+                "(negative left of the primary). Actions: screens "
                 "(list the monitors and their rectangles); move (x, y); click (x, y, optional button "
                 "left/right/middle); double_click; right_click; middle_click; drag (x, y start -> to_x, to_y end, "
                 "optional button, duration_ms); scroll (clicks: positive = up, negative = down; optional x, y to "
@@ -1485,12 +1493,14 @@ tools_list = [
                     "action": types.Schema(type="STRING", format="enum",
                                            enum=["move", "click", "double_click", "right_click", "middle_click",
                                                  "drag", "scroll", "position", "screens"]),
-                    "x": types.Schema(type="INTEGER", description="Target X (0..1000 percent/desktop, or desktop pixels)"),
-                    "y": types.Schema(type="INTEGER", description="Target Y (0..1000 percent/desktop, or desktop pixels)"),
-                    "to_x": types.Schema(type="INTEGER", description="Drag end X"),
-                    "to_y": types.Schema(type="INTEGER", description="Drag end Y"),
-                    "space": types.Schema(type="STRING", format="enum", enum=["percent", "desktop", "pixels"],
-                                          description="percent (default): 0..1000 of the primary screen; desktop: 0..1000 of all monitors together; pixels: real desktop pixels"),
+                    "x": types.Schema(type="INTEGER",
+                                      description="Target X (frame: 0..1000 inside the last picture you saw; percent/desktop: 0..1000; pixels: desktop pixels)"),
+                    "y": types.Schema(type="INTEGER",
+                                      description="Target Y (frame: 0..1000 inside the last picture you saw; percent/desktop: 0..1000; pixels: desktop pixels)"),
+                    "to_x": types.Schema(type="INTEGER", description="Drag end X (same space as x)"),
+                    "to_y": types.Schema(type="INTEGER", description="Drag end Y (same space as x)"),
+                    "space": types.Schema(type="STRING", format="enum", enum=["percent", "desktop", "pixels", "frame"],
+                                          description="frame: 0..1000 inside the last picture you were shown (use for a crop — the automatic frames are crops); percent (default): 0..1000 of the whole primary screen; desktop: 0..1000 of all monitors together; pixels: real desktop pixels"),
                     "monitor": types.Schema(type="INTEGER",
                                             description="With space='percent': 1-based monitor number from action='screens' (1 = primary)"),
                     "button": types.Schema(type="STRING", format="enum", enum=["left", "right", "middle"],
@@ -1521,8 +1531,9 @@ tools_list = [
                 "Optional region: 'screen' (default, whole primary screen), 'monitor' (with monitor=N), "
                 "'active_window' (the focused window), 'around_last_click' (zoomed around your last click), "
                 "'around_cursor', or 'rect' with x,y,w,h in the mouse_control coordinate space "
-                "(space='percent'|'desktop'|'pixels'). A cropped region is a zoomed, more readable view for a "
-                "small token cost."
+                "(space='percent'|'desktop'|'pixels'|'frame'). A cropped region is a zoomed, more readable view for "
+                "a small token cost. Every attached picture comes with a note that tells you exactly whether it is "
+                "the full screen or a CROP and how to point at something in it (mouse_control space='frame')."
             ),
             parameters=types.Schema(
                 type="OBJECT",
@@ -1537,7 +1548,7 @@ tools_list = [
                     "y": types.Schema(type="INTEGER", description="rect: top Y (0..1000 percent/desktop, or pixels)"),
                     "w": types.Schema(type="INTEGER", description="rect: width"),
                     "h": types.Schema(type="INTEGER", description="rect: height"),
-                    "space": types.Schema(type="STRING", format="enum", enum=["percent", "desktop", "pixels"],
+                    "space": types.Schema(type="STRING", format="enum", enum=["percent", "desktop", "pixels", "frame"],
                                           description="Coordinate space for region='rect' (same as mouse_control)"),
                     "fps": types.Schema(type="NUMBER", description="watch: frames per second, 0.2..1.0 (API cap 1 FPS)"),
                     "seconds": types.Schema(type="INTEGER", description="watch: how long, 5..60 s"),
@@ -2188,6 +2199,13 @@ def _windows_system_block() -> str:
         info = win_apps.windows_info()
     except Exception:
         return ""
+    display = ""
+    try:
+        display = (f"\nDisplay: {win_mouse.screen_summary()} ({win_mouse.dpi_awareness_name()} process) — screen "
+                   f"frames and mouse_control coordinates are in these PHYSICAL pixels; Windows display scaling "
+                   f"(125 %, 150 %, 200 %…) is already included, so no conversion is needed.")
+    except Exception:
+        pass
     return (
         "\n\n--- WINDOWS SYSTEM ---\n"
         f"User: {info.get('user', '')} (profile folder: {info.get('profile', '')})\n"
@@ -2195,6 +2213,7 @@ def _windows_system_block() -> str:
         f"Documents: {info.get('documents', '')}\n"
         f"OS: {info.get('os', '')} (cmd `ver` prints '10.0.{info.get('build', 0)}' even on Windows 11: answer with this real version).\n"
         "manage_file reads/writes UTF-8; cmd echo and PowerShell redirects write cp866 and break Cyrillic."
+        f"{display}"
     )
 
 
@@ -2274,16 +2293,29 @@ def _build_system_instruction() -> str:
         "\n"
         "🖱 MOUSE CONTROL: you can drive the REAL mouse cursor with `mouse_control` when no other tool fits — to click\n"
         "a visible button, open a menu, drag a slider or select something in a custom app, a game UI or a canvas.\n"
-        "Coordinates: space='percent' (default) is 0..1000 on the primary screen — (0,0) top-left corner, (500,500)\n"
-        "centre, (1000,1000) bottom-right; estimate the position from the frame you were given (a see_screen look or\n"
-        "the automatic frame after your previous action), e.g. a button in the middle of the right half ≈ (750, 500).\n"
-        "On a multi-monitor PC: action='screens' lists every monitor; space='percent' with monitor=N aims 0..1000\n"
-        "inside monitor N; space='desktop' is 0..1000 over ALL monitors together; space='pixels' takes real desktop\n"
-        "pixels (negative left of the primary).\n"
+        "HOW TO TURN A PICTURE INTO COORDINATES — the picture you are looking at is often NOT the whole screen:\n"
+        "the automatic frame after a click/action is a crop of about 45 % of the monitor around that point,\n"
+        "region='active_window' is just that window and 'around_last_click'/'around_cursor' is a zoomed crop.\n"
+        "Every attached picture comes with a note that says whether it shows the whole primary screen or a CROP\n"
+        "and gives its exact rectangle. For a CROP never pass the point's 0..1000 of the picture as\n"
+        "space='percent' — that is 0..1000 of the WHOLE screen and the cursor lands somewhere else entirely.\n"
+        "Use the default for any picture instead: `space='frame'` with x, y = the point's position INSIDE the\n"
+        "picture you see, 0..1000 from its own edge to edge (left edge x=0, right edge x=1000, top y=0, bottom\n"
+        "y=1000). Example: a button halfway across the picture and a quarter down = x=500, y=250 with\n"
+        "space='frame'. It maps to the real desktop for you and it is correct for crops, other monitors, 4K at\n"
+        "150 %, any resolution and any downscaling — so when in doubt, use space='frame'.\n"
+        "`space='percent'` (default) is 0..1000 of the WHOLE primary screen — (0,0) top-left, (500,500) centre,\n"
+        "(1000,1000) bottom-right — use it only when the picture really is the full primary screen; add monitor=N\n"
+        "for 0..1000 inside another monitor. On a multi-monitor PC: action='screens' lists every monitor;\n"
+        "space='desktop' is 0..1000 over ALL monitors together; space='pixels' takes real desktop pixels\n"
+        "(negative left of the primary).\n"
         "Actions: screens; move; click (x, y, optional button); double_click; right_click; middle_click; drag (x, y ->\n"
         "to_x, to_y); scroll (clicks: + up, - down; optional x, y first); position. The result always says where the\n"
         "cursor REALLY is — trust it. If the result starts with ⚠️ the cursor is not at the target or Windows refused\n"
         "the input (an elevated window or a UAC prompt is in front): look at the screen again and do not click blindly.\n"
+        "If the result says a point was far from where you meant, re-check the picture's note (crop or full screen)\n"
+        "and use space='frame' with the point inside the picture. A note about x/y being clamped means you passed\n"
+        "pixel-like numbers into the 0..1000 grid — use space='pixels' or space='frame'.\n"
         "Move and verify before an important click; after clicking a button that opens something, use the freshly\n"
         "attached frame (or see_screen look) before clicking again.\n"
         "Prefer open_app / focus_window / type_text / press_key / ue_* tools whenever they can do the job; the mouse is\n"
@@ -3084,6 +3116,10 @@ async def main():
     print("="*50)
 
     minimize_our_console()
+    try:
+        print(f"[System]: Display: {win_mouse.screen_summary()} ({win_mouse.dpi_awareness_name()} process)")
+    except Exception:
+        pass
     # Live models (gemini-3.1-flash-live-preview, gemini-3.8-live, gemini-4-live)
     # are available only through api_version="v1alpha": on v1beta (the SDK default)
     # the Live API WebSocket answers HTTP 404 for any model.

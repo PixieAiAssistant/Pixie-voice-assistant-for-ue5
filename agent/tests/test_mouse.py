@@ -99,6 +99,52 @@ class CoordinateTest(unittest.TestCase):
                          "a monitor left of the primary has negative pixels")
         self.assertEqual(m.to_pixels(99999, 99999, "pixels", PRIMARY, VIRTUAL), (3839, 2159))
 
+    def test_frame_space_maps_the_last_picture_to_the_desktop(self):
+        # The 45 % crop the automatic frame shows after a click — reading a point off THIS picture and
+        # passing it as "percent" of the screen used to drop the cursor far from the target.
+        picture = m.Rect(1056, 594, 1728, 972)
+        with mock.patch.object(m, "last_frame_rect", lambda: picture):
+            self.assertEqual(m.to_pixels(0, 0, "frame", PRIMARY, VIRTUAL), (1056, 594))
+            self.assertEqual(m.to_pixels(1000, 1000, "frame", PRIMARY, VIRTUAL), (2783, 1565))
+            self.assertEqual(m.to_pixels(500, 500, "frame", PRIMARY, VIRTUAL),
+                             (1056 + round(0.5 * 1727), 594 + round(0.5 * 971)),
+                             "the picture centre is the crop centre, not the screen centre")
+            self.assertNotEqual(m.to_pixels(600, 300, "frame", PRIMARY, VIRTUAL),
+                                m.to_pixels(600, 300, "percent", PRIMARY, VIRTUAL),
+                                "the same numbers in percent aim at another place of the screen")
+            for alias in ("image", "picture", "view", "last_frame", "crop", "screenshot"):
+                self.assertEqual(m.to_pixels(750, 250, alias, PRIMARY, VIRTUAL),
+                                 m.to_pixels(750, 250, "frame", PRIMARY, VIRTUAL), alias)
+        with mock.patch.object(m, "last_frame_rect", lambda: m.Rect(-1920, 0, 1920, 1080)):
+            self.assertEqual(m.to_pixels(500, 500, "frame", PRIMARY, VIRTUAL), (-960, 540),
+                             "a picture of the second monitor maps inside that monitor")
+
+    def test_frame_space_without_a_picture_is_refused_with_a_hint(self):
+        with mock.patch.object(m, "last_frame_rect", lambda: None):
+            with self.assertRaises(m.MouseError) as caught:
+                m.to_pixels(500, 500, "frame", PRIMARY, VIRTUAL)
+        self.assertIn("see_screen", str(caught.exception))
+        with mock.patch.object(m, "last_frame_rect", lambda: m.Rect(0, 0, 100, 100)):
+            with self.assertRaises(m.MouseError):
+                m.to_pixels(500, 500, "frame", PRIMARY, VIRTUAL, monitor=2, mons=MONS)
+
+    def test_frame_provider_accepts_a_rect_or_a_tuple(self):
+        previous = m._FRAME_RECT_PROVIDER
+        try:
+            m.set_frame_provider(lambda: (10, 20, 100, 50))
+            self.assertEqual(m.last_frame_rect(), m.Rect(10, 20, 100, 50))
+            m.set_frame_provider(lambda: m.Rect(5, 6, 70, 80))
+            self.assertEqual(m.last_frame_rect(), m.Rect(5, 6, 70, 80))
+            m.set_frame_provider(lambda: "garbage")
+            self.assertIsNone(m.last_frame_rect())
+            m.set_frame_provider(lambda: 1 / 0)
+            self.assertIsNone(m.last_frame_rect())
+            m.set_frame_provider(None)
+            self.assertIsNone(m.last_frame_rect())
+            self.assertEqual(m._space_name("frame"), "frame")
+        finally:
+            m.set_frame_provider(previous)
+
     def test_conversion_errors_are_model_fixable(self):
         with self.assertRaises(m.MouseError):
             m.to_pixels(None, 10, "percent", PRIMARY, VIRTUAL)
@@ -207,6 +253,21 @@ class MonitorLayoutTest(unittest.TestCase):
                          {"left": 5, "top": 5, "width": 100, "height": 100}, "single entry wins")
         self.assertIsNone(m.pick_video_monitor([]))
         self.assertIsNone(m.pick_video_monitor(None))
+
+    def test_frame_note_maps_a_picture_to_mouse_control_space(self):
+        whole = m.frame_note(PRIMARY, primary=PRIMARY, mons=MONS)
+        self.assertIn("0..1000 inside the picture IS space='percent'", whole)
+        self.assertNotIn("ONLY A CROP", whole)
+        note = m.frame_note(m.Rect(1056, 594, 1728, 972), primary=PRIMARY, mons=MONS)
+        self.assertIn("ONLY A CROP", note)
+        self.assertIn("space='frame'", note)
+        self.assertIn("x=275..725", note)
+        self.assertIn("y=275..725", note)
+        second = m.frame_note(m.Rect(-960, 0, 1920, 1080), primary=PRIMARY, mons=MONS)
+        self.assertIn("ONLY A CROP", second)
+        self.assertIn("monitor 2", second)
+        self.assertIn("space='frame'", second)
+        self.assertEqual(m.frame_note(m.Rect(0, 0, 0, 10), primary=PRIMARY), "")
 
     def test_screenshot_note_maps_image_pixels_to_desktop_pixels(self):
         with mock.patch.object(m, "virtual_rect", lambda: VIRTUAL), \
@@ -332,6 +393,30 @@ class ActionTest(unittest.TestCase):
         self.assertIn("per-monitor-aware", res)
 
 
+    def test_cursor_moves_to_the_point_seen_in_the_last_picture(self):
+        desk = FakeDesktop()
+        picture = m.Rect(1056, 594, 1728, 972)
+        with desk.patch(), mock.patch.object(m, "last_frame_rect", lambda: picture):
+            res = m.run({"action": "click", "x": 250, "y": 750, "space": "frame"})
+        self.assertIn("✅ Clicked", res)
+        self.assertEqual(desk.cursor, [1056 + round(0.25 * 1727), 594 + round(0.75 * 971)],
+                         "the point inside the crop is clicked on the real screen")
+        self.assertEqual(len(desk.buttons), 2)
+        self.assertIn("space='frame' mapped through the picture", res)
+        self.assertIn("(1056,594)-(2783,1565)", res)
+
+    def test_pixel_like_numbers_in_the_grid_get_a_correcting_hint(self):
+        desk = FakeDesktop()
+        with desk.patch():
+            res = m.run({"action": "move", "x": 1500, "y": 800})
+            self.assertIn("✅", res)
+            self.assertIn("clamped", res)
+            self.assertIn("space='pixels'", res)
+            clean = m.run({"action": "move", "x": 1500, "y": 800, "space": "pixels"})
+            self.assertNotIn("clamped", clean)
+            self.assertNotIn("clamped", m.run({"action": "move", "x": 500, "y": 500}))
+            self.assertNotIn("clamped", m.run({"action": "screens"}))
+
     def test_screens_action_lists_monitors_with_coordinates(self):
         desk = FakeDesktop()
         with desk.patch():
@@ -408,6 +493,133 @@ class ActionTest(unittest.TestCase):
             self.assertTrue(m.run({"action": "drag", "x": 1, "y": 2}).startswith("❌"))
             self.assertTrue(m.run({"action": "move", "x": 1, "y": 2, "monitor": 9}).startswith("❌"))
         self.assertEqual(desk.buttons, [])
+
+
+class ResolutionMatrixTest(unittest.TestCase):
+    """The coordinate math must behave the SAME on every display size, orientation, monitor layout and Windows
+    scaling — no per-user tuning. The mouse works in PHYSICAL pixels, so a Windows scale (125/150/200 %) does
+    not change any number here; it only changes how big the UI looks inside those pixels."""
+
+    # (name, primary rect, all monitors) — the union of the monitors is the virtual desktop.
+    LAYOUTS = [
+        ("1366x768 laptop", m.Rect(0, 0, 1366, 768), [m.Rect(0, 0, 1366, 768)]),
+        ("1920x1080 (any Windows scaling)", m.Rect(0, 0, 1920, 1080), [m.Rect(0, 0, 1920, 1080)]),
+        ("2560x1440", m.Rect(0, 0, 2560, 1440), [m.Rect(0, 0, 2560, 1440)]),
+        ("2880x1800 surface", m.Rect(0, 0, 2880, 1800), [m.Rect(0, 0, 2880, 1800)]),
+        ("3840x2160 4K", m.Rect(0, 0, 3840, 2160), [m.Rect(0, 0, 3840, 2160)]),
+        ("5120x2880 5K", m.Rect(0, 0, 5120, 2880), [m.Rect(0, 0, 5120, 2880)]),
+        ("7680x4320 8K", m.Rect(0, 0, 7680, 4320), [m.Rect(0, 0, 7680, 4320)]),
+        ("portrait 1080x1920", m.Rect(0, 0, 1080, 1920), [m.Rect(0, 0, 1080, 1920)]),
+        ("ultrawide 5120x1440", m.Rect(0, 0, 5120, 1440), [m.Rect(0, 0, 5120, 1440)]),
+        ("4K primary + 1080p on the left", m.Rect(0, 0, 3840, 2160),
+         [m.Rect(0, 0, 3840, 2160), m.Rect(-1920, 0, 1920, 1080)]),
+        ("laptop 1080p + monitor above", m.Rect(0, 0, 1920, 1080),
+         [m.Rect(0, 0, 1920, 1080), m.Rect(0, -1080, 1920, 1080)]),
+        ("three monitors, mixed sizes/scales", m.Rect(0, 0, 2880, 1620),
+         [m.Rect(0, 0, 2880, 1620), m.Rect(-1920, 0, 1920, 1080), m.Rect(2880, 200, 1920, 1080)]),
+    ]
+    GRID = (0, 1, 125, 250, 500, 750, 999, 1000)
+
+    @staticmethod
+    def virtual_of(rects):
+        left = min(r.left for r in rects)
+        top = min(r.top for r in rects)
+        right = max(r.right for r in rects)
+        bottom = max(r.bottom for r in rects)
+        return m.Rect(left, top, right - left + 1, bottom - top + 1)
+
+    def test_percent_grid_hits_the_same_relative_place_on_every_resolution(self):
+        for name, primary, rects in self.LAYOUTS:
+            virtual = self.virtual_of(rects)
+            with self.subTest(layout=name):
+                self.assertEqual(m.to_pixels(0, 0, "percent", primary, virtual),
+                                 (primary.left, primary.top), "top-left corner")
+                self.assertEqual(m.to_pixels(1000, 1000, "percent", primary, virtual),
+                                 (primary.right, primary.bottom), "bottom-right corner")
+                self.assertEqual(m.to_pixels(500, 500, "percent", primary, virtual),
+                                 (primary.left + round(0.5 * (primary.width - 1)),
+                                  primary.top + round(0.5 * (primary.height - 1))), "exact centre")
+                for fx in self.GRID:
+                    for fy in self.GRID:
+                        px, py = m.to_pixels(fx, fy, "percent", primary, virtual)
+                        self.assertTrue(primary.contains(px, py), (fx, fy, px, py))
+                        back = m.pixels_to_percent(px, py, primary)
+                        self.assertLessEqual(abs(back[0] - fx), 1, (fx, fy, px, py, back))
+                        self.assertLessEqual(abs(back[1] - fy), 1, (fx, fy, px, py, back))
+                # monotonic: a larger model coordinate never lands to the left / above
+                xs = [m.to_pixels(v, 500, "percent", primary, virtual)[0] for v in self.GRID]
+                ys = [m.to_pixels(500, v, "percent", primary, virtual)[1] for v in self.GRID]
+                self.assertEqual(xs, sorted(xs))
+                self.assertEqual(ys, sorted(ys))
+
+    def test_percent_is_physical_pixels_not_logical_ones(self):
+        # 1920x1080 at 150 % Windows scaling: the mouse must use the real 1920x1080 panel, never the 1280x720
+        # logical grid (the classic DPI mismatch that misses by the scale factor).
+        primary = m.Rect(0, 0, 1920, 1080)
+        self.assertEqual(m.to_pixels(500, 500, "percent", primary, primary), (960, 540))
+        self.assertNotEqual(m.to_pixels(500, 500, "percent", primary, primary), (640, 360))
+
+    def test_desktop_and_monitor_grids_on_multi_monitor_layouts(self):
+        for name, primary, rects in self.LAYOUTS:
+            virtual = self.virtual_of(rects)
+            mons = [m.Monitor(i + 1, r, r == primary) for i, r in enumerate(rects)]
+            with self.subTest(layout=name):
+                self.assertEqual(m.to_pixels(0, 0, "desktop", primary, virtual), (virtual.left, virtual.top))
+                self.assertEqual(m.to_pixels(1000, 1000, "desktop", primary, virtual),
+                                 (virtual.right, virtual.bottom))
+                for mon in mons:
+                    self.assertEqual(m.to_pixels(0, 0, "percent", primary, virtual, monitor=mon.index, mons=mons),
+                                     (mon.rect.left, mon.rect.top))
+                    self.assertEqual(
+                        m.to_pixels(1000, 1000, "percent", primary, virtual, monitor=mon.index, mons=mons),
+                        (mon.rect.right, mon.rect.bottom))
+                    self.assertEqual(m.to_pixels(500, 500, "percent", primary, virtual, monitor=mon.index, mons=mons),
+                                     (mon.rect.left + round(0.5 * (mon.rect.width - 1)),
+                                      mon.rect.top + round(0.5 * (mon.rect.height - 1))))
+
+    def test_frame_space_is_exact_for_any_crop_on_any_resolution(self):
+        for name, primary, _rects in self.LAYOUTS:
+            with self.subTest(layout=name):
+                for frac in (0.45, 0.3, 1.0):
+                    width = max(320, min(primary.width, int(round(primary.width * frac))))
+                    height = max(180, min(primary.height, int(round(primary.height * frac))))
+                    frame = m.Rect(primary.left + (primary.width - width) // 3,
+                                   primary.top + (primary.height - height) // 3, width, height)
+                    with mock.patch.object(m, "last_frame_rect", lambda frame=frame: frame):
+                        self.assertEqual(m.to_pixels(0, 0, "frame", primary, primary), (frame.left, frame.top))
+                        self.assertEqual(m.to_pixels(1000, 1000, "frame", primary, primary),
+                                         (frame.right, frame.bottom))
+                        for fx, fy in ((500, 500), (250, 750), (900, 100), (1000, 0)):
+                            px, py = m.to_pixels(fx, fy, "frame", primary, primary)
+                            self.assertTrue(frame.contains(px, py), (name, fx, fy, px, py))
+                            self.assertEqual((px, py), (frame.left + round(fx / 1000 * (frame.width - 1)),
+                                                        frame.top + round(fy / 1000 * (frame.height - 1))))
+
+    def test_sendinput_normalisation_round_trips_within_one_pixel_on_every_layout(self):
+        for name, primary, rects in self.LAYOUTS:
+            virtual = self.virtual_of(rects)
+            payloads = []
+            with self.subTest(layout=name), mock.patch.object(m, "virtual_rect", lambda v=virtual: v), \
+                    mock.patch.object(m, "_send", lambda payload: payloads.append(payload) or True):
+                points = [(virtual.left, virtual.top), (virtual.right, virtual.bottom),
+                          (virtual.left, virtual.bottom), (primary.left, primary.top),
+                          (primary.right, primary.bottom),
+                          (virtual.left + virtual.width // 3, virtual.top + virtual.height // 7),
+                          (virtual.left + 2 * virtual.width // 3, virtual.top + 5 * virtual.height // 6)]
+                for px, py in points:
+                    payloads.clear()
+                    m._send_move_absolute(px, py)
+                    self.assertEqual(len(payloads), 1)
+                    dx, dy = payloads[0]["dx"], payloads[0]["dy"]
+                    self.assertTrue(0 <= dx <= 65535 and 0 <= dy <= 65535)
+                    # Windows maps the normalised value back over the virtual desktop's width-1 / height-1
+                    back_x = virtual.left + round(dx * (virtual.width - 1) / 65535)
+                    back_y = virtual.top + round(dy * (virtual.height - 1) / 65535)
+                    self.assertLessEqual(abs(back_x - px), 1, (name, px, py, dx, back_x))
+                    self.assertLessEqual(abs(back_y - py), 1, (name, px, py, dy, back_y))
+                m._send_move_absolute(virtual.right, virtual.bottom)
+                self.assertEqual((payloads[-1]["dx"], payloads[-1]["dy"]), (65535, 65535),
+                                 "the bottom-right target must clamp to the maximum normalised value")
 
 
 if __name__ == "__main__":

@@ -557,10 +557,12 @@ def screenshot(path: str = "") -> str:
     note = ""
     try:
         from PIL import ImageGrab
-        image = ImageGrab.grab(all_screens=True)
+        import win_mouse
+        # Physical pixels on every monitor (same space as mouse_control), whatever the process awareness.
+        with win_mouse._dpi_scope():
+            image = ImageGrab.grab(all_screens=True)
         image.save(target)
         try:
-            import win_mouse
             note = win_mouse.screenshot_note(image.size[0], image.size[1])
         except Exception:
             note = ""

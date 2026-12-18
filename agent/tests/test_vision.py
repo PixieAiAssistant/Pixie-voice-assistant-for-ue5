@@ -381,6 +381,49 @@ class VisionServiceTest(unittest.TestCase):
             self.assertIn("(1920,1080)", res)
             self.assertIn("crop", res)
 
+    def test_attachments_note_gives_the_crop_mapping(self):
+        svc = self.make(auto_frame=False)
+        with geometry_patch():
+            svc.tool({"action": "look", "region": "around_last_click"})       # cursor at (100,100) → a crop
+            atts = svc.collect_after_tool("see_screen", {"action": "look"}, "ok")
+            note = v.attachments_note(atts)
+            self.assertIn("ONLY A CROP", note)
+            self.assertIn("space='frame'", note)
+            self.assertEqual(atts[0].rect, svc.last_frame_rect())
+            self.assertEqual(svc.last_frame_rect(), self.grabber.calls[-1][0])
+            svc2 = self.make(auto_frame=False)
+            svc2.tool({"action": "look"})
+            full = v.attachments_note(svc2.collect_after_tool("see_screen", {"action": "look"}, "ok"))
+            self.assertIn("whole primary screen", full)
+            self.assertNotIn("ONLY A CROP", full)
+
+    def test_space_frame_hits_the_centre_of_the_picture_that_was_shown(self):
+        """The regression: the automatic frame after a click is a 45 % crop, so a point read off the picture
+        must be mapped from the picture's own rectangle — passing it as space='percent' landed far away."""
+        svc = self.make(auto_frame=False)
+        with geometry_patch(), mock.patch.object(wm, "primary_rect", lambda: PRIMARY), \
+                mock.patch.object(wm, "virtual_rect", lambda: VIRTUAL), \
+                mock.patch.object(wm, "_FRAME_RECT_PROVIDER", svc.last_frame_rect):
+            res = svc.tool({"action": "look", "region": "around_cursor"})          # a crop around (100,100)
+            svc.collect_after_tool("see_screen", {"action": "look"}, res)
+            picture = svc.last_frame_rect()
+            self.assertEqual((picture.width, picture.height), (1728, 972))
+            self.assertNotEqual(picture, PRIMARY, "the picture is a crop, not the whole screen")
+            center = wm.to_pixels(500, 500, "frame")
+            self.assertEqual(center, (picture.left + round(0.5 * (picture.width - 1)),
+                                      picture.top + round(0.5 * (picture.height - 1))))
+            wrong = wm.to_pixels(500, 500, "percent")
+            self.assertEqual(wrong, (1920, 1080))
+            self.assertGreater(abs(center[0] - wrong[0]) + abs(center[1] - wrong[1]), 1000,
+                               "the old percent reading would have missed by >1000 px")
+
+    def test_stream_frames_also_update_the_frame_rectangle(self):
+        svc = self.make(auto_frame=False)
+        with geometry_patch():
+            svc.tool({"action": "watch", "fps": 1, "seconds": 5})
+            svc.capture_stream({"region": "monitor", "monitor": 2})
+            self.assertEqual(svc.last_frame_rect(), SECOND)
+
     def test_status_and_reset_session(self):
         svc = self.make()
         with geometry_patch():

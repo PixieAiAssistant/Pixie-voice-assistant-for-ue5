@@ -11,10 +11,16 @@ Why this module exists and why the cursor used to land in the wrong place:
   * the video frame is downscaled, so model coordinates are not screen pixels at all.
 
 Coordinate spaces (`space=`):
-  * "percent" (default): **0..1000 relative to the primary screen** (the screen shown in the video):
-    (0,0) = top-left corner, (500,500) = centre, (1000,1000) = bottom-right. Scale-free: the same call
-    works on 1080p, 4K at 150 % and mixed-DPI desktops. Add `monitor=N` (from action="screens") to aim
-    inside another monitor the same way.
+  * "percent" (default): **0..1000 relative to the primary screen**: (0,0) = top-left corner,
+    (500,500) = centre, (1000,1000) = bottom-right. Scale-free: the same call works on 1080p, 4K at 150 %
+    and mixed-DPI desktops. Add `monitor=N` (from action="screens") to aim inside another monitor the same way.
+  * "frame": **0..1000 inside the LAST screen picture the model was shown** (see set_frame_provider; the
+    vision service registers the rectangle of every frame it attaches). The on-demand pictures are often
+    CROPS — the automatic frame after a click is ~45 % of the monitor and an active-window frame is just that
+    window — so 0..1000 of the picture is NOT 0..1000 of the screen: reading a point off the picture and
+    passing it as "percent" landed the cursor far from the target. With "frame" the model gives the point's
+    position inside the picture it sees and the tool maps it to real desktop pixels for any crop, monitor,
+    resolution, downscaling or display scaling.
   * "desktop": 0..1000 relative to the WHOLE virtual desktop (all monitors, the picture a full-desktop
     screenshot shows). A point that falls in a gap between differently placed monitors is refused with a
     clear error instead of dropping the cursor on the nearest edge.
@@ -100,10 +106,13 @@ _BUTTONS = {
     "right": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
     "middle": (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
 }
-SPACES = ("percent", "desktop", "pixels")
+SPACES = ("percent", "desktop", "pixels", "frame")
 _SPACE_ALIASES = {"percent": "percent", "primary": "percent", "screen": "percent",
                   "desktop": "desktop", "virtual": "desktop", "all": "desktop",
-                  "pixels": "pixels", "pixel": "pixels", "px": "pixels"}
+                  "pixels": "pixels", "pixel": "pixels", "px": "pixels",
+                  "frame": "frame", "image": "frame", "picture": "frame", "view": "frame",
+                  "last_frame": "frame", "last": "frame", "crop": "frame", "shot": "frame",
+                  "screenshot": "frame", "photo": "frame"}
 ACTIONS = ("move", "click", "double_click", "right_click", "middle_click", "drag", "scroll", "position",
            "screens")
 
@@ -380,6 +389,40 @@ def virtual_rect() -> Rect:
     return primary_rect()
 
 
+# The rectangle of the last screen picture the model was shown (see_screen look / an automatic frame /
+# a stream frame). vision_stream.py registers its getter on import — space='frame' maps 0..1000 inside that
+# picture onto real desktop pixels, so a point read off ANY picture (a 45 % crop, an active window, a zoomed
+# region, the whole screen, a downscaled JPEG, on any monitor with any scaling) lands where it was seen.
+_FRAME_RECT_PROVIDER = None
+
+
+def set_frame_provider(provider) -> None:
+    """Registers the getter of the last shown picture's desktop rectangle (None clears it)."""
+    global _FRAME_RECT_PROVIDER
+    _FRAME_RECT_PROVIDER = provider if callable(provider) else None
+
+
+def last_frame_rect() -> Rect | None:
+    """The desktop rectangle of the last screen picture shown to the model, or None when none was shown."""
+    provider = _FRAME_RECT_PROVIDER
+    if provider is None:
+        return None
+    try:
+        rect = provider()
+    except Exception:
+        return None
+    if isinstance(rect, Rect):
+        return rect
+    if isinstance(rect, (tuple, list)) and len(rect) == 4:
+        try:
+            left, top, width, height = (int(value) for value in rect)
+        except (TypeError, ValueError):
+            return None
+        if width > 0 and height > 0:
+            return Rect(left, top, width, height)
+    return None
+
+
 def monitor_at(px: int, py: int, mons: list[Monitor] | None = None) -> Monitor | None:
     """The monitor that contains the desktop pixel (px, py), or None for a gap between displays."""
     for mon in (mons if mons is not None else monitors()):
@@ -451,6 +494,46 @@ def screenshot_note(width: int, height: int) -> str:
             f"space='desktop' takes 0..1000 across this whole image, space='percent' is the primary screen "
             f"({p.width}x{p.height}) and accepts monitor=N, space='pixels' takes the desktop pixels above.")
 
+def frame_note(rect: Rect, primary: Rect | None = None, mons: list[Monitor] | None = None) -> str:
+    """Tells the model how the screen picture it was just shown maps to mouse_control coordinates.
+
+    The on-demand pictures are usually CROPS (the automatic frame after a click covers ~45 % of the monitor,
+    an active-window frame is just that window), so a point's 0..1000 inside the picture is NOT 0..1000 of the
+    screen. The note points at space='frame' (0..1000 inside the picture — the tool does the mapping) and, for
+    a crop on the primary screen, also gives its 0..1000 span in space='percent'.
+    """
+    try:
+        rect = Rect(int(rect.left), int(rect.top), int(rect.width), int(rect.height))
+    except Exception:
+        return ""
+    if rect.width <= 0 or rect.height <= 0:
+        return ""
+    p = primary or primary_rect()
+    if (rect.left, rect.top, rect.width, rect.height) == (p.left, p.top, p.width, p.height):
+        return (f"The picture shows the whole primary screen ({p.width}x{p.height} px): 0..1000 inside the picture "
+                f"IS space='percent' of the primary screen (space='frame' is identical).")
+    where = f"desktop pixels ({rect.left},{rect.top})-({rect.right},{rect.bottom}), {rect.width}x{rect.height} px"
+    span = ""
+    if p.contains(rect.left, rect.top) and p.contains(rect.right, rect.bottom):
+        x0 = _axis_to_percent(rect.left, p.left, p.width)
+        x1 = _axis_to_percent(rect.right, p.left, p.width)
+        y0 = _axis_to_percent(rect.top, p.top, p.height)
+        y1 = _axis_to_percent(rect.bottom, p.top, p.height)
+        span = (f" In space='percent' (primary screen {p.width}x{p.height}) this picture spans "
+                f"x={x0}..{x1}, y={y0}..{y1}.")
+    else:
+        mon = monitor_at(rect.left, rect.top, mons) if mons is not None else None
+        if mon is not None and not mon.primary:
+            span = (f" It lies on monitor {mon.index} ({mon.rect.width}x{mon.rect.height} at "
+                    f"({mon.rect.left},{mon.rect.top})): add monitor={mon.index} to space='percent', or simply use "
+                    f"space='frame'.")
+    return (f"THIS PICTURE IS ONLY A CROP OF THE SCREEN ({where}), NOT the whole screen — 0..1000 inside the picture "
+            f"is NOT 0..1000 of the screen. To point at anything you see in it, call mouse_control with "
+            f"space='frame' and x, y = the point's position INSIDE THIS PICTURE as 0..1000 (left edge x=0, right "
+            f"edge x=1000, top edge y=0, bottom edge y=1000): the tool maps it to the real desktop for you — the "
+            f"same call works for any crop, monitor, resolution, downscaling and display scaling.{span}")
+
+
 def _percent_to_axis(value, start: int, size: int) -> int:
     value = float(value)
     value = max(0.0, min(1000.0, value))
@@ -491,6 +574,8 @@ def to_pixels(x, y, space: str = "percent", primary: Rect | None = None,
                      with monitor=N (1-based, from action="screens") relative to that monitor instead.
     space="desktop": 0..1000 relative to the whole virtual desktop (all monitors together).
     space="pixels":  real desktop pixels (GetCursorPos coordinates; negative on a monitor left of the primary).
+    space="frame":   0..1000 inside the LAST screen picture shown to the model (crop / active window / monitor /
+                     full screen — whatever that picture covered; see set_frame_provider).
     When `mons` is given, a target that falls outside every monitor (a gap between differently placed displays)
     is refused with a MouseError instead of silently landing on the nearest edge.
     """
@@ -514,6 +599,17 @@ def to_pixels(x, y, space: str = "percent", primary: Rect | None = None,
                              "monitors and space='pixels' is absolute).")
         px = _percent_to_axis(fx, v.left, v.width)
         py = _percent_to_axis(fy, v.top, v.height)
+    elif space == "frame":
+        if has_monitor:
+            raise MouseError("monitor is only used with space='percent' (space='frame' is already one picture of "
+                             "one monitor; space='pixels' is absolute).")
+        frame = last_frame_rect()
+        if frame is None:
+            raise MouseError("space='frame' aims inside the last screen picture you were shown, but no picture "
+                             "has been shown yet: call see_screen(action='look') first, or use space='percent' "
+                             "(0..1000 of the primary screen) / space='pixels' (desktop pixels).")
+        px = _percent_to_axis(fx, frame.left, frame.width)
+        py = _percent_to_axis(fy, frame.top, frame.height)
     else:
         if has_monitor:
             raise MouseError("monitor is only used with space='percent' (pixels are absolute desktop coordinates).")
@@ -726,16 +822,43 @@ def _screens_text(mons: list[Monitor]) -> str:
     if many:
         tail = ("space='desktop' takes 0..1000 across all monitors (points in a gap between displays are "
                 "refused); space='percent' is the primary screen — add monitor=N to aim at monitor N; "
-                "space='pixels' takes exact desktop pixels (negative left of the primary).")
+                "space='frame' takes 0..1000 inside the last screen picture you were shown (a crop or the whole "
+                "screen); space='pixels' takes exact desktop pixels (negative left of the primary).")
     else:
-        tail = "space='percent' 0..1000 addresses this screen; space='pixels' takes exact desktop pixels."
+        tail = ("space='percent' 0..1000 addresses this screen; space='frame' takes 0..1000 inside the last "
+                "screen picture you were shown (a crop or the whole screen); space='pixels' takes exact desktop "
+                "pixels.")
     return (f"✅ {len(mons)} monitor(s): {parts}. Virtual desktop: {v.width}x{v.height} at ({v.left},{v.top}). "
             + tail)
 
 
 
-def mouse_control(action: str = "move", x=None, y=None, to_x=None, to_y=None, space: str = "percent",
-                  button: str = "left", clicks=None, duration_ms=350, monitor=None) -> str:
+_GRID_ACTIONS = ("move", "click", "double_click", "right_click", "middle_click", "drag", "scroll")
+
+
+def _grid_note(action, x, y, to_x, to_y, space) -> str:
+    """A hint when pixel-like numbers were passed into the 0..1000 grid (they are clamped to the edge)."""
+    try:
+        if str(action or "").strip().lower() not in _GRID_ACTIONS:
+            return ""
+        if _space_name(space) == "pixels":
+            return ""
+    except MouseError:
+        return ""
+    values = [value for value in (x, y, to_x, to_y) if value not in (None, "")]
+    try:
+        numbers = [float(value) for value in values]
+    except (TypeError, ValueError):
+        return ""
+    if not numbers or (max(numbers) <= 1005 and min(numbers) >= -5):
+        return ""
+    return ("\nNote: x/y were outside the 0..1000 grid (pixel-like numbers) and were clamped to the edge — pass "
+            "space='pixels' for exact desktop pixels, space='frame' for 0..1000 of the last picture you were "
+            "shown, or 0..1000 for percent (primary screen) / desktop (all monitors).")
+
+
+def _mouse_control_impl(action: str = "move", x=None, y=None, to_x=None, to_y=None, space: str = "percent",
+                        button: str = "left", clicks=None, duration_ms=350, monitor=None) -> str:
     """The `mouse_control` tool: move / click / double_click / right_click / middle_click / drag / scroll /
     position / screens."""
     global _LAST_INPUT_ERROR
@@ -864,6 +987,28 @@ def mouse_control(action: str = "move", x=None, y=None, to_x=None, to_y=None, sp
                     f"{screen_summary()}.")
 
     raise MouseError(f"action must be one of: {', '.join(ACTIONS)} (got {action!r}).")
+
+
+def _frame_result_note(space, text: str) -> str:
+    """When the call used space='frame', say which picture rectangle it was mapped through (self-check)."""
+    try:
+        if _space_name(space) != "frame" or not str(text or "").lstrip().startswith(("✅", "⚠️")):
+            return ""
+    except MouseError:
+        return ""
+    frame = last_frame_rect()
+    if frame is None:
+        return ""
+    return (f"\n(space='frame' mapped through the picture that covered desktop pixels "
+            f"({frame.left},{frame.top})-({frame.right},{frame.bottom}), {frame.width}x{frame.height} px; "
+            f"the newest picture replaces it.)")
+
+
+def mouse_control(action: str = "move", x=None, y=None, to_x=None, to_y=None, space: str = "percent",
+                  button: str = "left", clicks=None, duration_ms=350, monitor=None) -> str:
+    """The `mouse_control` tool (adds the out-of-grid hint and the frame-mapping echo to the result)."""
+    text = _mouse_control_impl(action, x, y, to_x, to_y, space, button, clicks, duration_ms, monitor)
+    return text + _grid_note(action, x, y, to_x, to_y, space) + _frame_result_note(space, text)
 
 
 def run(args: dict | None) -> str:

@@ -78,7 +78,10 @@ def _cursor() -> tuple[int, int]:
 
 
 def _foreground_rect():
-    """(Rect, pid) of the foreground window, or None. Explicit 64-bit prototypes (HWND is a pointer)."""
+    """(Rect, pid) of the foreground window, or None. Explicit 64-bit prototypes (HWND is a pointer).
+
+    Runs inside win_mouse._dpi_scope(): GetWindowRect then returns PHYSICAL pixels like the mouse and the
+    screenshots, even if the process DPI awareness could not be applied at startup (mixed-DPI desktops)."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -89,16 +92,17 @@ def _foreground_rect():
         user32.GetWindowThreadProcessId.restype = wintypes.DWORD
         user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         user32.GetWindowRect.restype = wintypes.BOOL
-        hwnd = user32.GetForegroundWindow()
-        if not hwnd:
-            return None
-        pid = wintypes.DWORD(0)
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        rect = wintypes.RECT()
-        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-            return None
-        width = int(rect.right - rect.left)
-        height = int(rect.bottom - rect.top)
+        with win_mouse._dpi_scope():
+            hwnd = user32.GetForegroundWindow()
+            if not hwnd:
+                return None
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            rect = wintypes.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return None
+            width = int(rect.right - rect.left)
+            height = int(rect.bottom - rect.top)
         if width <= 0 or height <= 0:
             return None
         return win_mouse.Rect(int(rect.left), int(rect.top), width, height), int(pid.value)
@@ -215,14 +219,19 @@ def resolve_region(region: str = "screen", monitor=None, x=None, y=None, w=None,
 
 
 def grab_jpeg(rect: win_mouse.Rect, max_edge: int = 1280, quality: int = 45):
-    """Grabs rect from the real desktop and encodes it as JPEG → (bytes, (width, height))."""
+    """Grabs rect from the real desktop and encodes it as JPEG → (bytes, (width, height)).
+
+    The grab runs inside win_mouse._dpi_scope(): mss reads the screen with GetSystemMetrics/GDI in the
+    CALLING THREAD's DPI context, so the pixels of the picture are the same physical pixels the mouse uses —
+    on any monitor, resolution and Windows scaling (4K at 150 % and 1080p at 100 % in one desktop included)."""
     import io
     import mss
     from PIL import Image
     region = {"left": int(rect.left), "top": int(rect.top), "width": int(rect.width), "height": int(rect.height)}
-    with mss.MSS() as sct:
-        shot = sct.grab(region)
-        img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+    with win_mouse._dpi_scope():
+        with mss.MSS() as sct:
+            shot = sct.grab(region)
+            img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
     limit = int(max_edge or 0)
     if limit > 0 and (img.width > limit or img.height > limit):
         img.thumbnail((limit, limit), Image.LANCZOS)
@@ -251,6 +260,7 @@ class Attachment:
     height: int
     region_desc: str
     tokens: int
+    rect: win_mouse.Rect | None = None
 
 
 @dataclass
@@ -326,6 +336,7 @@ class VisionService:
         self._last_frame_at = -1e9
         self._turn_frame_requested = False
         self._last_click: tuple[int, int] | None = None
+        self._last_frame_rect: win_mouse.Rect | None = None
         self._context_tokens = 0
         self._context_limit = CONTEXT_LIMIT
         self._stills = 0
@@ -405,8 +416,17 @@ class VisionService:
             return None
         width, height = int(size[0]), int(size[1])
         self._last_frame_at = self.clock()
+        # The picture the model is about to see covers `rect` of the desktop: remember it so mouse_control
+        # space='frame' can map a point read off THIS picture back to real pixels (crop, window, monitor, scale).
+        self._last_frame_rect = rect if isinstance(rect, win_mouse.Rect) else win_mouse.Rect(
+            int(rect.left), int(rect.top), int(rect.width), int(rect.height))
         return Attachment(jpeg=jpeg, caption=caption, width=width, height=height,
-                          region_desc=region_desc, tokens=estimate_still_tokens(width, height))
+                          region_desc=region_desc, tokens=estimate_still_tokens(width, height),
+                          rect=self._last_frame_rect)
+
+    def last_frame_rect(self):
+        """The desktop rectangle the last screen picture shown to the model covered (None before any picture)."""
+        return self._last_frame_rect
 
     # ------------------------------------------------------------------ autonomous "turn" frame
     def note_user_speech(self, quiet_seconds: float, now: float | None = None) -> bool:
@@ -624,6 +644,7 @@ class VisionService:
         jpeg, _size = self._grabber(rect, self.cfg.max_edge, self.cfg.jpeg_quality)
         if not jpeg:
             return b""
+        self._last_frame_rect = rect        # the picture the model sees is this rectangle of the desktop
         if self._last_stream_jpeg is not None and jpeg == self._last_stream_jpeg:
             return b""
         self._last_stream_jpeg = jpeg
@@ -643,12 +664,34 @@ class VisionService:
 
 
 def attachments_note(attachments) -> str:
-    """Text appended to the tool result so the model knows a fresh frame was just shown to it."""
+    """Text appended to the tool result so the model knows a fresh frame was just shown to it, and WHERE on the
+    desktop that picture was taken from: the on-demand pictures are mostly crops, so the notes explain that a
+    point is given with mouse_control space='frame' (0..1000 inside the picture, the tool maps it to pixels)."""
     if not attachments:
         return ""
     parts = [f"{att.region_desc} ({att.width}x{att.height} px, ~{att.tokens} tokens)" for att in attachments]
-    return ("📷 Fresh screen frame(s) attached as your latest view: " + "; ".join(parts) +
+    note = ("📷 Fresh screen frame(s) attached as your latest view: " + "; ".join(parts) +
             ". Treat them as the CURRENT state of the screen.")
+    try:
+        primary, mons = _primary(), _monitors()
+    except Exception:
+        primary, mons = None, None
+    seen = set()
+    for att in attachments:
+        rect = getattr(att, "rect", None)
+        if rect is None:
+            continue
+        key = (rect.left, rect.top, rect.width, rect.height)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            text = win_mouse.frame_note(rect, primary=primary, mons=mons)
+        except Exception:
+            text = ""
+        if text:
+            note += "\n" + text
+    return note
 
 
 def summarize_usage(usage) -> dict:
@@ -664,3 +707,14 @@ def summarize_usage(usage) -> dict:
 
 
 SERVICE = VisionService()
+
+
+def _registered_frame_rect():
+    """Getter registered in win_mouse: space='frame' maps 0..1000 inside the last picture shown to the model."""
+    return SERVICE.last_frame_rect()
+
+
+try:
+    win_mouse.set_frame_provider(_registered_frame_rect)
+except Exception:
+    pass

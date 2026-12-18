@@ -35,7 +35,7 @@ You say *"put a point light above the table and make it warmer"*, and Pixie does
 | ↩️ **Undo for every action** | Each change is one step in the editor's own undo history. Undo it by voice, from the panel, or with Ctrl+Z. |
 | 🛡 **Guard rails** | Names are checked against the engine and close matches are suggested for typos. Graph edits are atomic, so a batch either applies in full or not at all. Dangerous Python and shell commands are blocked. |
 | 🖥 **Windows helper** | Opens installed apps and websites, switches windows, types text into the right window, presses shortcuts, manages files, runs safe terminal commands. |
-| 🖱 **Real mouse cursor** | `mouse_control` moves, clicks, double-clicks, right-clicks, drags and scrolls the actual cursor for interfaces that have no dedicated tool — with scale-free coordinates (0..1000 of the visible screen) that are correct on 4K / DPI-scaled desktops, monitor targeting (`monitor=N`), a whole-desktop grid (`space="desktop"`), exact pixels (`space="pixels"`) and a read-back of where the cursor really is. `action="screens"` lists every display. |
+| 🖱 **Real mouse cursor** | `mouse_control` moves, clicks, double-clicks, right-clicks, drags and scrolls the actual cursor for interfaces that have no dedicated tool — with scale-free coordinates: `space="frame"` (0..1000 inside the last picture Pixie was shown — a crop or the full screen — mapped to the real screen), `space="percent"` (0..1000 of the primary screen), `monitor=N`, a whole-desktop grid (`space="desktop"`) and exact pixels (`space="pixels"`), correct on 4K / DPI-scaled desktops, plus a read-back of where the cursor really is. `action="screens"` lists every display. |
 | 👁 **On-demand vision** | Pixie does not stream the screen constantly: `see_screen` attaches a fresh screenshot when she looks (with zoomed crops: active window, around the last click, any rect) and a frame is attached automatically after every GUI action; a short ≤ 1 FPS `watch` stream exists for movement. Saves tokens and works inside free-tier API limits. |
 | 📄 **Knows your game** | Attach your design document (PDF, TXT or Markdown). Pixie reads it and searches it when needed. |
 | 🤝 **Second brain for heavy tasks** (optional) | Connect **Claude Code** (your Claude Pro/Max subscription) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more, pay per use) and hand off C++, refactoring, debugging, builds and complex Windows work. It works across the whole Windows PC like a desktop IDE agent — files, PowerShell, programs, windows, processes — not only in Unreal, while you keep talking to Pixie. |
@@ -140,6 +140,15 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
+## What's new in 1.7.2
+
+* **Mouse clicks land where Pixie is looking again (a 1.7.0 regression).** Since the on-demand vision rework most pictures Pixie gets are CROPS (the automatic frame after a click is ~45 % of the monitor, `active_window` is just that window, `around_last_click` is a zoomed crop), but `mouse_control` still treated `space="percent"` as 0..1000 of the whole screen — so a point read off a crop was sent to the wrong place (measured on 4K: 75 %/50 % of the 1728×972 crop went to (2879,1080) instead of (2351,1080)).
+  * New **`space="frame"`**: 0..1000 inside the last picture the model was shown — a crop or the full screen — mapped to real desktop pixels for any crop, monitor, resolution, downscaling and display scaling. Every attached frame's note now says whether it is the whole primary screen or a crop (with its desktop rectangle and its 0..1000 span), and tells the model to use `space="frame"`; a frame-space call echoes the rectangle it used.
+  * A move with pixel-like numbers (>1000) in the 0..1000 grid now explains that it was clamped and which space to use instead.
+* **Works out of the box on any display, no per-user tuning:** the mouse, screen frames, active-window geometry and the second brain's screenshot all read the desktop in the same PHYSICAL pixels (per-thread per-monitor-v2 DPI scope around every capture too, not only around the mouse calls), so 125 / 150 / 200 % Windows scaling, mixed-DPI multi-monitor setups, portrait and ultrawide screens need no setting. The prompt now carries the real display geometry and DPI awareness of the PC (also printed at startup), so Pixie knows the screen it works on. A resolution matrix test runs the same coordinate checks on 12 layouts (1366×768 … 8K, portrait, ultrawide, monitors left/above, three mixed displays) and checks the SendInput normalisation round-trips within 1 px on each.
+* **`run_pixie_dev.bat`** — one-click launch of the source tree we test (dashboard, no release build needed; uses `agent\.buildvenv`).
+  * Tests: 14 new (crop-mapping regression, frame space and aliases, frame note, last-frame tracking, clamped hint, resolution matrix over 12 layouts, plus prompt/schema smoke assertions) — 486 in total; live desktop run 50/50 checks.
+
 ## What's new in 1.7.1
 
 * **Pixie decides by herself when to look at the screen — the user never asks her to.**
@@ -224,6 +233,8 @@ pip install -r requirements.txt
 python main.py
 ```
 
+Or simply double-click **`run_pixie_dev.bat`** in the repository root: it starts the same dashboard from the source tree with the local `.buildvenv` (Windows PowerShell/cmd).
+
 Python 3.11 is required. The installer is built by GitHub Actions (`.github/workflows/build.yml`) when a `v*.*.*` tag is pushed.
 
 To build the shipped plugin (5.8; other versions are built by Pixie on the user's PC):
@@ -254,7 +265,7 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 * Unreal Engine 4 is not supported.
 * The Free tier has no Unreal Engine tools — everything under `ue_*` requires Pro.
 * Pixie needs its own internet connection to Gemini; it does not work offline.
-* The mouse cursor (`mouse_control`) can only click what is visible to Pixie: she sees the screen on demand — call `see_screen` (or rely on the automatic frame attached after every GUI action); a live stream (`see_screen watch`) is capped at 1 FPS by the Gemini API. On a multi-monitor PC use `action="screens"`, `monitor=N`, `space="desktop"` in `mouse_control` or `region='monitor'` in `see_screen` to reach the other displays. The tool reports the cursor's real position (and monitor) so a right or wrong move is visible in its text result. Windows itself refuses synthetic input while an elevated (administrator) window or a UAC prompt is in front — the tool then answers ⚠️ instead of pretending it clicked.
+* The mouse cursor (`mouse_control`) can only click what is visible to Pixie: she sees the screen on demand — call `see_screen` (or rely on the automatic frame attached after every GUI action); a live stream (`see_screen watch`) is capped at 1 FPS by the Gemini API. Those pictures are often crops (the post-action frame is ~45 % of the monitor, `active_window` is just the window): use `space="frame"` with the point's position inside the picture — the frame's note says how it maps. On a multi-monitor PC use `action="screens"`, `monitor=N`, `space="desktop"` in `mouse_control` or `region='monitor'` in `see_screen` to reach the other displays. The tool reports the cursor's real position (and monitor) so a right or wrong move is visible in its text result. Windows itself refuses synthetic input while an elevated (administrator) window or a UAC prompt is in front — the tool then answers ⚠️ instead of pretending it clicked.
 * Changing C++ code still needs a normal rebuild, which Claude can run for you when Claude Code is connected.
 * Screen frames are context, not proof: a frame can be a moment old or half drawn — Pixie trusts the text result of a tool as the completion criterion and attaches fresh frames when it needs to look again.
 
