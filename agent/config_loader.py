@@ -122,6 +122,20 @@ DEFAULTS: dict[str, Any] = {
     "vad_prefix_ms": 300,               # speech needed before the server commits the start of a turn
     "vad_end_sensitivity": "low",       # low = the server ends the user's speech less often
     "voice_hold_ms": 450,               # local hold of a reply while the microphone still hears the user
+    # Screen vision (vision_stream.py): on-demand by default — frames are attached when the model looks
+    # (see_screen) or right after a GUI action. No continuous stream (free-tier TPM/concurrency friendly);
+    # the Live API hard-caps streamed video at JPEG <= 1 FPS.
+    "vision_background_fps": 0.0,           # 0 = no continuous stream; up to 1.0
+    "vision_watch_max_fps": 1.0,            # cap for see_screen(action="watch"), never above 1.0
+    "vision_watch_max_seconds": 60,         # longest watch burst
+    "vision_auto_frame": True,              # attach a fresh frame after every successful GUI action
+    "vision_auto_frame_settle_ms": 250,     # wait for the UI to redraw before that frame
+    "vision_auto_frame_region": "crop",     # crop (around click / active window) | screen | active_window | off
+    "vision_click_crop_frac": 0.45,         # crop size as a fraction of the monitor
+    "vision_jpeg_quality": 45,
+    "vision_max_edge": 1280,                # longest side of an attached frame in pixels
+    "vision_context_soft_limit": 0.80,      # above this context fill a watch stream slows down
+    "vision_context_reduce_fps": 0.5,       # the slowed-down fps
     "telemetry": False,  # reserved: telemetry is not implemented yet and sends nothing
     "onboarding_complete": False,
     # The second, "heavy" agent: Claude Code CLI or an OpenRouter model (claude_agent.py / openrouter_agent.py).

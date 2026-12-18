@@ -36,6 +36,7 @@ You say *"put a point light above the table and make it warmer"*, and Pixie does
 | 🛡 **Guard rails** | Names are checked against the engine and close matches are suggested for typos. Graph edits are atomic, so a batch either applies in full or not at all. Dangerous Python and shell commands are blocked. |
 | 🖥 **Windows helper** | Opens installed apps and websites, switches windows, types text into the right window, presses shortcuts, manages files, runs safe terminal commands. |
 | 🖱 **Real mouse cursor** | `mouse_control` moves, clicks, double-clicks, right-clicks, drags and scrolls the actual cursor for interfaces that have no dedicated tool — with scale-free coordinates (0..1000 of the visible screen) that are correct on 4K / DPI-scaled desktops, monitor targeting (`monitor=N`), a whole-desktop grid (`space="desktop"`), exact pixels (`space="pixels"`) and a read-back of where the cursor really is. `action="screens"` lists every display. |
+| 👁 **On-demand vision** | Pixie does not stream the screen constantly: `see_screen` attaches a fresh screenshot when she looks (with zoomed crops: active window, around the last click, any rect) and a frame is attached automatically after every GUI action; a short ≤ 1 FPS `watch` stream exists for movement. Saves tokens and works inside free-tier API limits. |
 | 📄 **Knows your game** | Attach your design document (PDF, TXT or Markdown). Pixie reads it and searches it when needed. |
 | 🤝 **Second brain for heavy tasks** (optional) | Connect **Claude Code** (your Claude Pro/Max subscription) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more, pay per use) and hand off C++, refactoring, debugging, builds and complex Windows work. It works across the whole Windows PC like a desktop IDE agent — files, PowerShell, programs, windows, processes — not only in Unreal, while you keep talking to Pixie. |
 | 🌍 **8 languages** | English, Русский, Українська, Español, 中文, हिन्दी, Français, Deutsch. |
@@ -139,6 +140,16 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
+## What's new in 1.7.0
+
+* **Pixie now sees the screen ON DEMAND — no constant video stream (free-tier friendly).** A live audit of the Gemini API limits and live measurements on `gemini-4-live` showed why the old 0.2 FPS stream was wasteful: the Live API hard-caps streamed video at JPEG ≤ 1 FPS, every frame stays in the 131k-token context (audio + video at 0.2 FPS fill it in ~30 min, at 1 FPS in ~10 min), and free-tier keys are bound by per-project TPM/concurrency limits. Measured on the real model: one 1280×720 still ≈ 1100 tokens, a streamed frame at `media_resolution=LOW` ≈ 45–70 tokens (165 at the default resolution), audio input 25 tokens/s; an 80-second continuous 1 FPS (LOW) + audio stress run on a free key finished with 0 errors.
+  * New tool **`see_screen`**: `action='look'` captures the current screen (or a region: full screen, `monitor=N`, `active_window`, zoomed `around_last_click`/`around_cursor`, or an exact `rect` in the `mouse_control` coordinate space) and shows that frame to the model **before** the tool result — pushed through the realtime video channel (a live test proved the model reads a code shown on screen from the attached crop; a `send_client_content` image while a tool call is open turned out to be ignored by the server). `action='watch'` turns on a short live stream (≤ 1 FPS — the API cap, never more) for animations/drags; `stop` / `status` control and report it (mode, stills, stream frames, context fill %, token limits).
+  * **Automatic post-action frames:** after every successful GUI action (`mouse_control`, `window_control`, `open_app`, `focus_window`, `type_text`, `press_key`, …) a fresh screenshot is attached automatically — cropped around the click or the active window — so the model sees the result of its action in the same turn without asking.
+  * Session `media_resolution=LOW` (video frames 2–3× cheaper than the default); identical stream frames are skipped; a watch stream halves its FPS when the context passes 80 %; the server's `usage_metadata` is now logged and drives that throttle.
+  * Configuration `vision_*` (all optional): `vision_background_fps` (default **0** = no continuous stream; up to 1.0 if someone wants it back), `vision_watch_max_fps`, `vision_watch_max_seconds`, `vision_auto_frame`, `vision_auto_frame_settle_ms`, `vision_auto_frame_region` (`crop` | `screen` | `active_window` | `off`), `vision_click_crop_frac`, `vision_jpeg_quality`, `vision_max_edge`, `vision_context_soft_limit`, `vision_context_reduce_fps`.
+  * Prompts updated: the "seeing the screen" section, the on-demand mouse wording and the text-input rule now describe `see_screen`, the automatic frames and the 1 FPS stream cap.
+  * Tests: 26 new vision tests (region geometry incl. multi-monitor crops and the active window, config clamps, `see_screen` look/watch/stop/status, the 1 FPS token-bucket, identical-frame skipping, context throttling, auto-frame rules, session reset) — 466 in total; live checks: the 80 s stress run and an end-to-end tool-call test (speech → model calls `see_screen` → frame pushed via the realtime video channel → model reports the code read from the panel, `IMAGE:270` tokens for a 1001×361 crop).
+
 ## What's new in 1.6.2
 
 * **Mouse control reworked for real multi-monitor / mixed-DPI desktops:** `mouse_control` gained an explicit display model.
@@ -190,7 +201,7 @@ Older releases: [CHANGELOG.md](CHANGELOG.md).
 | Blueprints, materials, input | `agent/ue_blueprint_tools.py`, `agent/ue_material_tools.py`, `agent/ue_input_tools.py` |
 | Blueprint templates | `agent/ue_bp_templates.py` |
 | Second brain (Claude Code / OpenRouter) and background tasks | `agent/claude_agent.py`, `agent/claude_setup.py`, `agent/openrouter_agent.py`, `agent/openrouter_setup.py`, `agent/claude_tools.py`, `agent/job_manager.py`, `agent/resource_locks.py` |
-| Windows helper | `agent/win_apps.py`, `agent/win_system.py`, `agent/win_mouse.py` |
+| Windows helper | `agent/win_apps.py`, `agent/win_system.py`, `agent/win_mouse.py`, `agent/vision_stream.py` |
 | Voice flow (VAD tuning, reply hold) | `agent/voice_flow.py` |
 | Undo and action history | `agent/action_journal.py`, `agent/ue_undo.py` |
 | Safety | `agent/ue_python_guard.py` |
@@ -236,9 +247,9 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 * Unreal Engine 4 is not supported.
 * The Free tier has no Unreal Engine tools — everything under `ue_*` requires Pro.
 * Pixie needs its own internet connection to Gemini; it does not work offline.
-* The mouse cursor (`mouse_control`) can only click what is visible to Pixie: the screen stream is about 0.2 FPS and shows the primary monitor, so after opening a menu or a dialog wait for the next frame; on a multi-monitor PC use `action="screens"`, `monitor=N` or `space="desktop"` to reach the other displays. The tool reports the cursor's real position (and monitor) so a right or wrong move is visible in its text result. Windows itself refuses synthetic input while an elevated (administrator) window or a UAC prompt is in front — the tool then answers ⚠️ instead of pretending it clicked.
+* The mouse cursor (`mouse_control`) can only click what is visible to Pixie: she sees the screen on demand — call `see_screen` (or rely on the automatic frame attached after every GUI action); a live stream (`see_screen watch`) is capped at 1 FPS by the Gemini API. On a multi-monitor PC use `action="screens"`, `monitor=N`, `space="desktop"` in `mouse_control` or `region='monitor'` in `see_screen` to reach the other displays. The tool reports the cursor's real position (and monitor) so a right or wrong move is visible in its text result. Windows itself refuses synthetic input while an elevated (administrator) window or a UAC prompt is in front — the tool then answers ⚠️ instead of pretending it clicked.
 * Changing C++ code still needs a normal rebuild, which Claude can run for you when Claude Code is connected.
-* The screen stream is slow (about one frame every five seconds). Pixie uses it as context and doesn't rely on it to check its own results.
+* Screen frames are context, not proof: a frame can be a moment old or half drawn — Pixie trusts the text result of a tool as the completion criterion and attaches fresh frames when it needs to look again.
 
 ## Roadmap
 

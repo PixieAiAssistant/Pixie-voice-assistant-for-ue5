@@ -2,6 +2,16 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.7.0
+
+* **On-demand vision instead of a constant 0.2 FPS screen stream (free-tier friendly).** Live audit on `gemini-4-live`: the API hard-caps streamed video at JPEG ≤ 1 FPS; every frame stays in the 131k-token context (audio + video at 0.2 FPS fill it in ~30 min, at 1 FPS in ~10 min); free-tier keys are bound by per-project TPM / concurrent-session limits. Measured live: one 1280×720 still ≈ 1100 image tokens, a streamed frame at `media_resolution=LOW` ≈ 45–70 tokens (165 at the default), audio input 25 tok/s; 80 s continuous 1 FPS (LOW) + audio on a free key: 0 errors.
+  * New `see_screen` tool: `look` captures the screen/region (full screen, `monitor=N`, `active_window`, zoomed `around_last_click` / `around_cursor`, exact `rect` in mouse space) and shows the frame to the model BEFORE the tool result — pushed through the realtime video channel (live-verified: the model reported a code shown on screen from the attached crop; `send_client_content` image while a tool call is open is ignored by the server); `watch` runs a short stream (≤ 1 FPS, the API cap, clamped); `stop` / `status` (mode, stills, stream frames, context fill %, token limits).
+  * Automatic post-action frame after every successful GUI action (mouse/window/open/focus/type/press): cropped around the click or the active window, attached above the tool result in the same turn; errors and non-GUI tools do not trigger it.
+  * `media_resolution=MEDIA_RESOLUTION_LOW` for the session; identical stream frames are skipped; a watch stream halves its FPS above 80 % context fill (driven by the now-logged `usage_metadata`).
+  * `vision_*` config keys (all optional): `vision_background_fps` (default 0 = no continuous stream; up to 1.0), `vision_watch_max_fps`, `vision_watch_max_seconds`, `vision_auto_frame`, `vision_auto_frame_settle_ms`, `vision_auto_frame_region` (`crop` | `screen` | `active_window` | `off`), `vision_click_crop_frac`, `vision_jpeg_quality`, `vision_max_edge`, `vision_context_soft_limit`, `vision_context_reduce_fps`.
+  * Prompts: new "seeing the screen" section, on-demand mouse wording, updated text-input rule; `main.py` no longer runs the fixed 0.2 FPS video loop (replaced by `vision_input_loop`).
+  * Tests: 26 new vision tests — 466 total; live: 80 s 1 FPS stress run and the end-to-end speech → `see_screen` tool call → frame pushed via the realtime video channel → model reports the on-screen code (`PIXIE-42`, `IMAGE:270` for a 1001×361 crop).
+
 ## 1.6.2
 
 * **Mouse control reworked for different resolutions, aspect ratios, scaling and multiple monitors (multi-monitor / mixed-DPI safe).**

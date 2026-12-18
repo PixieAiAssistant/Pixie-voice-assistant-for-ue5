@@ -7,9 +7,10 @@ import queue
 import tempfile
 import voice_flow
 import win_mouse
+import vision_stream
 
 # App version
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.7.0"
 
 
 # =========================================================================
@@ -484,6 +485,7 @@ else:
 
 # After onboarding/the dashboard the config may have changed (Settings): reload it.
 APP_CONFIG = load_config()
+vision_stream.SERVICE.configure(APP_CONFIG)
 ASSISTANT_NAME = APP_CONFIG.get("assistant_name", "Pixie")
 VOICE_NAME = APP_CONFIG.get("voice_name", "Aoede")
 APP_LANGUAGE = APP_CONFIG.get("language", "en")
@@ -640,10 +642,11 @@ def _pcm16_rms(chunk: bytes) -> float:
     if not samples:
         return 0.0
     return (sum(s * s for s in samples) / len(samples)) ** 0.5
-STREAM_FPS = 0.2  
-VIDEO_WIDTH = 1280
-VIDEO_HEIGHT = 720
-JPEG_QUALITY = 40
+# Screen vision is ON-DEMAND by default (see vision_stream.py): the model gets a frame when it asks
+# (see_screen look) or automatically right after a GUI action — no constant low-FPS stream. The Live API
+# hard-caps streamed video at JPEG <= 1 FPS, so optional streams (vision_background_fps / see_screen watch)
+# never exceed 1.0 FPS. Token facts measured on gemini-4-live: one 1280x720 still ~= 1100 tokens, a streamed
+# frame with media_resolution LOW ~= 45-70 tokens, audio input 25 tokens/s.
 
 # How many "real" connection errors in a row (not GoAway) are allowed
 # before the agent gives up and exits the process (then the .bat should restart it).
@@ -1499,6 +1502,46 @@ tools_list = [
             ),
         ),
         types.FunctionDeclaration(
+            name="see_screen",
+            description=(
+                "Look at the screen RIGHT NOW. The screen is NOT streamed continuously — you get screen frames "
+                "only when needed (free-tier friendly). action='look' (default): captures the current screen and "
+                "attaches it to the conversation above the tool result — call it whenever the answer or the next "
+                "step depends on what is on the screen (what is written, which dialog is open, where to click). "
+                "After every SUCCESSFUL GUI action (mouse_control, window_control, open_app, focus_window, "
+                "type_text, press_key) a fresh frame is attached AUTOMATICALLY above the tool result, so usually "
+                "you do not need another look right after an action — just read the attached frame. "
+                "action='watch': turns on a short live screen stream at fps (max 1.0 — the API limit) for seconds "
+                "(5..60) when you need to watch movement or a drag; frames arrive automatically, do not loop look. "
+                "action='stop': stop the stream. action='status': current stream state and token usage. "
+                "Optional region: 'screen' (default, whole primary screen), 'monitor' (with monitor=N), "
+                "'active_window' (the focused window), 'around_last_click' (zoomed around your last click), "
+                "'around_cursor', or 'rect' with x,y,w,h in the mouse_control coordinate space "
+                "(space='percent'|'desktop'|'pixels'). A cropped region is a zoomed, more readable view for a "
+                "small token cost."
+            ),
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "action": types.Schema(type="STRING", format="enum",
+                                           enum=["look", "watch", "stop", "status"]),
+                    "region": types.Schema(type="STRING", format="enum",
+                                           enum=["screen", "monitor", "active_window", "around_last_click",
+                                                 "around_cursor", "rect"]),
+                    "monitor": types.Schema(type="INTEGER", description="Monitor number for region='monitor' (1 = primary)"),
+                    "x": types.Schema(type="INTEGER", description="rect: left X (0..1000 percent/desktop, or pixels)"),
+                    "y": types.Schema(type="INTEGER", description="rect: top Y (0..1000 percent/desktop, or pixels)"),
+                    "w": types.Schema(type="INTEGER", description="rect: width"),
+                    "h": types.Schema(type="INTEGER", description="rect: height"),
+                    "space": types.Schema(type="STRING", format="enum", enum=["percent", "desktop", "pixels"],
+                                          description="Coordinate space for region='rect' (same as mouse_control)"),
+                    "fps": types.Schema(type="NUMBER", description="watch: frames per second, 0.2..1.0 (API cap 1 FPS)"),
+                    "seconds": types.Schema(type="INTEGER", description="watch: how long, 5..60 s"),
+                },
+                required=["action"],
+            ),
+        ),
+        types.FunctionDeclaration(
             name="ue_list_actors",
             description="Find actors in the current level: query is a substring of the name/label/class, class_filter is a class (StaticMeshActor, PointLight…). ALWAYS call it first if you do not know the exact object name. Reply: count = how many actors MATCH (answer 'how many' with it), total_in_level = all actors on the level.",
             parameters=types.Schema(
@@ -1988,6 +2031,7 @@ def _build_router() -> ToolRouter:
     r.register("show_desktop", lambda a: show_desktop(), inline)
     r.register("window_control", lambda a: window_control(a.get("action", ""), a.get("name", "")), inline)
     r.register("mouse_control", lambda a: win_mouse.run(a))
+    r.register("see_screen", lambda a: vision_stream.SERVICE.tool(a))
     r.register("manage_file", lambda a: manage_file(a.get("action", ""), a.get("path", ""), a.get("content", "")))
     r.register("execute_terminal_command", lambda a: execute_terminal_command(str(a.get("command", ""))))
     r.register("gdd_search", lambda a: gdd.search(a.get("query", ""), _i(a.get("limit"), 3)), inline)
@@ -2193,20 +2237,40 @@ def _build_system_instruction() -> str:
         "guess; then ask ONE short question.\n"
         "- If the user wants details or an explanation, then (and only then) speak longer.\n"
         "\n"
+        "👁 SEEING THE SCREEN (on-demand — the screen is NOT streamed continuously):\n"
+        "You get screen frames only when they are needed (free-tier friendly):\n"
+        "- `see_screen(action='look')` captures the CURRENT screen (or a region) and attaches it to the conversation\n"
+        "  above the tool result — call it whenever the answer or the next step depends on what is on the screen\n"
+        "  ('что на экране', 'прочитай', 'куда нажать', 'что открыто'). Optional region: 'screen' (default, whole\n"
+        "  primary screen), 'monitor' (with monitor=N), 'active_window' (the focused window), 'around_last_click'\n"
+        "  (zoomed around your last click), 'around_cursor', or 'rect' with x,y,w,h in the mouse_control coordinate\n"
+        "  space. A cropped region is a zoomed, more readable view for a small token cost.\n"
+        "- After every SUCCESSFUL GUI action (mouse_control, window_control, open_app, focus_window, type_text,\n"
+        "  press_key) a fresh frame is attached AUTOMATICALLY above the tool result (cropped around the click or the\n"
+        "  active window) — read it instead of asking for another look. A result that says 'FRESH SCREENSHOT' comes\n"
+        "  with that picture, showing the screen state after the action.\n"
+        "- `see_screen(action='watch', fps=0.5..1.0, seconds=5..60)` turns on a short live stream (API hard limit:\n"
+        "  1 FPS) when you must watch movement/animation or a drag; stop it with action='stop'. Do not use watch for\n"
+        "  static screens — one look or the automatic frame is enough. `action='status'` shows the stream state.\n"
+        "On a multi-monitor PC mouse_control coordinates are still 0..1000 of the primary screen; mouse_control\n"
+        "action='screens' lists every monitor; region='monitor' in see_screen shows another display.\n"
+        "Never guess what is on the screen when you can call see_screen; never claim a visual result from memory —\n"
+        "the attached frame plus the tool text is your ground truth.\n"
+        "\n"
         "🖱 MOUSE CONTROL: you can drive the REAL mouse cursor with `mouse_control` when no other tool fits — to click\n"
         "a visible button, open a menu, drag a slider or select something in a custom app, a game UI or a canvas.\n"
-        "Coordinates: space='percent' (default) is 0..1000 on the primary screen shown in the video — (0,0) top-left\n"
-        "corner, (500,500) centre, (1000,1000) bottom-right; estimate the position from the picture, e.g. a button in\n"
-        "the middle of the right half ≈ (750, 500). On a multi-monitor PC: action='screens' lists every monitor;\n"
-        "space='percent' with monitor=N aims 0..1000 inside monitor N; space='desktop' is 0..1000 over ALL monitors\n"
-        "together (the full-desktop picture, like a screenshot — a point in a gap between displays is refused);\n"
-        "space='pixels' takes real desktop pixels (negative left of the primary).\n"
+        "Coordinates: space='percent' (default) is 0..1000 on the primary screen — (0,0) top-left corner, (500,500)\n"
+        "centre, (1000,1000) bottom-right; estimate the position from the frame you were given (a see_screen look or\n"
+        "the automatic frame after your previous action), e.g. a button in the middle of the right half ≈ (750, 500).\n"
+        "On a multi-monitor PC: action='screens' lists every monitor; space='percent' with monitor=N aims 0..1000\n"
+        "inside monitor N; space='desktop' is 0..1000 over ALL monitors together; space='pixels' takes real desktop\n"
+        "pixels (negative left of the primary).\n"
         "Actions: screens; move; click (x, y, optional button); double_click; right_click; middle_click; drag (x, y ->\n"
         "to_x, to_y); scroll (clicks: + up, - down; optional x, y first); position. The result always says where the\n"
-        "cursor REALLY is — trust it: the video is 0.2 FPS and lags seconds behind. If the result starts with ⚠️ the\n"
-        "cursor is not at the target or Windows refused the input (an elevated window or a UAC prompt is in front):\n"
-        "look at the screen again and do not click blindly. Move and verify before an important click; after clicking\n"
-        "a button that opens something, wait for the next video frame before clicking again.\n"
+        "cursor REALLY is — trust it. If the result starts with ⚠️ the cursor is not at the target or Windows refused\n"
+        "the input (an elevated window or a UAC prompt is in front): look at the screen again and do not click blindly.\n"
+        "Move and verify before an important click; after clicking a button that opens something, use the freshly\n"
+        "attached frame (or see_screen look) before clicking again.\n"
         "Prefer open_app / focus_window / type_text / press_key / ue_* tools whenever they can do the job; the mouse is\n"
         "your fallback for interfaces that have no other tool. Do not use the mouse for destructive actions the user\n"
         "did not ask for (deleting files, closing apps without saving, changing system settings).\n"
@@ -2252,13 +2316,13 @@ def _build_system_instruction() -> str:
         "2. IF AN ACTION RESULTS IN AN ERROR, YOU MUST NOT REPEAT THAT EXACT ACTION AGAIN.\n"
         "   An error is a signal that the step is already confirmed invalid in the current context.\n"
         "   Further attempts to repeat the same step without changing the approach are forbidden.\n"
-        "3. THE VIDEO STREAM IS NOT PROOF THAT A TASK WAS COMPLETED.\n"
-        "   Due to latency it may show an outdated state, not the current one.\n"
-        "   Do not rely on video as confirmation of a successful action.\n"
+        "3. SCREEN FRAMES ARE NOT PROOF THAT A TASK WAS COMPLETED.\n"
+        "   A frame can show an older or half-drawn state.\n"
+        "   Do not rely on a picture as confirmation of a successful action.\n"
         "4. THE ONLY CRITERION FOR TASK COMPLETION IS THE TOOL'S TEXT RESULT.\n"
         "   ✅ = the step is done: move on, do not repeat it and do not re-check it. ❌ = it failed: change the approach.\n"
         "   ⚠️ = applied, but read the warning (e.g. a Blueprint that does not compile is NOT done).\n"
-        "   Do not use the visual stream, screenshots, assumptions, or 'it looks like' as grounds for a final status.\n"
+        "   Do not use screen frames, screenshots, assumptions, or 'it looks like' as grounds for a final status.\n"
         "5. TRUTHFUL REPORTING — a wrong 'done' is worse than an honest 'could not':\n"
         "   - Say it is done ONLY if the LAST tool result starts with ✅ AND its values match the request. Results echo the\n"
         "     real values ('value', 'label', 'location', 'slots', 'mesh', 'params', 'warning', 'error'): compare them with\n"
@@ -2277,9 +2341,9 @@ def _build_system_instruction() -> str:
         "Explicit focus switching is only needed in specific cases via precise hotkeys for a clear purpose: e.g. file search in Explorer, text search in a document, or navigation inside an already open window.\n"
         "If opening a window and typing text should happen in the same app, work directly from the already-open context — without unnecessary pre-focusing.\n"
         "\n"
-        "🚨 STRICT RULE FOR FPS AND TEXT INPUT:\n"
-        "Your video 'sight' frame rate is critically low (0.2 FPS — one frame every 5 seconds!). The screen picture lags badly.\n"
-        "When you call `type_text` or `press_key`, the action happens INSTANTLY in the OS, but you will only see the change on video 5-10 seconds later.\n"
+        "🚨 STRICT RULE FOR TEXT INPUT:\n"
+        "You see the screen ONLY from frames you were given (see_screen look, or the automatic frame after an action) — there is no continuous video to watch.\n"
+        "When you call `type_text` or `press_key`, the action happens INSTANTLY in the OS; after a successful action a FRESH frame is attached automatically above the tool result — read it, do not call type_text again to 'check'.\n"
         "TYPE BLIND! Trust the text responses from the tools. Call `type_text` once — and immediately move on with the task. Never try to erase (ctrl+a -> backspace) or retype the same text again. Forget manual copy-paste debugging via ctrl+c/ctrl+v — everything works automatically.\n"
         "\n"
         "⌨️ LANGUAGE SWITCHING:\n"
@@ -2529,37 +2593,33 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
         _write_debug_log(type(_audio_fatal), _audio_fatal, _audio_fatal.__traceback__, "audio_input_loop_fatal")
     finally: input_stream.close()
 
-def _video_monitor(sct):
-    """The primary monitor mss grabs for the video: sct.monitors[1] is only the FIRST ENUMERATED display, which
-    is not guaranteed to be the primary one — on a multi-monitor PC the video could show one screen while the
-    0..1000 percent coordinate grid aims at another."""
+async def vision_input_loop(session, stop_event):
+    """Sends screen frames to the Live model ONLY while the vision stream is active.
+
+    On-demand by default (vision_background_fps = 0): nothing is streamed at all — frames are attached by the
+    tool handler (see_screen look / the automatic frame after a GUI action). A short burst from
+    see_screen(action='watch') or an optional continuous background stream runs here, never above 1 FPS (the
+    API hard limit for BidiGenerateContent video), and identical frames are skipped."""
     try:
-        picked = win_mouse.pick_video_monitor(sct.monitors[1:])
-        if picked:
-            return picked
-    except Exception:
+        while not stop_event.is_set():
+            try:
+                wait_s, spec = vision_stream.SERVICE.stream_tick()
+                if spec is not None:
+                    data = await asyncio.to_thread(vision_stream.SERVICE.capture_stream, spec)
+                    if data:
+                        await session.send_realtime_input(
+                            video=types.Blob(data=data, mime_type="image/jpeg"))
+                        vision_stream.SERVICE.mark_stream_sent(data)
+                    else:
+                        vision_stream.SERVICE.note_stream_skipped()
+                await asyncio.sleep(max(0.03, min(0.25, float(wait_s or 0.1))))
+            except Exception as _vision_err:
+                _write_debug_log(type(_vision_err), _vision_err, None, "vision_input_loop")
+                await asyncio.sleep(0.25)
+    except asyncio.CancelledError:
         pass
-    return sct.monitors[1]
-
-
-async def video_input_loop(session, stop_event):
-    try:
-        with mss.MSS() as sct:
-            monitor = _video_monitor(sct)
-            while not stop_event.is_set():
-                try:
-                    sct_img = sct.grab(monitor)
-                    img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
-                    img.thumbnail((VIDEO_WIDTH, VIDEO_HEIGHT), Image.LANCZOS)
-                    img_byte_arr = io.BytesIO()
-                    img.save(img_byte_arr, format='JPEG', quality=JPEG_QUALITY)
-                    await session.send_realtime_input(video=types.Blob(data=img_byte_arr.getvalue(), mime_type="image/jpeg"))
-                except Exception as _video_err:
-                    _write_debug_log(type(_video_err), _video_err, None, "video_input_loop")
-                await asyncio.sleep(1.0 / STREAM_FPS)
-    except asyncio.CancelledError: pass
-    except Exception as _video_fatal:
-        _write_debug_log(type(_video_fatal), _video_fatal, _video_fatal.__traceback__, "video_input_loop_fatal")
+    except Exception as _vision_fatal:
+        _write_debug_log(type(_vision_fatal), _vision_fatal, _vision_fatal.__traceback__, "vision_input_loop_fatal")
 
 def pixie_audio_tool(action: str, value=None) -> str:
     """Voice control of Pixie's own microphone and volume."""
@@ -2703,6 +2763,17 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                 async for response in session.receive():
                     if stop_event.is_set(): break
 
+                    # --- Usage telemetry: prompt_token_count = current context size (token budget / free-tier
+                    #     visibility; vision_stream slows a watch stream down near the soft limit) ---
+                    if getattr(response, "usage_metadata", None) is not None:
+                        try:
+                            vision_stream.SERVICE.note_usage(response.usage_metadata)
+                            usage = vision_stream.summarize_usage(response.usage_metadata)
+                            logger.info("Live usage: prompt=%s response=%s total=%s",
+                                        usage.get("prompt"), usage.get("response"), usage.get("total"))
+                        except Exception as _usage_exc:
+                            logger.debug("usage_metadata not parsed: %s", _usage_exc)
+
                     # --- Save the handle for fast session resumption ---
                     if getattr(response, "session_resumption_update", None):
                         update = response.session_resumption_update
@@ -2790,6 +2861,36 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                                 _PLAYBACK_STATE["tool_busy"] = max(0, _PLAYBACK_STATE.get("tool_busy", 1) - 1)
                             print(f"[Result]: {result}\n")
                             logger.info("Tool %s result: %s", call.name, result)
+
+                            # --- On-demand vision: attach the frames requested by see_screen (look) and the
+                            #     automatic post-action frame for GUI tools BEFORE the tool response, so the
+                            #     model sees the fresh screenshot in the same turn. turn_complete=False appends
+                            #     the image to the context without starting a separate turn. ---
+                            try:
+                                attachments = await asyncio.to_thread(
+                                    vision_stream.SERVICE.collect_after_tool, call.name,
+                                    dict(call.args or {}), result)
+                            except Exception as _att_exc:
+                                attachments = []
+                                logger.warning("Vision: could not prepare a screen frame: %s", _att_exc)
+                            if attachments:
+                                try:
+                                    # Live-verified protocol: while a tool_call is open, send_client_content
+                                    # (turn_complete=False) is ignored by the server, but a JPEG pushed through
+                                    # the realtime video channel becomes the latest screen frame the model sees
+                                    # when it continues after send_tool_response (measured: the model read a code
+                                    # from the attached crop). 0.35 s lets the frame land before the response.
+                                    for att in attachments:
+                                        await session.send_realtime_input(video=types.Blob(
+                                            data=att.jpeg, mime_type="image/jpeg"))
+                                    await asyncio.sleep(0.35)
+                                    result = result + "\n" + vision_stream.attachments_note(attachments)
+                                    print(f"[Vision]: attached {len(attachments)} frame(s): "
+                                          + ", ".join(a.region_desc for a in attachments))
+                                except Exception as _send_exc:
+                                    logger.warning("Vision: could not attach the screen frame: %s", _send_exc)
+                                    result = (result + "\n⚠️ The screen frame could not be attached to the "
+                                              "conversation.")
 
                             # Accumulate the reply in a batch: send it as ONE tool_response message
                             # after ALL function_calls of this tool_call are handled
@@ -3104,6 +3205,9 @@ async def main():
 
             live_config = types.LiveConnectConfig(
                 response_modalities=["AUDIO"],
+                # LOW: 45-70 tokens per streamed frame instead of ~165 at the default resolution (measured live);
+                # stills attached as images are unaffected by this setting.
+                media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW,
                 system_instruction=types.Content(parts=[types.Part.from_text(text=session_instruction)]),
                 tools=tools_list,
                 speech_config=types.SpeechConfig(
@@ -3131,6 +3235,7 @@ async def main():
                 async with client.aio.live.connect(model=model_id, config=live_config) as session:
                     stop_event = asyncio.Event()
                     audio_queue = asyncio.Queue()
+                    vision_stream.SERVICE.reset_session()
                     audio_control.set_connected(True)
                     if first_connect:
                         print("\n[System]: Pixie connected. Window minimized.")
@@ -3141,7 +3246,7 @@ async def main():
                     tried_models.clear()
                     await asyncio.gather(
                         audio_input_loop(session, p_audio, stop_event, AUDIO_INPUT_DEVICE),
-                        video_input_loop(session, stop_event),
+                        vision_input_loop(session, stop_event),
                         audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state, AUDIO_OUTPUT_DEVICE),
                         background_notifier(session, stop_event),
                     )
