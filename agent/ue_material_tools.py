@@ -141,7 +141,7 @@ def _expr_info(material, expr):
     except Exception:
         pass
     try:
-        outs = [str(n) for n in MEL.get_material_expression_output_names(expr)]
+        outs = _mel_output_names(expr)
         if outs and outs != [""]:
             info["outputs"] = outs
     except Exception:
@@ -172,6 +172,63 @@ def _mi_params(mi, with_values=True):
         value = bool(MEL.get_material_instance_static_switch_parameter_value(mi, name)) if with_values else None
         out[str(name)] = {"type": "switch", "value": value}
     return out
+
+
+def _mel_expressions(material):
+    """Every expression node of a material. UE 5.8+ has MaterialEditingLibrary.get_material_expressions; UE 5.7
+    does not (AttributeError: type object 'MaterialEditingLibrary' has no attribute 'get_material_expressions'),
+    so walk the graph from the material outputs through the input connections instead."""
+    fn = getattr(MEL, "get_material_expressions", None)
+    if fn is not None:
+        try:
+            return list(fn(material))
+        except Exception:
+            pass
+    nodes, seen, stack = [], set(), []
+    for attr in _MAT_OUTPUTS.values():
+        prop = getattr(unreal.MaterialProperty, attr, None)
+        if prop is None:
+            continue
+        try:
+            node = MEL.get_material_property_input_node(material, prop)
+        except Exception:
+            node = None
+        if node is not None:
+            stack.append(node)
+    while stack:
+        expr = stack.pop()
+        try:
+            key = expr.get_path_name()
+        except Exception:
+            key = expr.get_name()
+        if key in seen:
+            continue
+        seen.add(key)
+        nodes.append(expr)
+        try:
+            sources = MEL.get_inputs_for_material_expression(material, expr)
+        except Exception:
+            sources = []
+        for src in (sources or []):
+            if src is not None:
+                stack.append(src)
+    return nodes
+
+
+def _mel_output_names(expr):
+    """Output pin names of a node. UE 5.7 has no get_material_expression_output_names -> the default output ''."""
+    fn = getattr(MEL, "get_material_expression_output_names", None)
+    if fn is None:
+        return [""]
+    try:
+        return [str(n) for n in fn(expr)]
+    except Exception:
+        return [""]
+
+
+def _mel_can_disconnect():
+    """disconnect_material_property / disconnect_material_expressions exist only from UE 5.8 on."""
+    return hasattr(MEL, "disconnect_material_property") and hasattr(MEL, "disconnect_material_expressions")
 
 
 def _material_outputs(material):
@@ -244,7 +301,7 @@ elif isinstance(material, unreal.MaterialInstance):
     _output({"instance": material.get_path_name().split(".")[0], "parent": parent.get_path_name().split(".")[0] if parent else None,
              "parameters": params})
 else:
-    exprs = list(MEL.get_material_expressions(material))
+    exprs = _mel_expressions(material)
     nodes = [_expr_info(material, e) for e in exprs]
     _output({"material": material.get_path_name().split(".")[0], "node_count": len(nodes),
              "outputs": _material_outputs(material), "nodes": nodes[int(offset):int(offset) + int(limit)]})
@@ -297,7 +354,9 @@ else:
     else:
         m = tools.create_asset(name, folder, unreal.Material, unreal.MaterialFactoryNew())
         unreal.EditorAssetLibrary.save_asset(path, only_if_is_dirty=False)
-        _output({"created_material": path})
+        _output({"created_material": path, "hint": "a new material is EMPTY (0 nodes): add its nodes with ue_material_edit "
+                                                     "ops (one compact JSON array with double quotes) before calling it a "
+                                                     "coloured material"})
 '''
 
 EDIT_SCRIPT = r'''
@@ -339,7 +398,7 @@ elif isinstance(material, unreal.MaterialInstance):
         saved = unreal.EditorAssetLibrary.save_asset(material.get_path_name().split(".")[0], only_if_is_dirty=False)
         _output({"instance": material.get_path_name().split(".")[0], "set": done, "saved": bool(saved)})
 else:
-    existing = {_node_id(e): e for e in MEL.get_material_expressions(material)}
+    existing = {_node_id(e): e for e in _mel_expressions(material)}
     refs = {}
     plan_errors = []
 
@@ -365,6 +424,10 @@ else:
                     if real and prop not in real:
                         plan_errors.append("op %d: %s has no property '%s'. Real: %s" % (i, short, prop, ", ".join(_close(prop, real) or real[:20])))
         elif kind in ("connect", "disconnect", "set_props", "remove_node", "move_node"):
+            if kind == "disconnect" and not _mel_can_disconnect():
+                plan_errors.append("op %d: this UE version (5.7) cannot disconnect material links from Python — "
+                                   "remove the node (remove_node) or connect that input to another node instead" % i)
+                continue
             for key in ("from", "to", "node"):
                 if key in op:
                     base, _ = node_ref(op[key])
@@ -408,7 +471,7 @@ else:
                 elif kind == "connect":
                     src, out_pin = get(op["from"])
                     to = str(op["to"])
-                    outs = [str(n) for n in MEL.get_material_expression_output_names(src)]
+                    outs = _mel_output_names(src)
                     if out_pin and out_pin not in outs:
                         raise ValueError("op %d: node %s has no output '%s'. Real outputs: %s" % (i, _node_id(src), out_pin, ", ".join(o or "(default)" for o in outs)))
                     if to.lower().startswith("material."):

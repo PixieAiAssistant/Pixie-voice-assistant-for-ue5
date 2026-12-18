@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "1.7.6"
+APP_VERSION = "1.7.7"
 
 
 # =========================================================================
@@ -1264,11 +1264,18 @@ def manage_file(action: str, path: str, content: str = "") -> str:
     if not is_path_safe(resolved): return "❌ Security: access to system folders is denied."
     try:
         if action == "write":
+            if os.path.isdir(resolved):
+                return f"❌ That path is a FOLDER, not a file: {resolved}. Use action=mkdir for folders or give a file name inside it."
             folder = os.path.dirname(resolved)
             if folder:
                 os.makedirs(folder, exist_ok=True)
             with open(resolved, "w", encoding="utf-8") as f: f.write(content)
             return f"✅ Written (UTF-8): {resolved} ({len(content)} chars)"
+        elif action == "mkdir":
+            if os.path.exists(resolved) and not os.path.isdir(resolved):
+                return f"❌ A FILE already exists at that path (not a folder): {resolved}. Pick another name or delete the file."
+            os.makedirs(resolved, exist_ok=True)
+            return f"✅ Folder ready: {resolved}"
         elif action == "read":
             if not os.path.exists(resolved): return f"❌ No such file: {resolved}"
             with open(resolved, "r", encoding="utf-8", errors="replace") as f: return f.read()
@@ -1276,7 +1283,7 @@ def manage_file(action: str, path: str, content: str = "") -> str:
             if not os.path.isdir(resolved): return f"❌ No such folder: {resolved}"
             names = os.listdir(resolved)
             return "\n".join(names) if names else "(empty folder)"
-        return "❌ action must be write | read | list"
+        return "❌ action must be write | mkdir | read | list"
     except Exception as e: return f"❌ {action or 'file'} failed for {resolved}: {str(e)}"
 
 TERMINAL_QUICK_TIMEOUT = 5
@@ -1867,7 +1874,7 @@ tools_list = [
                 required=["action"],
             ),
         ),
-        types.FunctionDeclaration(name="manage_file", description="Read, write or list files on disk (UTF-8). action: write (create/overwrite a file with content; parent folders are created), read, list (folder listing). path may be absolute, start with ~ or %USERPROFILE% (e.g. ~/Downloads/plan.txt), or be relative to the user's profile folder (Downloads/plan.txt, Desktop/notes.txt) — the exact folders are in the WINDOWS SYSTEM section. Use it for ALL text files (never cmd echo for Cyrillic).", parameters=types.Schema(type="OBJECT", properties={"action": types.Schema(type="STRING", description="write | read | list"), "path": types.Schema(type="STRING", description="File or folder path (absolute, ~/..., %USERPROFILE%/..., or Downloads/plan.txt)"), "content": types.Schema(type="STRING", description="Only for write: the file content (UTF-8)")}, required=["action", "path"])),
+        types.FunctionDeclaration(name="manage_file", description="Read, write or list files on disk (UTF-8). action: write (create/overwrite a FILE with content; parent folders are created), mkdir (create a FOLDER — write on a folder path would make a 0-byte file), read, list (folder listing). path may be absolute, start with ~ or %USERPROFILE% (e.g. ~/Downloads/plan.txt), or be relative to the user's profile folder (Downloads/plan.txt, Desktop/notes.txt) — the exact folders are in the WINDOWS SYSTEM section. Use it for ALL text files (never cmd echo for Cyrillic).", parameters=types.Schema(type="OBJECT", properties={"action": types.Schema(type="STRING", description="write | mkdir | read | list"), "path": types.Schema(type="STRING", description="File or folder path (absolute, ~/..., %USERPROFILE%/..., or Downloads/plan.txt)"), "content": types.Schema(type="STRING", description="Only for write: the file content (UTF-8)")}, required=["action", "path"])),
         types.FunctionDeclaration(name="execute_terminal_command", description="Run a command in the Windows system terminal (cmd). Quick CLI commands (dir, echo, git status, python -c) return their output (OEM code page output is decoded automatically). For GUI apps and long CLI tasks it starts them and returns after 5 s without blocking you: a long task keeps running as a background command and its output arrives as a note when it ends. For creating/reading text files use manage_file (cmd echo/PowerShell redirects write cp866 and break Cyrillic); in PowerShell scripts use -Encoding utf8.", parameters=types.Schema(type="OBJECT", properties={"command": types.Schema(type="STRING", description="Command to run in cmd.exe (shell). Give the full path if needed.")}, required=["command"])),
         *ue_blueprint_tools.build_declarations(types),
         *ue_material_tools.build_declarations(types),
@@ -2259,6 +2266,23 @@ def _build_system_instruction() -> str:
         "   - If a spawn reply has label_adjusted_from (you asked 'Floor', the new actor is 'Floor (1)'), every following\n"
         "     call must use the NEW label 'Floor (1)': 'Floor' is a pre-existing actor — scaling it changes the template's\n"
         "     floor instead of what you built.\n"
+        "   - WHEN A TOOL SAYS ❌ THE STEP IS NOT DONE — even if a LATER call succeeded for something else: never describe a\n"
+        "     failed step as finished or 'ready' in the main reply (a ⚠️ 'no skeletal mesh' spawn means the actor is INVISIBLE:\n"
+        "     say so and fix it with the mesh hint in the reply).\n"
+        "   - MATERIALS: ue_material_create makes an EMPTY material (0 nodes). If ue_material_edit returns ❌ (bad ops JSON,\n"
+        "     unknown node, 'Nothing changed'), the material still has NO colour: do NOT call it ready — rebuild `ops` as one\n"
+        "     compact JSON array with double quotes ([{\"op\":\"add_node\",\"kind\":\"VectorParameter\",...},{\"op\":\"connect\",...}])\n"
+        "     and run it again, or tell the user the material is empty. ue_material_read showing node_count: 0 = empty.\n"
+        "   - If an asset does not exist (no tree/lamp model, no green material in the project) — do NOT refuse the wish: build\n"
+        "     it from the basic shapes (cube, cylinder, sphere, cone, plane) or create the material yourself\n"
+        "     (ue_material_create + ue_material_edit) unless the user asked for a specific asset.\n"
+        "   - A LIST IS NOT A CHECK: to say 'ничего не висит и не провалилось' call ue_get_actor_info for the actors you\n"
+        "     built and read bottom_z / gap_to_surface / floating_above_surface / sunk_into_surface — ue_list_actors alone\n"
+        "     proves nothing (do not report a geometry check you did not run).\n"
+        "   - 'убери всё, что мы добавляли' includes the VERY FIRST objects you made in this conversation (the first cube,\n"
+        "     table, light), not only the last ones: list the actors you created across the whole conversation, delete each,\n"
+        "     then call ue_list_actors once more and confirm none of them is left before replying.\n"
+        "   - Creating a FOLDER: manage_file action=mkdir (action=write on a folder path makes a 0-byte file, not a folder).\n"
         "\n"
         "🚨 WINDOW FOCUS RULE:\n"
         "Do not force a `focus_window` call before every single operation.\n"

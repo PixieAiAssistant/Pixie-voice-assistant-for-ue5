@@ -2,7 +2,7 @@
 
 Everything that depends on the engine version lives in ue_versions/<version>/ (version notes, the built plugin);
 what holds for every UE 5 version lives in ue_versions/_shared/ (API rules, common errors, recipes), see
-ue_versions/README.md. Versions 5.8 and 5.9 ship a built plugin; a version without a shipped build (5.0 – 5.7) gets one
+ue_versions/README.md. Versions 5.7, 5.8 and 5.9 ship a built plugin; a version without a shipped build (5.0 – 5.6) gets one
 built on the user's PC from the shipped plugin source by plugin_builder.py (their engine + Visual Studio), once.
 The module does not depend on the UI or on
 a connection to Unreal: it works with files, so it is used both by the main screen
@@ -446,7 +446,7 @@ def install_plugin(project_path: str | os.PathLike | None, version: str) -> tupl
         # Source/ is NOT copied into the project: a C++ project compiles a plugin that carries source together with
         # its own target, which replaced the shipped DLL (fingerprint changed -> "outdated" + a locked re-install on
         # every start, F6) and cost 10-20 s per editor start. The shipped/local build has its Binaries; the source
-        # stays in Pixie's own ue_versions folder (plugin_source() -> builds for 5.0-5.7).
+        # stays in Pixie's own ue_versions folder (plugin_source() -> builds for 5.0-5.6).
         shutil.copytree(package, staging, ignore=shutil.ignore_patterns("Intermediate", "*.pdb", "Source"))
         staged_uplugin = staging / f"{PLUGIN_NAME}.uplugin"
         try:

@@ -1,7 +1,7 @@
 """Builds PixieBridge on the user's PC for an Unreal Engine version Pixie ships no build for.
 
 Why: an editor plugin is a DLL compiled against one engine version, and building it needs that engine. Pixie ships
-the 5.8 and 5.9 builds; for every other UE 5 version (5.0 – 5.7) it ships the same version-independent source (all API
+the 5.7, 5.8 and 5.9 builds; for every other UE 5 version (5.0 – 5.6) it ships the same version-independent source (all API
 differences sit behind PIXIE_UE_AT_LEAST in PixieCommon.h) and compiles it once, here, with the engine the user
 already has and their Visual Studio — the same `RunUAT BuildPlugin` that ue_plugin/build_plugin.ps1 runs for a
 shipped build.

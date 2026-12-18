@@ -206,8 +206,8 @@ class EnsurePluginTest(unittest.TestCase):
         self.assertEqual(uv.best_version_for_project(None), "")
 
     def test_real_package_shape(self):
-        """The plugins shipped in the repo for 5.8 and 5.9 have binaries and a .uplugin stamped for their engine."""
-        for version in ("5.8", "5.9"):
+        """The plugins shipped in the repo for 5.7, 5.8 and 5.9 have binaries and a .uplugin stamped for their engine."""
+        for version in ("5.7", "5.8", "5.9"):
             with self.subTest(version=version):
                 real = Path(_boot.AGENT_DIR) / "ue_versions" / version / "plugin" / "PixieBridge"
                 self.assertTrue((real / "PixieBridge.uplugin").exists(), real)

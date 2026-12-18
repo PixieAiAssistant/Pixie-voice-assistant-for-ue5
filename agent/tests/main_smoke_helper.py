@@ -173,6 +173,29 @@ else:
         report["pro_guard_undo"] = asyncio.run(main.ROUTER.dispatch("ue_undo", {"action": "undo"}))
     finally:
         main.licensing.is_pro_active = orig_pro
+# --- UE 5.7 stress run fixes: prompt rules, manage_file action=mkdir, declaration ---
+_rules57 = ("WHEN A TOOL SAYS ❌ THE STEP IS NOT DONE", "MATERIALS: ue_material_create makes an EMPTY material",
+            "do NOT call it ready", "do NOT refuse the wish", "A LIST IS NOT A CHECK",
+            "ue_get_actor_info for the actors you", "includes the VERY FIRST objects you made",
+            "manage_file action=mkdir")
+report["prompt_rules_57"] = {m: (m in main.SYSTEM_INSTRUCTION) for m in _rules57}
+import tempfile  # noqa: E402
+_md = tempfile.mkdtemp(prefix="pixie_mk57_")
+_folder = os.path.join(_md, "pixie_test_57")
+_r1 = main.manage_file("mkdir", _folder)
+_r2 = main.manage_file("write", _folder, "x")
+_r3 = main.manage_file("write", os.path.join(_folder, "note.txt"), "привет")
+_r4 = main.manage_file("mkdir", os.path.join(_folder, "note.txt"))
+_file_body = ""
+try:
+    _file_body = open(os.path.join(_folder, "note.txt"), encoding="utf-8").read()
+except OSError:
+    pass
+report["manage_file_57"] = {"mkdir_ok": _r1.startswith("✅"), "is_dir": os.path.isdir(_folder),
+                            "write_on_folder": _r2[:90], "write_file_ok": _r3.startswith("✅"),
+                            "file_body": _file_body, "mkdir_on_file": _r4[:90]}
+_mf = [d for d in decls if getattr(d, "name", "") == "manage_file"]
+report["manage_file_action_desc"] = str(_mf[0].parameters.properties["action"].description) if _mf else ""
 report["stubbed"] = sorted(set(m.split(".")[0] for m in finder.stubbed))
 sys.stdout.write("\n@@REPORT@@" + json.dumps(report, ensure_ascii=False) + "\n")
 sys.stdout.flush()
