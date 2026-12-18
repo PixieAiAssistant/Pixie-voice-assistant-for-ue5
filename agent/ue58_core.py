@@ -440,31 +440,54 @@ def _pixie_has_solid_mesh(actor):
             continue
     return False
 
-def _pixie_support_surface(actor, x, y, below_z):
-    # Top Z of the highest solid mesh surface under (x, y) at or below below_z (the template floor top is z=0).
-    best = None
+def _pixie_surface_candidates(actor=None):
+    """[(name, x, y, z, ex, ey, ez)] of the level's solid-mesh actors, using the same bounds rules as
+    _pixie_actor_bounds. Computed ONCE per script run and reused by every _pixie_support_surface probe: ue_get_actor_info
+    did one full scan plus up to 4 ring probes, i.e. walked every actor of the level up to 5 times (seconds on a big level)."""
+    rows = []
     try:
         all_actors = list(_eas().get_all_level_actors())
     except Exception:
-        return None
+        return rows
     self_name = ""
     try:
-        self_name = actor.get_name()
+        self_name = actor.get_name() if actor is not None else ""
     except Exception:
-        pass
+        self_name = ""
     for other in all_actors:
         try:
-            if other is actor or (self_name and other.get_name() == self_name):
+            if actor is not None and (other is actor or (self_name and other.get_name() == self_name)):
                 continue
             if not _pixie_has_solid_mesh(other):
                 continue
             origin, extent = _pixie_actor_bounds(other)
             if extent.x <= 0 or extent.y <= 0:
                 continue
-            if not (origin.x - extent.x - 2 <= x <= origin.x + extent.x + 2
-                    and origin.y - extent.y - 2 <= y <= origin.y + extent.y + 2):
+            rows.append((str(other.get_name() or ""), origin.x, origin.y, origin.z, extent.x, extent.y, extent.z))
+        except Exception:
+            continue
+    return rows
+
+def _pixie_support_surface(actor, x, y, below_z, candidates=None):
+    # Top Z of the highest solid mesh surface under (x, y) at or below below_z (the template floor top is z=0).
+    # candidates: rows from _pixie_surface_candidates(actor); pass the same list to several probes to scan the level once.
+    if candidates is None:
+        candidates = _pixie_surface_candidates(actor)
+    self_name = ""
+    try:
+        self_name = actor.get_name()
+    except Exception:
+        pass
+    best = None
+    for row in candidates:
+        try:
+            name, ox, oy, oz, ex, ey, ez = row
+            if self_name and name == self_name:
                 continue
-            top = origin.z + extent.z
+            if not (ox - ex - 2 <= x <= ox + ex + 2
+                    and oy - ey - 2 <= y <= oy + ey + 2):
+                continue
+            top = oz + ez
             if top <= below_z + 1.0 and (best is None or top > best):
                 best = top
         except Exception:
@@ -599,7 +622,11 @@ def _iter_actor_components(actor, blueprint=None, component_class=None):
         data = unreal.SubobjectDataBlueprintFunctionLibrary.get_data(handle)
         if unreal.SubobjectDataBlueprintFunctionLibrary.is_actor(data):
             continue
-        obj = unreal.SubobjectDataBlueprintFunctionLibrary.get_associated_object(data)
+        # get_associated_object exists from UE 5.6 only; get_object exists in every UE 5 version (and is also what
+        # COMPONENTS_SCRIPT tries first). getattr keeps 5.0-5.5 from raising AttributeError.
+        getter = (getattr(unreal.SubobjectDataBlueprintFunctionLibrary, "get_object", None)
+                  or getattr(unreal.SubobjectDataBlueprintFunctionLibrary, "get_associated_object", None))
+        obj = getter(data) if getter is not None else None
         if not isinstance(obj, unreal.ActorComponent):
             continue
         if not unreal.MathLibrary.class_is_child_of(obj.get_class(), filter_cls):
@@ -630,10 +657,15 @@ def _list_components(actor, component_class=None, blueprint=None):
     if got:
         for comp, display in got:
             rows.append((comp, display))
-    elif isinstance(actor, unreal.Actor):
+    else:
+        # UE 5.0's Python bindings drop the native FSubobjectDataHandle pointer: the SubobjectData walk above
+        # yields nothing, so fall back to the actor/CDO's own component list (no display names, object names).
         cls = component_class if component_class else unreal.ActorComponent
-        for comp in actor.get_components_by_class(cls):
-            rows.append((comp, comp.get_name()))
+        try:
+            for comp in src_actor.get_components_by_class(cls):
+                rows.append((comp, comp.get_name()))
+        except Exception:
+            pass
     return rows
 
 def _find_component(owner, component_name="", component_class=None):
@@ -714,7 +746,13 @@ def _toolset_get_properties(obj, properties):
             snaked = _resolve_prop_name(obj, prop)
             result[prop] = _serialize(obj.get_editor_property(snaked))
         except Exception as exc:
-            result[prop] = str(exc)[:240]
+            _msg = str(exc)
+            if "no property" in _msg or "Failed to find property" in _msg:
+                result[prop] = _msg[:240]   # a hint the model can act on, no <error: …> noise
+            else:
+                # A real read failure (wrong type, restricted property, engine error) must stay recognizable:
+                # the model saw a bare string and took it for the property value (review of 1.7.6).
+                result[prop] = "<error: %s>" % _msg[:240]
     return result
 
 def _pixie_struct_kind(obj, prop):

@@ -17,6 +17,7 @@ public class PixieBridge : ModuleRules
 		{
 			"UnrealEd",       // FBlueprintEditorUtils, FKismetEditorUtilities, FScopedTransaction
 			"BlueprintGraph", // UK2Node_*, UEdGraphSchema_K2
+			"SubobjectDataInterface", // USubobjectDataSubsystem (components command; UE 5.0 Python handles lose DataPtr)
 			"Json",
 			"InputCore",      // FKey for input_key nodes
 			"EnhancedInput",        // UInputAction

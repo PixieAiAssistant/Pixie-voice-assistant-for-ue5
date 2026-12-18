@@ -39,13 +39,23 @@ What is covered (32 tests: 27 with the plugin and 5 without it):
 powershell -ExecutionPolicy Bypass -File run_tests.ps1 -EngineDir "D:\UE_5.8" -Dev -Live
 ```
 
+UE 5.9's `MaterialEditingLibrary` refuses to compile materials while `FApp::CanEverRender()` is false (`-NullRHI`), so the
+material scenarios fail on 5.9 in the headless mode. The UE 5.5 – 5.7 editor also crashes during startup with `-NullRHI`
+(`EXCEPTION_INT_DIVIDE_BY_ZERO` in Engine before the first test). Add `-WithRhi` on 5.5 – 5.7 and 5.9 (a real renderer, a
+window opens):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File run_tests.ps1 -EngineDir "D:\UE_5.9" -Dev -Live -WithRhi
+```
+
 This starts the full editor (`-ExecutePythonScript`, `-NullRHI`). Unlike a commandlet, it has an undo buffer.
 The script `Tests\ue_tests\pixie_live_tests.py` calls the tools the same way the `main.py` dispatcher does
-(action journal → "Pixie #N" title → one editor transaction per call) and checks 28 scenarios:
+(action journal → "Pixie #N" title → one editor transaction per call) and checks 32 scenarios:
 
 | Area | What is checked |
 |---|---|
 | Actor tools | spawn, list, info, select/selection, teleport, label, component property, attach, duplicate, delete, components, project context |
+| Floor contact | a cube spawned straddling a floor top is lifted to stand on it (`snapped_to_surface`, `bottom_z`); `ue_get_actor_info` reports `bottom_z` / `gap_to_surface` with no false floating/sunk flag; scaling `RelativeScale3D` keeps the bottom on the surface (`kept_on_surface`) |
 | Spawning | basic shapes by word (cube, sphere, cylinder, cone, plane), mesh paths, Blueprint paths with `_C`, `/Script/Engine.PointLight` and `Engine.PointLight`; a missing class gives a helpful error |
 | Properties | Details panel names (`AtmosphereSunLight`) resolve to Python names; a typo returns close matches |
 | Asset search | the class filter works; engine basic shapes are found; `/Engine/...` folders are listed as is |
@@ -111,3 +121,63 @@ The editor may crash on exit (`quit_editor` under -NullRHI): the results are wri
 
 ### What to send if something goes wrong
 `<Project>\Saved\Logs\<Project>.log`, the Pixie log and the tool's reply text (shown in the Pixie window).
+
+## 5. Version regression checklist (any UE 5 version: 5.0 – 5.9)
+
+The shared code (`agent/ue58_core.py`, `ue_bridge.py`, `ue_tools.py`, `ue_versions.py`, `plugin_builder.py`) works on
+every engine version, so a change tested on one version can break another. Every supported version 5.0 – 5.9 ships a
+prebuilt PixieBridge; run the commandlet suite (`run_tests.ps1 -EngineDir ...`) plus this list on the version you are
+about to claim, and remember the hotfix/source-engine fallback (`needs_build`) for a different `BuildId`.
+For an AI-led verification (commits, live novice stress run, structured report), use the universal prompt in
+`TESTING_PROMPT.md` (new-version, verify and stress modes, 5.0 – 5.9); for one run that checks 5.0 – 5.6 one
+version after another, use the ready-to-paste `TESTING_PROMPT_UE50_56.md`.
+
+### A. Before the editor
+- [ ] `cd agent` → `python -m unittest discover -s tests -p "test_*.py"` — all tests OK (466 in 1.8.0).
+- [ ] A shipped DLL was rebuilt: confirm its MSVC is allowed and preferred for that engine. Shipped toolsets:
+      5.0–5.1 = 14.29, 5.2–5.3 = 14.34, 5.4–5.6 = 14.38, 5.7 = 14.44, 5.8–5.9 = 14.50. UE 5.9 bans **14.51**
+      («Optimizer miscompile causes memory corruption»); 5.0–5.3 keep their lists in UBT `MicrosoftPlatformSDK.Versions.cs`,
+      5.4+ in `Engine\Config\Windows\Windows_SDK.json`. **Never lift a ban in the engine config** — UBT's own check is
+      what protects users. `test_plugin_compat.py` fails if a shipped DLL does not match `EXPECTED_LINKER` or is banned.
+- [ ] The package matches the engine build: `agent\ue_versions\<v>\plugin\PixieBridge\Binaries\Win64\UnrealEditor.modules`
+      `BuildId` equals `Engine\Binaries\Win64\UnrealEditor.modules` `BuildId` of the engine it targets.
+- [ ] `git status` has no build leftovers (`HostProject/`, `Intermediate/`, `*.pdb`).
+
+### B. Plugin installation (the 1.7.6 rules apply to every version)
+1. **Blueprint-only project** (new Blueprint → Blank, no C++):
+   - [ ] Pixie's home screen shows PixieBridge `installed_now` / `up_to_date`; `<Project>\Plugins\PixieBridge` has
+         `Binaries/Win64/UnrealEditor-PixieBridge-*.dll` + `UnrealEditor.modules`, **no `Source/`**, `.uplugin` has
+         `"Installed": true` and `"EngineVersion": "<v>.0"`.
+   - [ ] Opening the project shows no "missing modules / rebuild" dialog; Edit → Plugins shows PixieBridge enabled.
+   - [ ] Python console: `unreal.PixieBlueprintLibrary.execute('{"cmd":"info"}')` → `ok: true`, `api: 3`.
+2. **C++ project** (new C++ → Basic, compiled once):
+   - [ ] With the plugin installed the project builds and opens; the editor does **not** recompile PixieBridge on
+         start, and Pixie's card stays `up_to_date` (no `outdated` / `locked` loop).
+3. **Another engine build of the same version** (a hotfix 5.x.y or a source build):
+   - [ ] A shipped DLL compiled for another BuildId is not installed; Pixie reports `needs_build` and builds the
+         plugin on the PC with the user's engine (`plugin_builder.py`), then installs the matching DLL.
+4. **Plugin update with the same VersionName**:
+   - [ ] An installed project (no editor rebuild) gets the new DLL (`outdated` → `installed_now`).
+   - [ ] A project where the editor rebuilt the current package is not reinstalled on every start, yet a newer
+         shipped DLL is installed over that rebuild.
+
+### C. Placement and bounds (the 1.7.6 changes in shared code)
+- [ ] Spawn a Character Blueprint at the origin: it stands on the floor (`bottom_z` ≈ 0), no jump to z≈940.
+- [ ] Spawn a cube at z=0: lifted to stand on the floor (`snapped_to_surface`, `bottom_z` = 0); `ue_get_actor_info`
+      reports `support_z`, `gap_to_surface` ≈ 0 and no `floating_above_surface` / `sunk_into_surface`.
+- [ ] Spawn/teleport a cube `relative_to` the cube: `above` stacks touching; `right/left/front/behind` stands on the
+      floor (not on the reference actor's bottom height).
+- [ ] Scale a cube standing on the floor (e.g. z scale ×0.2): it keeps its bottom on the surface (`kept_on_surface`).
+- [ ] `ue_get_actor_info(properties="Location,RelativeScale3D")` returns the values with no `<error: …>` noise; a
+      genuinely unreadable property shows `<error: …>`, an unknown name shows the "no property … Similar: …" hint.
+- [ ] On a level with a few hundred actors, `ue_get_actor_info` answers in well under a second (one level scan).
+
+### D. Version-specific checks
+
+| Version | What to verify |
+|---|---|
+| 5.0 – 5.3 | Prebuilt plugin (5.0 – 5.1 MSVC 14.29, 5.2 – 5.3 14.34); Python 3.9: every tool runs (scripts are parsed as 3.9 by `test_engine_versions.py`). 5.0: `class_names` in asset registry, legacy input is the default, `Enhanced Input` is off until enabled; 5.0 – 5.2 lazily use `input` / `materialexpr` plugin commands (Python has no `FKey.key_name` / material input-name API); `get_material_expression_input_names` from 5.3 |
+| 5.4 – 5.6 | Prebuilt plugin (MSVC 14.38); Python 3.11; material input names work in Python (5.3+); live suite on 5.5 – 5.6 needs `-WithRhi` (the editor crashes at startup with `-NullRHI`) |
+| 5.7 | Prebuilt plugin (MSVC 14.44); `MaterialEditingLibrary` has no 5.8 graph API — `ue_material_edit` walks from the outputs, `disconnect` is refused with a `remove_node` hint; live suite needs `-WithRhi` (startup crash with `-NullRHI`) |
+| 5.8 | Prebuilt plugin (MSVC 14.50); `get_editor_world` is gone; material graph API is present (direct path) |
+| 5.9 | Prebuilt plugin (MSVC 14.50, `UnrealEditor.uclasses` ships too); material graph API present; **MSVC 14.51 is banned** — the shipped DLL must be linked by 14.50/14.44; `-Live` material tests need `-WithRhi` (5.9 refuses to compile materials under `-NullRHI`) |

@@ -56,11 +56,6 @@ const TCHAR* PreferredLibraries[] = {
 	TEXT("KismetArrayLibrary"), TEXT("KismetTextLibrary"), TEXT("BlueprintMapLibrary"), TEXT("BlueprintSetLibrary"),
 };
 
-const UEdGraphSchema_K2* K2()
-{
-	return GetDefault<UEdGraphSchema_K2>();
-}
-
 bool IsPreferredLibrary(const FString& ClassName)
 {
 	for (const TCHAR* Library : PreferredLibraries)
@@ -435,7 +430,12 @@ UEdGraph* FindMacroGraph(UBlueprint* Blueprint, const FString& Name, TArray<FStr
 
 UFunction* NativeStructFunction(UScriptStruct* Struct, const FName& MetaKey)
 {
-	const FString Path = Struct ? Struct->GetMetaData(MetaKey) : FString();
+	FString Path = Struct ? Struct->GetMetaData(MetaKey) : FString();
+	// UE 5.0 writes "Engine.KismetMathLibrary.MakeVector"; 5.1+ write "/Script/Engine.KismetMathLibrary.MakeVector".
+	if (!Path.IsEmpty() && !Path.StartsWith(TEXT("/")))
+	{
+		Path = TEXT("/Script/") + Path;
+	}
 	FString ClassPath, FuncName;
 	if (Path.IsEmpty() || !Path.Split(TEXT("."), &ClassPath, &FuncName, ESearchCase::IgnoreCase, ESearchDir::FromEnd))
 	{
@@ -972,7 +972,7 @@ UEdGraphNode* AddNode(FEditContext& Ctx, const FPixieJson& Op, FString& OutError
 			return nullptr;
 		}
 		if (!ParseParams(Op, Params, OutError)) return nullptr;
-		const FName Unique = FBlueprintEditorUtils::FindUniqueKismetName(Blueprint, Name);
+		const FName Unique = UniqueKismetName(Blueprint, Name);
 		UK2Node_CustomEvent* Custom = CreateNode<UK2Node_CustomEvent>(Graph, [Unique](UK2Node_CustomEvent* N) { N->CustomFunctionName = Unique; });
 		for (const TPair<FName, FEdGraphPinType>& Param : Params)
 		{

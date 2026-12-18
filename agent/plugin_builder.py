@@ -1,10 +1,12 @@
-"""Builds PixieBridge on the user's PC for an Unreal Engine version Pixie ships no build for.
+"""Builds PixieBridge on the user's PC when the engine does not match a shipped package.
 
-Why: an editor plugin is a DLL compiled against one engine version, and building it needs that engine. Pixie ships
-the 5.7, 5.8 and 5.9 builds; for every other UE 5 version (5.0 – 5.6) it ships the same version-independent source (all API
-differences sit behind PIXIE_UE_AT_LEAST in PixieCommon.h) and compiles it once, here, with the engine the user
-already has and their Visual Studio — the same `RunUAT BuildPlugin` that ue_plugin/build_plugin.ps1 runs for a
-shipped build.
+Why: an editor plugin is a DLL compiled against one engine version AND one engine BuildId (Unreal's module manager
+skips a module whose UnrealEditor.modules BuildId differs from the engine's), and building it needs that engine. Every
+supported UE 5 version (5.0 – 5.9) ships a prebuilt package; this module compiles the same version-independent source
+(all API differences sit behind PIXIE_UE_AT_LEAST in PixieCommon.h) on the user's PC for a hotfix / source build of
+that version whose BuildId does not match the shipped DLL, for a version without a shipped package yet, or for a newer
+engine before its package is added — with the engine the user already has and their Visual Studio, the same
+`RunUAT BuildPlugin` that ue_plugin/build_plugin.ps1 runs for a shipped build.
 
 Result: <BASE_DIR>/plugin_builds/<version>/PixieBridge, picked up by ue_versions.plugin_package(). Progress and the
 outcome are written to status.json next to it, so the dashboard and the agent (two processes) see the same build;
@@ -238,10 +240,28 @@ def _prepare_source(source: Path, target: Path, version: str) -> Path:
     return uplugin
 
 
-def _child_env() -> dict:
+def _bundled_dotnet(engine: Path | None) -> Path | None:
+    """The engine's own dotnet SDK folder, when it ships one (Engine/Binaries/ThirdParty/DotNet/...).
+    UE 5.0-5.3 installed builds run `dotnet AutomationTool.dll` from PATH without adding it themselves."""
+    if engine is None:
+        return None
+    root = Path(engine) / "Engine" / "Binaries" / "ThirdParty" / "DotNet"
+    try:
+        for candidate in root.rglob("dotnet.exe"):
+            return candidate.parent
+    except OSError:
+        return None
+    return None
+
+
+def _child_env(engine: Path | None = None) -> dict:
     env = {k: v for k, v in os.environ.items() if k.upper() not in _SECRET_ENV}
     env.pop("PYTHONHOME", None)
     env.pop("PYTHONPATH", None)
+    dotnet = _bundled_dotnet(engine)
+    if dotnet is not None:
+        env["DOTNET_ROOT"] = str(dotnet)
+        env["PATH"] = str(dotnet) + os.pathsep + env.get("PATH", "")
     return env
 
 
@@ -312,7 +332,7 @@ def build(version: str, config: dict | None = None, popen=subprocess.Popen, on_l
             log_file.write(f"Pixie: building PixieBridge for UE {mm} with {check.engine}\n{' '.join(cmd)}\n\n")
             try:
                 proc = popen(cmd, cwd=str(work), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                             env=_child_env(), creationflags=CREATE_NO_WINDOW)
+                             env=_child_env(check.engine), creationflags=CREATE_NO_WINDOW)
             except OSError as exc:
                 _write_status(mm, state="failed", code="error", detail=str(exc), finished=time.time(), log=str(log))
                 return False, "error", str(exc)

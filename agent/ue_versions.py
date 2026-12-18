@@ -2,8 +2,12 @@
 
 Everything that depends on the engine version lives in ue_versions/<version>/ (version notes, the built plugin);
 what holds for every UE 5 version lives in ue_versions/_shared/ (API rules, common errors, recipes), see
-ue_versions/README.md. Versions 5.7, 5.8 and 5.9 ship a built plugin; a version without a shipped build (5.0 – 5.6) gets one
-built on the user's PC from the shipped plugin source by plugin_builder.py (their engine + Visual Studio), once.
+ue_versions/README.md. Every version 5.0 – 5.9 ships a built plugin; a version without a shipped build, or an engine
+build/hotfix whose BuildId does not match the shipped DLL, gets one built on the user's PC from the shipped plugin
+source by plugin_builder.py (their engine + Visual Studio), once. A DLL is tied to one engine BuildId too (Unreal's
+module manager skips a module built for another build/hotfix), so a shipped package is installed only when its
+UnrealEditor.modules BuildId equals the engine's; otherwise ensure_plugin() reports needs_build and the same on-PC
+build makes a matching one.
 The module does not depend on the UI or on
 a connection to Unreal: it works with files, so it is used both by the main screen
 (the "Install" button) and by the agent (prompt, recipe library, voice install).
@@ -28,6 +32,10 @@ DEFAULT_VERSION = "5.9"
 SHARED = "_shared"
 _VERSION_DIR_RE = re.compile(r"^\d+\.\d+$")
 PLUGIN_NAME = "PixieBridge"
+# Written into an installed plugin: the fingerprint of the package it came from, so an editor rebuild of THIS copy
+# can be told apart from a leftover Intermediate/Build of an older install (see _rebuilt_matches_package).
+INSTALL_MARKER = f"{PLUGIN_NAME}.pixie-install.json"
+_MODULE_MANIFESTS = ("UnrealEditor.modules", f"{PLUGIN_NAME}.modules")
 _LAUNCHER_DAT = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Epic" / "UnrealEngineLauncher" / "LauncherInstalled.dat"
 
 
@@ -144,18 +152,77 @@ def _has_build(path: Path) -> bool:
         return False
 
 
+def _read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _modules_build_id(folder: Path) -> str:
+    """The engine BuildId a plugin was compiled for (Binaries/Win64/UnrealEditor.modules), '' when unknown.
+
+    Unreal's FModuleManager::IsManifestFromCurrentBuild loads a module only when the manifest BuildId equals the
+    engine's own (an engine hotfix or a source build has a different one), so a prebuilt DLL for another build of the
+    same 5.x version is silently skipped. Used to pick a package that matches the engine installed on this PC."""
+    for name in _MODULE_MANIFESTS:
+        path = folder / "Binaries" / "Win64" / name
+        if path.is_file():
+            build = str(_read_json(path).get("BuildId") or "").strip()
+            if build:
+                return build
+    return ""
+
+
+def engine_build_id(engine_dir: str | os.PathLike | None) -> str:
+    """BuildId of an installed engine (Engine/Binaries/Win64/UnrealEditor.modules), '' when it cannot be read."""
+    if not engine_dir:
+        return ""
+    return _modules_build_id(Path(str(engine_dir)) / "Engine")
+
+
+def _engine_dir_for(version: str, engines: dict | None = None) -> Path | None:
+    mm = major_minor(version)
+    try:
+        found = engines if engines is not None else installed_engines()
+    except Exception:
+        return None
+    path = found.get(mm) if isinstance(found, dict) else None
+    return Path(path) if path else None
+
+
+def _package_matches_engine(folder: Path, engine_dir: Path | None) -> bool:
+    """False only when both BuildIds are known and differ: Unreal would skip that module as out of date."""
+    if engine_dir is None:
+        return True
+    want = engine_build_id(engine_dir)
+    have = _modules_build_id(folder)
+    return not (want and have) or want == have
+
+
 def shipped_package(version: str) -> Path | None:
-    """The PixieBridge build shipped with Pixie for a version, or None."""
+    """The PixieBridge build shipped with Pixie for a version, or None.
+
+    None also when the shipped DLL was built for another build/hotfix of this engine: Unreal ignores such a module,
+    and a plugin built on this PC from the shipped source (plugin_builder.py) replaces it."""
     path = version_dir(version) / "plugin" / PLUGIN_NAME
-    return path if _has_build(path) else None
+    if not _has_build(path):
+        return None
+    if not _package_matches_engine(path, _engine_dir_for(version)):
+        return None
+    return path
 
 
 def local_package(version: str) -> Path | None:
     """A PixieBridge build made on this PC (plugin_builder.py) from the current plugin source, or None.
-    A build from an older source (Pixie was updated) does not count: it is rebuilt."""
+    A build from an older source (Pixie was updated) does not count: it is rebuilt. A build for another engine
+    build (the engine was updated after it) does not count either."""
     folder = LOCAL_BUILDS_DIR / (major_minor(version) or "?")
     path = folder / PLUGIN_NAME
     if not _has_build(path):
+        return None
+    if not _package_matches_engine(path, _engine_dir_for(version)):
         return None
     source = plugin_source()
     if source is not None:
@@ -379,14 +446,17 @@ class PluginState:
 
 def _plugin_outdated(installed_version: str, package_version: str,
                      installed_fingerprint: str, package_fingerprint: str,
-                     locally_rebuilt: bool = False) -> bool:
+                     locally_rebuilt: bool = False, rebuilt_same_package: bool = False) -> bool:
     """Newer VersionName, or the same version with a different build (a rebuilt DLL).
+
     locally_rebuilt: Unreal compiled the plugin itself inside a C++ project (Intermediate/Build exists) — the
-    binaries changed, but that is not an older plugin, so it must not be re-installed on every start."""
+    binaries changed, but that is not an older plugin, so it must not be re-installed on every start.
+    rebuilt_same_package: that rebuild came from THIS package. A leftover Intermediate/Build from an older install
+    must not hide a newer DLL with the same VersionName (review of 1.7.6)."""
     installed_key, package_key = _version_key(installed_version), _version_key(package_version)
     if installed_key != package_key:
         return installed_key < package_key
-    if locally_rebuilt:
+    if locally_rebuilt and rebuilt_same_package:
         return False
     return bool(installed_fingerprint and package_fingerprint
                 and installed_fingerprint != package_fingerprint)
@@ -396,6 +466,41 @@ def _editor_rebuilt(folder: Path) -> bool:
     """True when Unreal compiled this plugin inside the project: UBT leaves Intermediate/Build and replaces
     the DLL. In a C++ project the editor did that for the shipped plugin because the package carried Source/."""
     return (folder / "Intermediate" / "Build").is_dir()
+
+
+def _rebuilt_after_package(installed: Path, package: Path) -> bool:
+    """True when a binary of the installed copy is newer than the same-named file in the package: the editor
+    recompiled the plugin after it was copied (an install made before markers is judged this way)."""
+    binaries = installed / "Binaries"
+    if not binaries.is_dir():
+        return False
+    try:
+        files = [p for p in binaries.rglob("*") if p.is_file()]
+    except OSError:
+        return False
+    for path in files:
+        counterpart = package / path.relative_to(installed)
+        try:
+            if counterpart.is_file() and path.stat().st_mtime > counterpart.stat().st_mtime + 1.0:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _rebuilt_matches_package(installed: Path, package: Path | None) -> bool:
+    """True when the editor's rebuild inside `installed` was made from the DLL of THIS package.
+
+    New installs carry an install marker with the package fingerprint; old installs (no marker) are judged by time:
+    a DLL the editor recompiled after the copy is newer than the package's DLL, while a newer shipped package (the
+    same VersionName, a different build) is newer than the old rebuild and must be installed."""
+    package_fingerprint = plugin_fingerprint(package) if package is not None else ""
+    recorded = str(_read_json(installed / INSTALL_MARKER).get("package_fingerprint") or "")
+    if recorded and package_fingerprint:
+        return recorded == package_fingerprint
+    if package is None:
+        return False
+    return _rebuilt_after_package(installed, package)
 
 
 def plugin_state(project_path: str | os.PathLike | None, version: str) -> PluginState:
@@ -413,12 +518,20 @@ def plugin_state(project_path: str | os.PathLike | None, version: str) -> Plugin
         state.installed_version = str(info.get("VersionName", ""))
         state.installed_fingerprint = plugin_fingerprint(installed)
         installed_engine = major_minor(str(info.get("EngineVersion", "")))
+        engine_dir = _engine_dir_for(version)
+        want_build = engine_build_id(engine_dir) if engine_dir is not None else ""
+        installed_build = _modules_build_id(installed)
         if installed_engine and installed_engine != major_minor(version):
+            state.code = "wrong_engine"
+        elif want_build and installed_build and installed_build != want_build:
+            # Compiled for another build of this engine (a hotfix / a source build): Unreal's module manager
+            # skips the DLL as out of date, so the plugin would silently not load.
             state.code = "wrong_engine"
         elif package is not None and _plugin_outdated(
                 state.installed_version, state.package_version,
                 state.installed_fingerprint, state.package_fingerprint,
-                locally_rebuilt=_editor_rebuilt(installed)):
+                locally_rebuilt=_editor_rebuilt(installed),
+                rebuilt_same_package=_rebuilt_matches_package(installed, package)):
             state.code = "outdated"
         else:
             state.code = "installed"
@@ -446,8 +559,10 @@ def install_plugin(project_path: str | os.PathLike | None, version: str) -> tupl
         # Source/ is NOT copied into the project: a C++ project compiles a plugin that carries source together with
         # its own target, which replaced the shipped DLL (fingerprint changed -> "outdated" + a locked re-install on
         # every start, F6) and cost 10-20 s per editor start. The shipped/local build has its Binaries; the source
-        # stays in Pixie's own ue_versions folder (plugin_source() -> builds for 5.0-5.6).
-        shutil.copytree(package, staging, ignore=shutil.ignore_patterns("Intermediate", "*.pdb", "Source"))
+        # stays in Pixie's own ue_versions folder (plugin_source() -> builds for every version). If the DLL does not
+        # fit this engine build, ensure_plugin builds a matching one here instead of relying on the project compiler.
+        shutil.copytree(package, staging, ignore=shutil.ignore_patterns("Intermediate", "*.pdb", "Source",
+                                                                         INSTALL_MARKER))
         staged_uplugin = staging / f"{PLUGIN_NAME}.uplugin"
         try:
             info = json.loads(staged_uplugin.read_text(encoding="utf-8-sig"))
@@ -457,6 +572,16 @@ def install_plugin(project_path: str | os.PathLike | None, version: str) -> tupl
                 info["Installed"] = True
                 staged_uplugin.write_text(json.dumps(info, indent="\t"), encoding="utf-8")
         except (OSError, ValueError):
+            pass
+        try:
+            # Which package this installed copy came from: an editor rebuild of it stays that package; a newer
+            # package (same VersionName, different DLL) is detected by the fingerprint and installed.
+            (staging / INSTALL_MARKER).write_text(json.dumps({
+                "package_fingerprint": plugin_fingerprint(package),
+                "version": str(_read_uplugin(package).get("VersionName", "")),
+                "build_id": _modules_build_id(package),
+            }, indent="\t"), encoding="utf-8")
+        except OSError:
             pass
         old = target.with_name(PLUGIN_NAME + ".pixie_old")
         if old.exists():
@@ -517,15 +642,18 @@ def ensure_plugin(project_path: str | os.PathLike | None, version: str, install=
         return EnsureResult("version_mismatch", state, state.project_version)
     if state.code == "installed":
         return EnsureResult("up_to_date", state)
-    if state.code == "no_package":
-        # No build shipped for this version: Pixie can build one on this PC from the shipped source
-        # (plugin_builder.py, with the user's engine and Visual Studio). The caller starts that build.
+    if plugin_package(version) is None:
+        # No usable build for this engine build (nothing shipped for the version, or the shipped DLL was made for
+        # another build/hotfix of that engine): Pixie can build one on this PC from the shipped source
+        # (plugin_builder.py, the user's own engine and Visual Studio). The caller starts that build.
         if plugin_source() is not None:
             return EnsureResult("needs_build", state, wanted)
         return EnsureResult("no_package", state, wanted)
     ok, code, detail = (install or install_plugin)(project_path, version)
     if ok:
         return EnsureResult("installed_now", plugin_state(project_path, version), detail)
+    if code == "no_package" and plugin_source() is not None:
+        return EnsureResult("needs_build", state, wanted)
     return EnsureResult(code if code in ("locked", "no_package", "no_project") else "error", state, detail)
 
 

@@ -567,15 +567,18 @@ else:
     try:
         if _bottom is not None and _pixie_has_solid_mesh(actor):
             _bo, _be = _pixie_actor_bounds(actor)
+            # One scan of the level for all probes below: the support lookup and the 4 ring probes used to walk
+            # every actor 5 times (seconds on a big level).
+            _candidates = _pixie_surface_candidates(actor)
             # The surface at/below the actor's bottom: the one it stands on or floats above.
-            _support = _pixie_support_surface(actor, _bo.x, _bo.y, _bottom + 1.0)
+            _support = _pixie_support_surface(actor, _bo.x, _bo.y, _bottom + 1.0, _candidates)
             if _support is None:
                 # Nothing under its bottom: it may be buried UNDER the surrounding ground. Look at the ring
                 # around it for the local ground level.
                 _ring = []
                 _rx, _ry = _be.x + 100.0, _be.y + 100.0
                 for _dx, _dy in ((_rx, 0.0), (-_rx, 0.0), (0.0, _ry), (0.0, -_ry)):
-                    _s = _pixie_support_surface(actor, _bo.x + _dx, _bo.y + _dy, _bottom + 300.0)
+                    _s = _pixie_support_surface(actor, _bo.x + _dx, _bo.y + _dy, _bottom + 300.0, _candidates)
                     if _s is not None:
                         _ring.append(_s)
                 if _ring:

@@ -794,15 +794,26 @@ def ue_bp_describe(args: dict) -> str:
 def ue_bp_components(args: dict) -> str:
     if err := _require_bp(args):
         return err
-    return _run(
-        COMPONENTS_SCRIPT,
-        blueprint_path=_s(args, "blueprint_path"),
-        action=_s(args, "action", "list").lower(),
-        component_name=_s(args, "component_name"),
-        component_class=_s(args, "component_class"),
-        parent_name=_s(args, "parent"),
-        new_name=_s(args, "new_name"),
-    )
+    action = _s(args, "action", "list").lower()
+    req: dict[str, Any] = {"cmd": "components", "blueprint": _s(args, "blueprint_path"), "action": action}
+    for key, field in (("component_name", "name"), ("component_class", "class"), ("parent", "parent"),
+                       ("new_name", "new_name")):
+        if _s(args, key):
+            req[field] = _s(args, key)
+    result = _plugin(req, save_after=action != "list")
+    if PLUGIN_MISSING[:40] in result:
+        # No plugin: UE's Python SubobjectData API can still add components on 5.1+ (UE 5.0 loses the native
+        # handle pointer in Python, which is why the plugin has a C++ components command).
+        return _run(
+            COMPONENTS_SCRIPT,
+            blueprint_path=_s(args, "blueprint_path"),
+            action=action,
+            component_name=_s(args, "component_name"),
+            component_class=_s(args, "component_class"),
+            parent_name=_s(args, "parent"),
+            new_name=_s(args, "new_name"),
+        )
+    return result
 
 
 @licensing.requires_pro("UE Blueprint tools")

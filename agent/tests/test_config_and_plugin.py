@@ -206,14 +206,17 @@ class EnsurePluginTest(unittest.TestCase):
         self.assertEqual(uv.best_version_for_project(None), "")
 
     def test_real_package_shape(self):
-        """The plugins shipped in the repo for 5.7, 5.8 and 5.9 have binaries and a .uplugin stamped for their engine."""
-        for version in ("5.7", "5.8", "5.9"):
+        """Every shipped PixieBridge package (5.0-5.9) has binaries and a .uplugin stamped for its engine."""
+        for version in uv.available_versions():
             with self.subTest(version=version):
                 real = Path(_boot.AGENT_DIR) / "ue_versions" / version / "plugin" / "PixieBridge"
                 self.assertTrue((real / "PixieBridge.uplugin").exists(), real)
                 self.assertTrue(any(p.is_file() for p in (real / "Binaries").rglob("*")), f"{version}: no binaries")
                 stamp = json.loads((real / "PixieBridge.uplugin").read_text(encoding="utf-8-sig"))
                 self.assertEqual(stamp.get("EngineVersion"), f"{version}.0")
+                self.assertTrue(stamp.get("Installed"), f"{version}: Installed must be true")
+                self.assertTrue((real / "Binaries" / "Win64" / "UnrealEditor.modules").is_file(),
+                                f"{version}: UnrealEditor.modules is missing")
                 with mock.patch.object(uv, "VERSIONS_DIR", Path(_boot.AGENT_DIR) / "ue_versions"):
                     self.assertEqual(uv.shipped_package(version), real,
                                      "the shipped build is what ensure_plugin installs")

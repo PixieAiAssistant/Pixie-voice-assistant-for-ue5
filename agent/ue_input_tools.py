@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 import licensing
-from ue_blueprint_tools import _run, _s
+from ue_blueprint_tools import PLUGIN_MISSING, _plugin, _run, _s
 
 INPUT_SCRIPT = r'''
 VALUE_TYPES = {"bool": "BOOLEAN", "digital": "BOOLEAN", "axis1d": "AXIS1D", "float": "AXIS1D",
@@ -22,7 +22,11 @@ VALUE_TYPES = {"bool": "BOOLEAN", "digital": "BOOLEAN", "axis1d": "AXIS1D", "flo
 
 def _key(name):
     key = unreal.Key()
-    key.set_editor_property("key_name", unreal.Name(str(name)))
+    try:
+        key.set_editor_property("key_name", unreal.Name(str(name)))
+    except Exception:
+        raise ValueError("this UE version cannot create an input key from Python (FKey.KeyName is not editable "
+                         "before 5.3); PixieBridge is required for input mappings - install it and restart the editor")
     ok = True
     try:
         ok = unreal.InputLibrary.key_is_valid(key)
@@ -117,6 +121,18 @@ except ValueError as exc:
 
 @licensing.requires_pro("UE input tools")
 def ue_input(args: dict) -> str:
+    action = _s(args, "action").strip().lower()
+    if action in ("map_key", "unmap_key", "list_mappings"):
+        # Key mapping goes through PixieBridge: UE 5.0-5.2 Python cannot build FKey (KeyName is not editable).
+        context_path = _s(args, "context_path")
+        req: dict[str, Any] = {"cmd": "input", "action": action, "context": context_path, "key": _s(args, "key")}
+        if _s(args, "action_path"):
+            req["action_path"] = _s(args, "action_path")
+        if action != "list_mappings":
+            req["blueprint"] = context_path  # PLUGIN_CALL_SCRIPT saves the edited context asset after the command
+        result = _plugin(req, save_after=action != "list_mappings")
+        if PLUGIN_MISSING[:40] not in result:
+            return result
     return _run(
         INPUT_SCRIPT,
         action=_s(args, "action"),

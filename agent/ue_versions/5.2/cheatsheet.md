@@ -12,3 +12,6 @@
 - Large World Coordinates: Vector/Rotator are doubles; Blueprint 'float' variables are real (double) pins.
 - C++ (for the second brain): C++17 by default; Visual Studio 2019 or 2022.
 - Substrate materials are experimental and off by default: build materials with the classic material outputs.
+- PixieBridge: the UE 5.2 build ships with Pixie, as for every supported UE 5 version — picking UE 5.2 on
+  the home screen installs it into the project automatically, no compiler is needed. Blueprint GRAPH
+  editing needs that plugin.

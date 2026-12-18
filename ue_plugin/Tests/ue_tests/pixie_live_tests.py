@@ -176,6 +176,33 @@ def regress_spawn_above_selection_by_bounds():
 
 
 @test
+def regress_floor_snap_scale_and_actor_info():
+    """1.7.6 floor contact: snap on spawn, geometry in ue_get_actor_info, scale keeps the bottom on the surface."""
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cube", "[4000,4000,-50]", "", "FS_Floor",
+            _args={"label": "FS_Floor"}))                       # top of this 100 cm cube is z=0
+    text = ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cube", "[4000,4000,0]", "", "FS_Block",
+                   _args={"label": "FS_Block"}))
+    data = data_of(text)
+    check(data.get("snapped_to_surface") or data.get("bottom_z") == 0.0, "snap not reported", text)
+    block = actor("FS_Block")
+    o, e = block.get_actor_bounds(False)
+    check(abs(o.z - e.z) < 1.0, "block not standing on the floor top z=0", o, e)
+    info = data_of(ok(ue_bridge.run_with_args(ue_bridge.GET_ACTOR_INFO_SCRIPT, identifier="FS_Block",
+                                              properties=["RelativeScale3D"], transform_wanted=[])))
+    check(abs(info.get("bottom_z", 99.0)) < 1.0, "bottom_z wrong", info)
+    check(abs(info.get("gap_to_surface", 99.0)) <= 5.0, "gap_to_surface wrong", info)
+    check("floating_above_surface" not in info and "sunk_into_surface" not in info, "false off-surface flag", info)
+    check(info.get("properties", {}).get("RelativeScale3D") == [1.0, 1.0, 1.0], "scale property", info)
+    text = ok(ue_bridge.run_with_args(ue_bridge.SET_PROPERTY_SCRIPT, identifier="FS_Block",
+                                      property_name="RelativeScale3D", value="[1,1,0.2]", component_class=""))
+    data = data_of(text)
+    check(data.get("kept_on_surface") or data.get("floor_note"), "scale did not keep the floor contact", text)
+    o, e = block.get_actor_bounds(False)
+    check(abs(o.z - e.z) < 1.0, "block bottom left the floor after scaling", o, e)
+
+
+
+@test
 def regress_scripts_leave_no_python_globals():
     import __main__
     ok(ue_tools.ue_get_project_context())
@@ -186,7 +213,7 @@ def regress_scripts_leave_no_python_globals():
 @test
 def old_actor_tools_full_cycle():
     ok(spawn("PL_A"))
-    ok(spawn("PL_B", "StaticMeshActor", "[300,0,0]"))
+    ok(spawn("PL_B", "cube", "[300,0,0]"))
     check(actor("PL_A") is not None and actor("PL_B") is not None, "spawn did not create actors")
     text = ok(ue_bridge.run_with_args(ue_bridge.LIST_ACTORS_SCRIPT, query="PL_", class_filter="", limit=20))
     check("PL_A" in text and "PL_B" in text, "list_actors misses spawned actors", text)
@@ -256,7 +283,11 @@ def spawn_basic_shapes_blueprint_paths_and_class_names():
     check(actor("SH_path") is not None, "mesh path not spawned")
     bp = "/Engine/EngineSky/BP_Sky_Sphere"
     if EAL.does_asset_exist(bp):
-        ok(spawn("SH_bp_c", bp + ".BP_Sky_Sphere_C"))
+        # a sky sphere's bounds are ~16 km: the floor check refuses the absurd lift (snap_skipped warning) and leaves
+        # it where it was — the spawn itself succeeded.
+        text = spawn("SH_bp_c", bp + ".BP_Sky_Sphere_C")
+        check(text.startswith("✅") or ("snap_skipped" in text and '"spawned": true' in text),
+              "Blueprint _C path not spawned", text)
         check(actor("SH_bp_c") is not None, "Blueprint _C path not spawned")
     ok(spawn("SH_script", "/Script/Engine.PointLight"))
     ok(spawn("SH_dotted", "Engine.PointLight"))
@@ -416,7 +447,18 @@ M = ROOT + "/M_Live"
 
 
 def mat_nodes():
-    return len(unreal.MaterialEditingLibrary.get_material_expressions(EAL.load_asset(M)))
+    mel = unreal.MaterialEditingLibrary
+    mat = EAL.load_asset(M)
+    fn = getattr(mel, "get_material_expressions", None)   # UE 5.8+
+    if fn is not None:
+        try:
+            return len(fn(mat))
+        except Exception:
+            pass
+    num = getattr(mel, "get_num_material_expressions", None)  # every UE 5 version
+    if num is not None:
+        return int(num(mat))
+    return len(mat.get_editor_property("expressions"))
 
 
 @test
@@ -531,7 +573,9 @@ def input_key_mapping_can_be_undone():
 @test
 def enhanced_input_blueprint_node():
     bp = ROOT + "/BP_InputUser"
-    ok(bt.run_tool("ue_bp_create", {"asset_path": bp, "parent_class": "Character"}))
+    text = bt.run_tool("ue_bp_create", {"asset_path": bp, "parent_class": "Character"})
+    # the empty test project has no template character: the "NO skeletal mesh" warning is expected, the asset is made
+    check(text.startswith("✅") or ("NO skeletal mesh" in text and '"created"' in text), "tool did not succeed", text)
     ops = [{"op": "add_node", "ref": "ia", "kind": "enhanced_input", "action": IA},
            {"op": "add_node", "ref": "jump", "kind": "call_function", "function": "Jump"},
            {"op": "connect", "from": "ia.Started", "to": "jump.execute"}]
@@ -622,7 +666,7 @@ def _dump(started, running=None):
 
 def _clean():
     for a in EAS.get_all_level_actors():
-        if a.get_actor_label().startswith(("PL_", "UN_", "RB_", "GD_", "Pixie_", "SH_", "BR_")):
+        if a.get_actor_label().startswith(("PL_", "UN_", "RB_", "GD_", "Pixie_", "SH_", "BR_", "FS_")):
             EAS.destroy_actor(a)
     if EAL.does_directory_exist(ROOT):
         EAL.delete_directory(ROOT)
@@ -641,7 +685,10 @@ def regress_new_level_create_and_switch_does_not_crash():
     path = "/Game/PixieTests/Lvl_RegressNew"
     if unreal.EditorAssetLibrary.does_asset_exist(path):
         unreal.EditorAssetLibrary.delete_asset(path)
-    text = ok(call("ue_load_level", ue_tools.ue_load_level, path, True, "basic", _args={"level_path": path}))
+    # the level has unsaved changes (the actor spawned above): switching must be asked for explicitly
+    err(ue_tools.ue_load_level(path, True, "basic"), "UNSAVED")
+    text = ok(call("ue_load_level", ue_tools.ue_load_level, path, True, "basic", "discard",
+                   _args={"level_path": path}))
     check(unreal.EditorAssetLibrary.does_asset_exist(path), "level asset created", text)
     err(ue_tools.ue_load_level(path, True), "already exists")
     err(ue_tools.ue_load_level("/Game/PixieTests/Lvl_NoSuchLevel"), "No level at this path")

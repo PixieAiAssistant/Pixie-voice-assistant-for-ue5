@@ -10,3 +10,6 @@
   always use UnrealEditorSubsystem.get_editor_world().
 - Large World Coordinates: Vector/Rotator are doubles; Blueprint 'float' variables are real (double) pins.
 - C++ (for the second brain): C++17 by default; Visual Studio 2019 or 2022.
+- PixieBridge: the UE 5.0 build ships with Pixie, as for every supported UE 5 version — picking UE 5.0 on
+  the home screen installs it into the project automatically, no compiler is needed. Blueprint GRAPH
+  editing needs that plugin.

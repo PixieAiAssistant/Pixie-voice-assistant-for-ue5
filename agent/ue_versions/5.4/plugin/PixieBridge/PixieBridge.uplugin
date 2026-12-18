@@ -1,0 +1,33 @@
+{
+	"FileVersion": 3,
+	"Version": 3,
+	"VersionName": "1.2.0",
+	"FriendlyName": "Pixie Bridge",
+	"Description": "Editor-only bridge for the Pixie voice assistant: reads and edits Blueprint graphs, variables, functions and dispatchers through one JSON command API callable from Python (unreal.PixieBlueprintLibrary.execute).",
+	"Category": "Editor",
+	"CreatedBy": "Pixie",
+	"CreatedByURL": "https://pixie-ai.pro",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"EngineVersion": "5.4.0",
+	"CanContainContent": false,
+	"IsBetaVersion": true,
+	"Installed": true,
+	"Modules": [
+		{
+			"Name": "PixieBridge",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit",
+			"PlatformAllowList": [
+				"Win64"
+			]
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "EnhancedInput",
+			"Enabled": true
+		}
+	]
+}

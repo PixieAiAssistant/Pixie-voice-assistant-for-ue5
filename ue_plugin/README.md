@@ -3,8 +3,10 @@
 The stock Unreal Engine Python API cannot create nodes and wires in Blueprint graphs, delete or rename
 variables, set function parameters, build BSP brushes or return a detailed compiler log. PixieBridge is a small
 editor-only plugin that adds these abilities. The Pixie voice agent talks to it over Python Remote Execution.
-One source serves **Unreal Engine 5.0 – 5.9**. The 5.7, 5.8 and 5.9 builds ship prebuilt in `agent/ue_versions/5.7..5.9/plugin`;
-for 5.0 – 5.6 Pixie compiles this same source once on the user's PC with their engine and Visual Studio (`agent/plugin_builder.py`).
+One source serves **Unreal Engine 5.0 – 5.9**, and every version ships its own prebuilt package in
+`agent/ue_versions/<version>/plugin/PixieBridge`. `agent/plugin_builder.py` compiles the same source on the user's
+PC only when the engine's BuildId differs from the shipped DLL (a hotfix / source build), when a version has no
+shipped package yet, or for a newer engine before its package is added.
 
 ## How it works
 
@@ -14,8 +16,8 @@ Voice → Gemini → ue_bp_* / ue_add_brush tools (agent/ue_blueprint_tools.py, 
 ```
 
 * A single entry point `execute(request_json) -> response_json` with the commands `info`, `describe`,
-  `read_graph`, `find_nodes`, `edit_graph`, `variables`, `functions`, `interfaces`, `compile`, `history`,
-  `undo`, `redo`, `revert_open`, `brush_add`.
+  `read_graph`, `find_nodes`, `edit_graph`, `variables`, `components`, `functions`, `interfaces`, `compile`, `history`,
+  `undo`, `redo`, `revert_open`, `brush_add`, `input`, `material_expr`.
 * **No made-up names.** Every name (class, function, event, pin, variable, macro) is checked against the
   engine's real data. An unknown name is rejected, and the `hints` field of the response lists names that
   actually exist.
@@ -48,6 +50,23 @@ The result goes to `agent\ue_versions\5.8\plugin\PixieBridge` and is committed t
 GitHub build machine has no Unreal Engine. The Pixie installer takes the whole `agent\ue_versions` folder
 (API notes, recipes and the plugin for every version) into `{app}\ue_versions`.
 
+**Use a toolchain the engine allows and prefers.** Each engine lists its preferred and banned MSVC builds in
+`Engine\Config\Windows\Windows_SDK.json` (`BannedVisualCppVersions`), or in UBT's `MicrosoftPlatformSDK.Versions.cs`
+for 5.0 – 5.3. The shipped packages use: 5.0 – 5.1 → 14.29, 5.2 – 5.3 → 14.34, 5.4 – 5.6 → 14.38, 5.7 → 14.44,
+5.8 – 5.9 → 14.50 (UE 5.9 bans 14.51 — «Optimizer miscompile causes memory corruption»). Do not lift a ban in the
+engine config to get a build: UBT's check is what protects users. `test_plugin_compat.py` reads the PE linker version
+of every shipped DLL and fails if it does not match `EXPECTED_LINKER` (or is banned). A build can also run from a
+local AutoSDK: set `UE_SDKS_ROOT` to a folder with `HostWin64\Win64\VS2022\<msvc>\...` (VS2019 for 5.0 – 5.1,
+VS2026 for some 5.7+ engines) containing `bin/`, `include/`, `lib/` and `redist/` — the layout UAT installs for AutoSDK.
+`build_all.ps1` rebuilds every installed engine in one go and checks each package's BuildId.
+
+**The package must match the engine build it was compiled for.** `Binaries\Win64\UnrealEditor.modules` has a `BuildId`;
+Unreal's `FModuleManager::IsManifestFromCurrentBuild` skips a module whose `BuildId` differs from the engine's own
+(`Engine\Binaries\Win64\UnrealEditor.modules`). Pixie compares them before installing: if the shipped DLL does not fit
+the user's engine build (a hotfix or a source build), `ensure_plugin()` returns `needs_build` and `plugin_builder.py`
+compiles a matching plugin with the user's own engine. After rebuilding a shipped package, check that its `BuildId`
+equals the engine's and that `git status` has no `HostProject/`, `Intermediate/` or `*.pdb`.
+
 ## Installing into a project
 
 * Automatically (the normal way): the Pixie app copies the matching plugin into `<Project>\Plugins\PixieBridge`
@@ -62,14 +81,19 @@ GitHub build machine has no Unreal Engine. The Pixie installer takes the whole `
 
 The plugin is enabled by default (`EnabledByDefault`). It is editor-only and is not included in a packaged game.
 The bundled build is **PixieBridge 1.2.0**; a rebuilt plugin is detected as an update by comparing its binaries
-even when the version number did not change.
+even when the version number did not change. An installed copy records the package it came from
+(`PixieBridge.pixie-install.json`): an editor rebuild of that same package is not reinstalled on every start, while a
+newer package with the same VersionName is. A package built for another engine `BuildId` is not installed — Pixie
+builds a matching plugin on the PC instead.
 
 ## Supporting other UE versions
 
 The JSON protocol is the same for every version. Differences in the engine API are hidden behind the
 `PIXIE_UE_AT_LEAST(Major, Minor)` macro (`Private/PixieCommon.h`). To add a new UE version:
 
-1. Build the plugin for that engine with `build_plugin.ps1`.
+1. Build the plugin for that engine with `build_plugin.ps1` (or `build_all.ps1` for every installed engine) using an
+   MSVC toolset the engine allows (the shipped mapping: 5.0–5.1 14.29, 5.2–5.3 14.34, 5.4–5.6 14.38, 5.7 14.44,
+   5.8–5.9 14.50), and check the package's `BuildId` equals the engine's.
 2. If the build fails on a changed engine API, add an `#if PIXIE_UE_AT_LEAST(...)` branch only where it fails.
 3. If the protocol itself changes, increase `Pixie::ApiVersion`.
 

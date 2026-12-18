@@ -130,7 +130,12 @@ def fresh_bp(name, parent="Actor"):
     if unreal.EditorAssetLibrary.does_asset_exist(path):
         unreal.EditorAssetLibrary.delete_asset(path)
     text, data = tool("ue_bp_create", asset_path=path, parent_class=parent)
-    ok_text(text)
+    # This throw-away test project has no template character, so a Character Blueprint gets the (correct) warning
+    # "NO skeletal mesh": the tool ran and created the asset — not a failure.
+    if parent == "Character" and "NO skeletal mesh" in text and data.get("created"):
+        pass
+    else:
+        ok_text(text)
     return path
 
 

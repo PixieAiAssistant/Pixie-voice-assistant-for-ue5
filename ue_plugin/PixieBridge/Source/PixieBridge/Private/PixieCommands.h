@@ -10,6 +10,15 @@ namespace PixieCmd
 	// PixieBlueprintCommands.cpp
 	FPixieJson Describe(const FPixieJson& Req);
 	FPixieJson Variables(const FPixieJson& Req);
+
+	// PixieComponentCommands.cpp
+	FPixieJson Components(const FPixieJson& Req);
+
+	// PixieInputCommands.cpp
+	FPixieJson Input(const FPixieJson& Req);
+
+	// PixieMaterialExprCommands.cpp
+	FPixieJson MaterialExpr(const FPixieJson& Req);
 	FPixieJson Functions(const FPixieJson& Req);
 	FPixieJson Interfaces(const FPixieJson& Req);
 	FPixieJson Compile(const FPixieJson& Req);

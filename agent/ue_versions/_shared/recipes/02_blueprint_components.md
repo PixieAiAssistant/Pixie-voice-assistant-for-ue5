@@ -10,7 +10,7 @@ for handle in handles:
     data = unreal.SubobjectDataBlueprintFunctionLibrary.get_data(handle)
     if unreal.SubobjectDataBlueprintFunctionLibrary.is_actor(data):
         continue
-    comp = unreal.SubobjectDataBlueprintFunctionLibrary.get_associated_object(data)
+    comp = unreal.SubobjectDataBlueprintFunctionLibrary.get_object(data)
     name = unreal.SubobjectDataBlueprintFunctionLibrary.get_display_name(data)
     # comp is a SpringArmComponent, CameraComponent, ...
 ```

@@ -16,6 +16,7 @@
 #include "K2Node_FunctionResult.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/CompilerResultsLog.h"
+#include "Kismet2/Kismet2NameValidators.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Logging/TokenizedMessage.h"
 #include "ScopedTransaction.h"
@@ -26,11 +27,6 @@ using namespace Pixie;
 
 namespace
 {
-const UEdGraphSchema_K2* K2()
-{
-	return GetDefault<UEdGraphSchema_K2>();
-}
-
 FString StatusName(const UBlueprint* Blueprint)
 {
 	switch (Blueprint->Status)
@@ -206,7 +202,7 @@ void RefreshCallers(UBlueprint* Blueprint, const FName& FunctionName)
 
 bool IsNameFree(UBlueprint* Blueprint, const FString& Name)
 {
-	return FBlueprintEditorUtils::FindUniqueKismetName(Blueprint, Name) == FName(*Name);
+	return UniqueKismetName(Blueprint, Name) == FName(*Name);
 }
 
 bool SetCdoDefault(UBlueprint* Blueprint, const FName& VarName, const TSharedPtr<FJsonValue>& Value, FString& OutError)

@@ -8,6 +8,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -19,7 +20,7 @@ import ue_versions as uv
 ALL = ["5.9", "5.8", "5.7", "5.6", "5.5", "5.4", "5.3", "5.2", "5.1", "5.0"]
 REPO = Path(_boot.AGENT_DIR).parent
 PLUGIN_SRC = REPO / "ue_plugin" / "PixieBridge" / "Source"
-SHIPPED_SRC = {v: Path(_boot.AGENT_DIR) / "ue_versions" / v / "plugin" / "PixieBridge" / "Source" for v in ("5.7", "5.8", "5.9")}
+SHIPPED_SRC = {v: Path(_boot.AGENT_DIR) / "ue_versions" / v / "plugin" / "PixieBridge" / "Source" for v in ALL}
 SCRIPT_MODULES = ("ue58_core", "ue_tools", "ue_bridge", "ue_blueprint_tools", "ue_material_tools", "ue_input_tools",
                   "ue_undo", "ue_bp_templates", "ue_python_guard", "ue_script_library")
 
@@ -316,7 +317,16 @@ class PluginBuilderTest(unittest.TestCase):
         self.builds = self.root / "builds"
         self.engine = fake_engine(self.root, "5.6")
         self.engines = {"5.6": self.engine}
+        # A versions folder WITHOUT a prebuilt package for 5.6 (the real repo ships one since 1.8.0): these tests
+        # cover the on-PC build fallback (a hotfix engine / no shipped build), so only the source is provided.
+        self.versions = self.root / "versions"
+        real = Path(_boot.AGENT_DIR) / "ue_versions" / "5.6"
+        pkg = self.versions / "5.6" / "plugin" / "PixieBridge"
+        shutil.copytree(real / "plugin" / "PixieBridge" / "Source", pkg / "Source")
+        shutil.copy2(real / "plugin" / "PixieBridge" / "PixieBridge.uplugin", pkg / "PixieBridge.uplugin")
+        (self.versions / "5.6" / "cheatsheet.md").write_text("x", encoding="utf-8")
         self.patches = [mock.patch.object(uv, "LOCAL_BUILDS_DIR", self.builds),
+                        mock.patch.object(uv, "VERSIONS_DIR", self.versions),
                         mock.patch.object(pb, "_work_root", lambda v: self.root / "work" / v)]
         for p in self.patches:
             p.start()
@@ -497,6 +507,18 @@ class PluginBuilderTest(unittest.TestCase):
                 self.assertEqual(pb._work_root("5.6"), Path("C:/Pixie/plugin_builds/5.6/work"))
         finally:
             self.patches[1].start()
+
+    def test_bundled_dotnet_is_added_to_the_build_environment(self):
+        """UE 5.0-5.3 installed builds call `dotnet` from PATH without setting their bundled SDK."""
+        engine = self.root / "dotnet_engine"
+        dotnet = engine / "Engine" / "Binaries" / "ThirdParty" / "DotNet" / "6.0.302" / "windows"
+        dotnet.mkdir(parents=True)
+        (dotnet / "dotnet.exe").write_bytes(b"")
+        env = pb._child_env(engine)
+        self.assertEqual(env.get("DOTNET_ROOT"), str(dotnet))
+        self.assertTrue(env.get("PATH", "").startswith(str(dotnet)))
+        self.assertNotEqual(pb._child_env(engine / "missing").get("DOTNET_ROOT"), str(dotnet))
+        self.assertNotEqual(pb._child_env(None).get("DOTNET_ROOT"), str(dotnet))
 
     def test_expected_vs(self):
         self.assertEqual(pb.expected_vs("5.0"), (16, 17))

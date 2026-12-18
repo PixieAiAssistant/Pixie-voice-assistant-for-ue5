@@ -6,6 +6,8 @@
 #   .\run_tests.ps1 -EngineDir "D:\UE_5.8" -NoPlugin  # checks Pixie's fallback without the plugin
 #   .\run_tests.ps1 -EngineDir "D:\UE_5.8" -Dev -Live # full editor (has undo): old tools, undo/redo, rollback,
 #                                                     # Python guard, materials, Enhanced Input, recipes
+#   .\run_tests.ps1 -EngineDir "D:\UE_5.9" -Live -WithRhi  # real renderer: 5.9 materials need it, and the 5.5-5.7
+#                                                     # editor crashes during startup with -NullRHI (before test 1)
 #   -Filter graph                                     # only tests whose name contains "graph"
 #
 # What happens:
@@ -15,7 +17,7 @@
 #      (agent\ue_blueprint_tools.py), with Remote Execution replaced by in-process exec.
 #   3. Results are read from results.json; the exit code is the number of failed tests.
 #
-# Nothing touches your own projects. No window opens (-NullRHI).
+# Nothing touches your own projects. With -NullRHI no window opens (the 5.5-5.7 live tests need -WithRhi, see above).
 
 param(
     [Parameter(Mandatory = $true)][string]$EngineDir,
@@ -23,6 +25,7 @@ param(
     [switch]$Dev,
     [switch]$NoPlugin,
     [switch]$Live,
+    [switch]$WithRhi,
     [string]$Filter = ""
 )
 
@@ -39,7 +42,8 @@ $env:VSLANG = "1033"  # English compiler messages in logs
 
 function New-Project([string]$Dir, [bool]$WithPixie) {
     New-Item -ItemType Directory -Force (Join-Path $Dir "Content") | Out-Null
-    $plugins = @(@{ Name = "PythonScriptPlugin"; Enabled = $true })
+    # EnhancedInput is off by default on UE 5.0: enable it explicitly so the input tests run on every version.
+    $plugins = @(@{ Name = "PythonScriptPlugin"; Enabled = $true }, @{ Name = "EnhancedInput"; Enabled = $true })
     if ($WithPixie) { $plugins += @{ Name = "PixieBridge"; Enabled = $true } }
     @{ FileVersion = 3; EngineAssociation = $version; Description = "PixieBridge tests"; Plugins = $plugins } |
         ConvertTo-Json -Depth 5 | Set-Content -Encoding ASCII (Join-Path $Dir "$(Split-Path $Dir -Leaf).uproject")
@@ -90,8 +94,12 @@ if ($Live) {
     # The PythonScript commandlet has no undo buffer, so undo/rollback tests need the full editor
     # (still headless). The editor may crash while quitting; results.json is written before that.
     $script = (Join-Path $here "ue_tests\pixie_live_tests.py") -replace '\\', '/'
-    $p = Start-Process -FilePath $editor -PassThru -Wait -ArgumentList @("`"$uproject`"", "-ExecutePythonScript=`"$script`"",
-        "-unattended", "-nop4", "-nosplash", "-NullRHI", "-nosound", "`"-abslog=$log`"")
+    # UE 5.9's MaterialEditingLibrary refuses to compile materials while FApp::CanEverRender() is false (-NullRHI):
+    # add -WithRhi on 5.9 (a real renderer, a window opens) to run the material tests.
+    $liveArgs = @("`"$uproject`"", "-ExecutePythonScript=`"$script`"", "-unattended", "-nop4", "-nosplash")
+    if (-not $WithRhi) { $liveArgs += "-NullRHI" }
+    $liveArgs += @("-nosound", "`"-abslog=$log`"")
+    $p = Start-Process -FilePath $editor -PassThru -Wait -ArgumentList $liveArgs
 } else {
     # Forward slashes: UE's command-line parser reads "\u..." in "-script=...\ue_plugin\..." as an escape.
     $script = $script -replace '\\', '/'

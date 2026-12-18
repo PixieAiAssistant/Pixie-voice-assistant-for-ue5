@@ -13,6 +13,8 @@
 #include "K2Node_Event.h"
 #include "K2Node_MacroInstance.h"
 #include "K2Node_Variable.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "Kismet2/Kismet2NameValidators.h"
 #include "Misc/PackageName.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include "Serialization/JsonReader.h"
@@ -685,6 +687,29 @@ FString JsonToPropertyText(const TSharedPtr<FJsonValue>& Value, const FEdGraphPi
 // Graphs / nodes / pins
 // =====================================================================================
 
+const UEdGraphSchema_K2* K2()
+{
+	return GetDefault<UEdGraphSchema_K2>();
+}
+
+FName UniqueKismetName(UBlueprint* Blueprint, const FString& Name)
+{
+#if PIXIE_UE_AT_LEAST(5, 1)
+	return FBlueprintEditorUtils::FindUniqueKismetName(Blueprint, Name);
+#else
+	// UE 5.0's FindUniqueKismetName starts KismetName empty and always formats "<Name>_0" (5.1 fixed it).
+	// Validate the desired name first and add the suffix only when it is really taken.
+	if (!Blueprint) return FName(*Name);
+	FKismetNameValidator Validator(Blueprint);
+	FName Candidate(*Name);
+	for (int32 Count = 0; Validator.IsValid(Candidate) != EValidatorResult::Ok && Count < 1000; ++Count)
+	{
+		Candidate = FName(*FString::Printf(TEXT("%s_%d"), *Name, Count));
+	}
+	return Candidate;
+#endif
+}
+
 TArray<UEdGraph*> GetAllGraphs(UBlueprint* Blueprint)
 {
 	TArray<UEdGraph*> Graphs;
@@ -862,7 +887,10 @@ UEdGraphPin* FindPin(UEdGraphNode* Node, const FString& InName, EEdGraphPinDirec
 	{
 		return FirstExec(EGPD_Output);
 	}
-	if (Name == TEXT("return") || Name == TEXT("result") || Name == TEXT("output") || Name == TEXT("value"))
+	// "ReturnValue" is the usual name of a function result pin (and what Pixie 5.1+ calls it); some older engines name
+	// a node's single output differently (Make Vector on 5.0: "Vector"), so treat it as an output-pin alias too.
+	if (Name == TEXT("return") || Name == TEXT("result") || Name == TEXT("output") || Name == TEXT("value") ||
+	    Name == TEXT("returnvalue"))
 	{
 		for (UEdGraphPin* Pin : Visible)
 		{

@@ -16,6 +16,7 @@
 class UBlueprint;
 class UEdGraph;
 class UEdGraphNode;
+class UEdGraphSchema_K2;
 class UClass;
 class UScriptStruct;
 class UEnum;
@@ -56,6 +57,8 @@ namespace Pixie
 	/** Levenshtein distance; used to catch typos such as "PrintStrng" or "BeginPaly". */
 	int32 EditDistance(const FString& A, const FString& B);
 	bool IsTypo(const FString& NormalizedQuery, const FString& NormalizedCandidate);
+	/** Unique Blueprint member/graph name. UE 5.0's FindUniqueKismetName always returns "<Name>_0" (fixed in 5.1). */
+	FName UniqueKismetName(UBlueprint* Blueprint, const FString& Name);
 
 	// ---------- Assets / types ----------
 	UBlueprint* LoadBlueprint(const FString& Path, FString& OutError);
@@ -79,6 +82,8 @@ namespace Pixie
 	FString JsonToPropertyText(const TSharedPtr<FJsonValue>& Value, const FEdGraphPinType& Type);
 
 	// ---------- Graphs / nodes / pins ----------
+	/** The K2 schema singleton. Shared so the unity build of older engines (5.0-5.3) has one definition, not one per .cpp. */
+	const UEdGraphSchema_K2* K2();
 	TArray<UEdGraph*> GetAllGraphs(UBlueprint* Blueprint);
 	UEdGraph* FindGraph(UBlueprint* Blueprint, const FString& Name);
 	FString GraphKind(UBlueprint* Blueprint, UEdGraph* Graph);

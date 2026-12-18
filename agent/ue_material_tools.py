@@ -123,21 +123,22 @@ def _expr_info(material, expr):
     if props:
         info["props"] = props
     try:
-        names = [str(n) for n in MEL.get_material_expression_input_names(expr)]
-        sources = MEL.get_inputs_for_material_expression(material, expr)
-        inputs = []
-        for i, name in enumerate(names):
-            src = sources[i] if i < len(sources) else None
-            row = {"name": name}
-            if src is not None:
-                out_name = ""
-                try:
-                    out_name = str(MEL.get_input_node_output_name_for_material_expression(expr, src) or "")
-                except Exception:
-                    pass
-                row["from"] = _node_id(src) + ("." + out_name if out_name else "")
-            inputs.append(row)
-        info["inputs"] = inputs
+        names = _mel_input_names(material, expr)
+        if names is not None:
+            sources = MEL.get_inputs_for_material_expression(material, expr)
+            inputs = []
+            for i, name in enumerate(names):
+                src = sources[i] if i < len(sources) else None
+                row = {"name": name}
+                if src is not None:
+                    out_name = ""
+                    try:
+                        out_name = str(MEL.get_input_node_output_name_for_material_expression(expr, src) or "")
+                    except Exception:
+                        pass
+                    row["from"] = _node_id(src) + ("." + out_name if out_name else "")
+                inputs.append(row)
+            info["inputs"] = inputs
     except Exception:
         pass
     try:
@@ -224,6 +225,26 @@ def _mel_output_names(expr):
         return [str(n) for n in fn(expr)]
     except Exception:
         return [""]
+
+
+def _mel_input_names(material, expr):
+    """Input pin names of a node. UE 5.3+ has get_material_expression_input_names; 5.0-5.2 do not, so ask
+    PixieBridge (C++ UMaterialExpression::GetInputName) when the plugin is loaded. None = no way to list them."""
+    fn = getattr(MEL, "get_material_expression_input_names", None)
+    if fn is not None:
+        try:
+            return [str(n) for n in fn(expr)]
+        except Exception:
+            pass
+    try:
+        if _pixie_lib() is not None:
+            data = _pixie_exec({"cmd": "materialexpr", "material": material.get_path_name(),
+                                "expression": expr.get_path_name(), "name": expr.get_name()})
+            if data.get("ok") and "inputs" in data:
+                return [str(n) for n in data.get("inputs", [])]
+    except Exception:
+        pass
+    return None
 
 
 def _mel_can_disconnect():
@@ -480,7 +501,10 @@ else:
                             raise ValueError("op %d: could not connect %s to %s" % (i, op["from"], to))
                     else:
                         dst, in_pin = get(to)
-                        ins = [str(n) for n in MEL.get_material_expression_input_names(dst)]
+                        ins = _mel_input_names(material, dst)
+                        if ins is None:
+                            # No way to list input names (UE < 5.3 without the plugin): let UE try the given name.
+                            ins = [in_pin]
                         match = [n for n in ins if _mnorm(n) == _mnorm(in_pin)]
                         if not match:
                             raise ValueError("op %d: node %s has no input '%s'. Real inputs: %s" % (i, _node_id(dst), in_pin, ", ".join(ins) or "(none)"))

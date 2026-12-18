@@ -6,8 +6,9 @@ namespace
 {
 const TCHAR* const Commands[] = {
 	TEXT("info"), TEXT("describe"), TEXT("read_graph"), TEXT("find_nodes"), TEXT("edit_graph"),
-	TEXT("variables"), TEXT("functions"), TEXT("interfaces"), TEXT("compile"),
+	TEXT("variables"), TEXT("components"), TEXT("functions"), TEXT("interfaces"), TEXT("compile"),
 	TEXT("undo"), TEXT("redo"), TEXT("history"), TEXT("revert_open"), TEXT("brush_add"),
+	TEXT("input"), TEXT("material_expr"),
 };
 
 FPixieJson Info()
@@ -47,6 +48,9 @@ FString UPixieBlueprintLibrary::Execute(const FString& RequestJson)
 	else if (Cmd == TEXT("findnodes"))       Result = PixieCmd::FindNodes(Req);
 	else if (Cmd == TEXT("editgraph"))       Result = PixieCmd::EditGraph(Req);
 	else if (Cmd == TEXT("variables"))       Result = PixieCmd::Variables(Req);
+	else if (Cmd == TEXT("components"))      Result = PixieCmd::Components(Req);
+	else if (Cmd == TEXT("input"))           Result = PixieCmd::Input(Req);
+	else if (Cmd == TEXT("materialexpr"))    Result = PixieCmd::MaterialExpr(Req);
 	else if (Cmd == TEXT("functions"))       Result = PixieCmd::Functions(Req);
 	else if (Cmd == TEXT("interfaces"))      Result = PixieCmd::Interfaces(Req);
 	else if (Cmd == TEXT("compile"))         Result = PixieCmd::Compile(Req);
