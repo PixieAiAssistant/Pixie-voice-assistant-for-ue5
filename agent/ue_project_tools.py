@@ -1,6 +1,6 @@
 """Project-level Unreal tools that need no per-engine-version debugging.
 
-Two kinds, both chosen so the same code works on every UE 5.0 – 5.9:
+Two kinds, both chosen so the same code works on every UE 5.5 – 5.9:
 * read straight from the project's files on disk, no engine API at all (works even when the editor is closed or
   has just crashed):
     ue_output_log     — the tail of Saved/Logs/<Project>.log: errors and warnings, a text filter;

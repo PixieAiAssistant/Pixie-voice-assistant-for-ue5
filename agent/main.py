@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "1.8.5"
+APP_VERSION = "1.8.6"
 
 
 # =========================================================================
@@ -1070,6 +1070,8 @@ from pixie_mcp_http import McpServer, declaration_to_tool
 import ue_material_tools
 import ue_input_tools
 import ue_project_tools
+import content_tools
+import unreal_mcp
 import ue_versions
 import ue_undo
 import asset_ledger
@@ -1357,6 +1359,26 @@ async def ue_library_load_snippet_async(script_id: str, max_chars: int = 3500) -
 async def ue_library_reindex_async() -> str:
     return await _ue(build_index, True)
 
+def _missing_folders(folder: str) -> list[str]:
+    """Folders of `folder` (outermost first) that do not exist yet and makedirs would create."""
+    missing: list[str] = []
+    current = os.path.abspath(folder) if folder else ""
+    while current and not os.path.exists(current):
+        missing.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return list(reversed(missing))
+
+
+def _made_note(made: list[str]) -> str:
+    if not made:
+        return ""
+    return (" ⚠️ Also created NEW folder(s) that did not exist: " + ", ".join(made[:4]) +
+            ". Tell the user exactly where it is now.")
+
+
 def manage_file(action: str, path: str, content: str = "", new_path: str = "") -> str:
     action = (action or "").strip().lower()
     raw_path = str(path or "").strip().strip('"').strip("'")
@@ -1385,15 +1407,19 @@ def manage_file(action: str, path: str, content: str = "", new_path: str = "") -
             if os.path.isdir(resolved):
                 return f"❌ That path is a FOLDER, not a file: {resolved}. Use action=mkdir for folders or give a file name inside it."
             folder = os.path.dirname(resolved)
+            made = _missing_folders(folder)
             if folder:
                 os.makedirs(folder, exist_ok=True)
             with open(resolved, "w", encoding="utf-8") as f: f.write(content)
-            return f"✅ Written (UTF-8): {resolved} ({len(content)} chars)"
+            return f"✅ Written (UTF-8): {resolved} ({len(content)} chars){_made_note(made)}"
         elif action == "mkdir":
             if os.path.exists(resolved) and not os.path.isdir(resolved):
                 return f"❌ A FILE already exists at that path (not a folder): {resolved}. Pick another name or delete the file."
+            existed = os.path.isdir(resolved)
+            made = _missing_folders(os.path.dirname(resolved))
             os.makedirs(resolved, exist_ok=True)
-            return f"✅ Folder ready: {resolved}"
+            return (f"✅ Folder {'already existed' if existed else 'created'}: {resolved}{_made_note(made)} "
+                    "Name this full place to the user (not just «создала папку»).")
         elif action == "read":
             if not os.path.exists(resolved): return f"❌ No such file: {resolved}"
             with open(resolved, "r", encoding="utf-8", errors="replace") as f: return f.read()
@@ -1573,11 +1599,19 @@ tools_list = [
             description=(
                 "Open a website in the default browser, in a new tab. Use for every site / web version request "
                 "('открой телеграм веб' → https://web.telegram.org, 'найди на ютубе котиков' → "
-                "https://www.youtube.com/results?search_query=котики). Never open sites by typing into the browser with hotkeys."
+                "https://www.youtube.com/results?search_query=котики). Never open sites by typing into the browser with hotkeys. "
+                "The start page of a program's web version (web.telegram.org, discord.com/app, open.spotify.com…) opens "
+                "the INSTALLED desktop program instead, unless web_version=true."
             ),
             parameters=types.Schema(
                 type="OBJECT",
-                properties={"url": types.Schema(type="STRING")},
+                properties={
+                    "url": types.Schema(type="STRING"),
+                    "web_version": types.Schema(
+                        type="BOOLEAN",
+                        description="true ONLY when the user explicitly asked for the website / web version / "
+                                    "'в браузере' ('открой телеграм веб'). Otherwise leave it out."),
+                },
                 required=["url"],
             ),
         ),
@@ -2097,6 +2131,7 @@ tools_list = [
         *ue_material_tools.build_declarations(types),
         *ue_input_tools.build_declarations(types),
         *ue_project_tools.build_declarations(types),
+        *content_tools.build_declarations(types),
         *claude_tools.build_declarations(types),
     ])
 ]
@@ -2178,7 +2213,9 @@ def _build_router() -> ToolRouter:
     r.register("focus_window", lambda a: focus_window(a.get("title_part", a.get("window_class", ""))), inline)
     r.register("type_text", lambda a: type_text(str(a.get("text", "")), str(a.get("window", ""))), inline)
     r.register("open_app", lambda a: win_apps.open_app(a.get("name", "")))
-    r.register("open_url", lambda a: win_apps.open_url(a.get("url", "")), inline)
+    # In a thread, not inline: the start page of an installed program's web version launches the program (open_app
+    # waits up to 12 s for its window and may scan the installed apps).
+    r.register("open_url", lambda a: win_apps.open_url(a.get("url", ""), _truthy(a.get("web_version", False))))
     r.register("press_key", lambda a: press_key(str(a.get("key", ""))), inline)
     r.register("pixie_audio", lambda a: pixie_audio_tool(a.get("action", "status"), a.get("value")), inline)
     r.register("minimize_current_window", lambda a: minimize_current_window(), inline)
@@ -2266,6 +2303,11 @@ def _build_router() -> ToolRouter:
         r.register(_name, lambda a, n=_name: ue_input_tools.run_tool(n, a))
     for _name in ue_project_tools.HANDLERS:
         r.register(_name, lambda a, n=_name: ue_project_tools.run_tool(n, a))
+    # Content: procedural textures / sounds, Google images, Blender, importing files (every UE 5.5 - 5.9)
+    for _name in content_tools.HANDLERS:
+        r.register(_name, lambda a, n=_name: content_tools.run_tool(n, a))
+    # UE 5.9+: the engine's own MCP server (UMG, Niagara, Sequencer, PCG, MetaSound, profiling, tests...)
+    r.register("unreal_mcp", lambda a: unreal_mcp.call_tool(a))
     # Claude and background tasks
     r.register("claude_delegate", lambda a: claude_tools.delegate(a, config=load_config(), jobs=jobs,
                                                                   context=_claude_context, mcp=_MCP))
@@ -2293,7 +2335,9 @@ MCP_TOOLS = [
     declaration_to_tool(d) for d in tools_list[0].function_declarations
     if ((d.name.startswith("ue_") or d.name == "execute_unreal_python") and d.name not in _MCP_EXCLUDE)
     or d.name in _MCP_WINDOWS_TOOLS
-] + list(win_system.SYSTEM_TOOLS)
+] + list(win_system.SYSTEM_TOOLS) + [
+    t for t in content_tools.mcp_tools() if not t["name"].startswith("ue_")   # ue_import comes from the declarations
+] + [unreal_mcp.MCP_TOOL]
 
 
 def _on_job_event(job) -> None:
@@ -2566,6 +2610,22 @@ def _build_system_instruction() -> str:
         "     ue_get_actor_info (geometry) or ue_list_actors (what is on the level) and answer from its reply; never say\n"
         "     'абсолютно / всё готово' with zero tool calls. The same for 'где он / тот, первый?' (ue_get_actor_info) and\n"
         "     'сколько объектов (на уровне)?' (ue_list_actors → total_in_level, not only the ones you created).\n"
+        "     For LOGIC ('урон работает?', 'триггер на месте?') the check is ue_bp_graph_read / ue_bp_describe of that\n"
+        "     Blueprint: a ✅ compile only proves it compiles, NOT that the logic does what was asked. Never say\n"
+        "     'перепроверила' without a tool call in this turn.\n"
+        "   - A BLUEPRINT VALUE WORKS ONLY IF THE GRAPH USES IT: a new variable that no node reads changes nothing. To change\n"
+        "     a number of applied logic, change the variable the graph already reads (the template's own: MinFallHeight,\n"
+        "     FallDamagePerMeter, FallDamageFlat, RotationSpeed…) or run ue_bp_template again with the new params (it updates\n"
+        "     the existing logic). Never add an unconnected variable to 'hold' the value, and never zero a working value to\n"
+        "     fake another rule ('ровно 10' = flat_damage=10, not damage_per_meter=0). If the logic cannot express the wish,\n"
+        "     say so or edit the graph, then read it back (ue_bp_graph_read) before saying it works.\n"
+        "   - ASSETS YOU CREATED (BP_*, M_*, IA_* made in this conversation) are part of 'убери всё, что мы добавляли':\n"
+        "     delete them too (ue_delete_asset), or say plainly which ones stay — deleting the actors alone is not 'всё'.\n"
+        "   - A ROOM / A DOOR IN A WALL / AN OPENING needs walls: if the level has none, build them (scaled cubes with a gap\n"
+        "     for the door) or say there are no walls — never call a stretched cube 'a door in the opening' when there is no\n"
+        "     wall, and keep the user's whole goal (room + door + lamp + table + logic) in view until each part exists.\n"
+        "   - A PATH THAT IS NOT THERE: when manage_file says a folder does not exist and lists similar existing folders,\n"
+        "     ASK the user ('нашла Desktop\\pixie_test — туда?'). Never create a folder whose name the user did not say.\n"
         "   - SOMEONE ELSE'S ASSET: before you change a Blueprint or material you did NOT create in this conversation (a\n"
         "     template asset like a door/jump pad/target Blueprint, or any asset of the user), ask ONE short question first,\n"
         "     or build the new thing as YOUR OWN Blueprint (a door that lights up → your own BP with a light and a trigger).\n"
@@ -2576,7 +2636,10 @@ def _build_system_instruction() -> str:
         "   - A KEY IS NOT A BEHAVIOUR: ue_input map_key only binds a key. Templates already have Jump on SpaceBar\n"
         "     (check with ue_input list_mappings before adding anything: then it 'already works'). For a new action say\n"
         "     that the key is bound and add the logic (enhanced_input node + the function) or say it is not added yet —\n"
-        "     never 'сделала, бег на шифте' when only the key exists. To remove an Input Action you added to a graph,\n"
+        "     never 'сделала, бег на шифте' when only the key exists. Setting MaxWalkSpeed (or any value) WITHOUT the\n"
+        "     key's event in the graph makes the character ALWAYS fast — that is not «бег на шифт»: say so, or wire it\n"
+        "     (Started → set 800, Completed → set the old value). 'Стрельба / рывок / взмах' needs logic too (and an\n"
+        "     animation for a swing): name what exists and what does not. To remove an Input Action you added to a graph,\n"
         "     remove its node first (ue_delete_asset refuses an asset a Blueprint uses).\n"
         "   - TIME AND DATE are never guessed: call current_time and say its answer.\n"
         "   - MISSING THING THE USER NAMED (a sphere, a room, a door): do not refuse — create it from basic shapes\n"
@@ -2671,6 +2734,7 @@ def _build_system_instruction() -> str:
         f"{ue_material_tools.MATERIAL_PROMPT}\n"
         f"{ue_input_tools.INPUT_PROMPT}\n"
         f"{ue_project_tools.PROJECT_TOOLS_PROMPT}\n"
+        f"{content_tools.CONTENT_PROMPT}\n"
         "↩️ UNDO: every change you make in Unreal is ONE undo step named 'Pixie #N' (the user also sees it on the Pixie panel).\n"
         "'отмени', 'верни как было', 'undo that' → `ue_undo` action=undo (reverts your whole last command); 'верни обратно' / 'redo' → action=redo.\n"
         "'отмени ещё раз' after an undo is a NEW step back: call ue_undo again. 'отмени два/три последних' → ONE call with steps=2/3.\n"
@@ -2694,7 +2758,9 @@ def _build_system_instruction() -> str:
         "  property_name=CollisionEnabled (NoCollision|QueryOnly|PhysicsOnly|QueryAndPhysics), CollisionProfileName (BlockAll,\n"
         "  OverlapAll, OverlapAllDynamic, NoCollision, Trigger, Pawn, Custom...) or ObjectType; Pixie applies them on the\n"
         "  mesh/shape component. A component name you do not know: the error lists available_components — take one of them.\n"
-        "  Two Sided is not a component property: set two_sided=true on the material asset (an own copy, not a shared template).\n"
+        "  Two Sided is not a component property: set it on the material asset (an own copy, not a shared template) with\n"
+        "  ue_material_edit op set_material {two_sided:true}; see-through (стекло, лёд, вода) = set_material blend_mode=translucent\n"
+        "  + a value 0.2–0.5 on material.Opacity (Opacity alone does nothing on an Opaque material).\n"
         "🗑 DELETE: actors on the level → ue_delete_actor ('selection' for the selected ones); assets in the Content Browser\n"
         "  (Blueprints, materials, folders) → ue_delete_asset (or ue_bp_manage action=delete). Never delete .uasset files.\n"
         "🧱 SHAPES: 'поставь куб/сферу/цилиндр/конус/плоскость' → ue_spawn_actor class_path=cube|sphere|cylinder|cone|plane. "
@@ -2705,7 +2771,8 @@ def _build_system_instruction() -> str:
         "LOCATION is the actor CENTRE: a 100 cm cube at z=0 has its bottom 50 cm under the floor. Pixie checks the solid "
         "surface under a spawned/moved actor and lifts one that straddles it to stand on the floor ('snapped_to_surface', "
         "'floor_note', 'bottom_z'); to stack on another actor use relative_to + placement=above; relative_to + left/right/"
-        "front/behind places it on the surface under the new spot (floor, table). Changing the scale of an actor that "
+        "front/behind places it on the surface under the new spot (floor, table); to have it HANG beside the target at a "
+        "height the user named, also pass location with that z (x/y are ignored; 'z_note' confirms). Changing the scale of an actor that "
         "stands on a surface keeps its bottom on it ('kept_on_surface', 'floor_note'). A 'snap_skipped' means the floor "
         "check was refused — the actor stayed where it was put: read the reason and tell the user or fix it.\n"
         "COLOURS/MATERIALS: 'сделай красным / назначь материал' → ue_set_material(target=actor name/label or BP path, "

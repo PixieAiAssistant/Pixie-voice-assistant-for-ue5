@@ -1,4 +1,4 @@
-"""UE 5.0-5.9 support without those engines installed: the per-version notes, Python 3.9 compatibility of every script
+"""UE 5.5-5.9 support without those engines installed: the per-version notes, Python 3.9 compatibility of every script
 Pixie sends to the editor, the version guards in the PixieBridge C++ source, engine discovery and the on-PC plugin build."""
 
 import _boot
@@ -17,7 +17,8 @@ from unittest import mock
 import plugin_builder as pb
 import ue_versions as uv
 
-ALL = ["5.9", "5.8", "5.7", "5.6", "5.5", "5.4", "5.3", "5.2", "5.1", "5.0"]
+ALL = ["5.9", "5.8", "5.7", "5.6", "5.5"]
+DROPPED = ["5.4", "5.3", "5.2", "5.1", "5.0"]   # support ended in 1.9.0: no notes, no shipped plugin
 REPO = Path(_boot.AGENT_DIR).parent
 PLUGIN_SRC = REPO / "ue_plugin" / "PixieBridge" / "Source"
 SHIPPED_SRC = {v: Path(_boot.AGENT_DIR) / "ue_versions" / v / "plugin" / "PixieBridge" / "Source" for v in ALL}
@@ -90,21 +91,17 @@ class VersionNotesTest(unittest.TestCase):
             self.assertTrue(errors.startswith(f"COMMON UE {v} PYTHON MISTAKES"), v)
 
     def test_version_facts(self):
-        for v in ("5.0", "5.1", "5.2", "5.3"):
-            self.assertIn("Python 3.9", uv.cheatsheet(v), v)
-        for v in ("5.4", "5.5", "5.6", "5.7", "5.8", "5.9"):
+        for v in ALL:
             self.assertIn("Python 3.11", uv.cheatsheet(v), v)
-        self.assertIn("class_names", uv.cheatsheet("5.0"))
-        self.assertIn("legacy input", uv.cheatsheet("5.0"))
-        for v in ALL[:-1]:
+        for v in DROPPED:
+            self.assertNotIn(v, uv.available_versions(), "UE 5.0 - 5.4 are no longer supported")
+        for v in ALL:
             self.assertIn("asset_class_path", uv.cheatsheet(v))
             self.assertIn("Enhanced Input is the default", uv.cheatsheet(v))
         self.assertIn("REMOVED in 5.8", uv.cheatsheet("5.8"))
         self.assertIn("5.9 API drift", uv.cheatsheet("5.9"))
         self.assertIn("ships with Pixie", uv.cheatsheet("5.9"), "UE 5.9 ships a prebuilt PixieBridge like 5.8")
         self.assertIn("ships with Pixie", uv.cheatsheet("5.7"), "UE 5.7 ships a prebuilt PixieBridge like 5.8")
-        self.assertIn("Visual Studio 2022", uv.cheatsheet("5.3"))
-        self.assertNotIn("or 2022", uv.cheatsheet("5.3"))
         self.assertIn("ue_api_lookup", uv.error_catalog("5.9"))
         self.assertEqual(uv.DEFAULT_VERSION, "5.9", "the newest supported version is the fallback")
 

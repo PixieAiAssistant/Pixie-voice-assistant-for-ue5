@@ -66,7 +66,22 @@ CREATES_FILES_ACTIONS = {"create_action", "create_context", "duplicate"}
 
 # Where to take the object name for the label from: the first non-empty argument.
 _TARGET_ARGS = ("label", "identifier", "child_identifier", "blueprint_path", "asset_path", "material_path",
-                "action_path", "context_path", "target", "level_path", "class_path", "name", "shape")
+                "action_path", "context_path", "target", "level_path", "class_path", "name", "shape", "paths")
+
+# Tools/actions that delete asset FILES: the editor's undo cannot bring those back (ue_undo must know).
+_DELETES_ASSETS = {"ue_delete_asset": None, "ue_asset_manage": "delete", "ue_bp_manage": "delete"}
+
+
+def _asset_names(args: dict | None) -> list[str]:
+    """Short names of every asset path in the args ('paths' may be a list or comma-separated)."""
+    raw = (args or {}).get("paths") or (args or {}).get("asset_path") or (args or {}).get("blueprint_path") or ""
+    items = raw if isinstance(raw, (list, tuple)) else str(raw).replace(";", ",").split(",")
+    names = []
+    for item in items:
+        text = str(item or "").strip().replace("\\", "/").rstrip("/")
+        if text:
+            names.append(text.rsplit("/", 1)[-1].split(".")[0])
+    return names
 
 # Short English names for the summary the model sees.
 _MODEL_NAMES = {
@@ -100,6 +115,7 @@ class Entry:
     finished: float = 0.0
     state: str = "running"     # running | done | failed | undone
     detail: str = ""
+    deleted_assets: list = field(default_factory=list)   # names of asset files this step deletes (not undoable)
 
     @property
     def undoable(self) -> bool:
@@ -175,6 +191,9 @@ class Journal:
             category = UNDOABLE_TOOLS.get(tool) or NOT_UNDOABLE_TOOLS.get(tool) or "act_script"
             target = _target(args)
             entry = Entry(entry_id, self._turn, tool, category, target, None)
+            if tool in _DELETES_ASSETS and (_DELETES_ASSETS[tool] is None
+                                            or str((args or {}).get("action", "")).strip().lower() == _DELETES_ASSETS[tool]):
+                entry.deleted_assets = _asset_names(args)
             if kind == "undoable":
                 entry.title = f"Pixie #{entry_id}: {entry.model_label}"[:120]
                 self._redo = []  # a new edit makes "redo" impossible, just like in the editor
@@ -224,6 +243,21 @@ class Journal:
                 return []
             turn = done[-1].turn
             return [e for e in reversed(done) if e.turn == turn]
+
+    def turn_entries(self, turn: int) -> list[Entry]:
+        """Every journal entry of one command (undoable or not), oldest first."""
+        with self._lock:
+            return [e for e in self._entries if e.turn == turn]
+
+    def failed_titles(self) -> list[str]:
+        """Editor step titles of Pixie's own FAILED steps (a failed script may still have left a transaction)."""
+        with self._lock:
+            return [e.title for e in self._entries if e.title and e.state == "failed"]
+
+    def title_ids(self) -> dict[str, int]:
+        """title -> journal id of every undoable step Pixie made in this session."""
+        with self._lock:
+            return {e.title: e.id for e in self._entries if e.title}
 
     def mark_undone(self, entries: list[Entry]) -> None:
         with self._lock:

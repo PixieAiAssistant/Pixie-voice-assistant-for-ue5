@@ -117,15 +117,16 @@ class ApplyTemplateTest(unittest.TestCase):
         self.assertTrue(res.startswith("✅ Template 'fall_damage' applied"), res)
         self.assertIn("FallStartZ", res)
         self.assertEqual(tools.kinds().count("graph"), 1)
-        self.assertEqual(tools.kinds().count("var_add"), 4)
+        self.assertEqual(tools.kinds().count("var_add"), 5)  # Health, MinFallHeight, PerMeter, Flat, FallStartZ
 
     def test_existing_variables_kept(self):
-        tools = FakeTools(variables=["health", "FallStartZ"])
+        # (an existing FallStartZ means the template is already applied: test_ue55_stress_run covers that update path)
+        tools = FakeTools(variables=["health", "MinFallHeight"])
         T.ue_bp_template({"template": "fall_damage", "blueprint_path": "/Game/BP_Hero"}, tools)
         added = [c[1] for c in tools.calls if c[0] == "var_add"]
         self.assertNotIn("Health", added)
-        self.assertNotIn("FallStartZ", added)
-        self.assertIn("MinFallHeight", added)
+        self.assertNotIn("MinFallHeight", added)
+        self.assertIn("FallStartZ", added)
 
     def test_graph_failure_rolls_back(self):
         tools = FakeTools(fail_graph=True)

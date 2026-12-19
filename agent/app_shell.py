@@ -20,6 +20,7 @@ import customtkinter as ctk
 
 import claude_agent
 import claude_setup
+import cli_brains
 import licensing
 import openrouter_agent
 import openrouter_setup
@@ -733,11 +734,13 @@ class Dashboard(ctk.CTk):
     # ------------------------------------------------------------------
     def _heavy_provider(self) -> str:
         chosen = str(self.data.get("heavy_provider") or "claude").strip().lower()
-        return chosen if chosen in ("claude", "openrouter") else "claude"
+        return chosen if chosen in self._PROVIDER_LABELS else "claude"
+
+    # Brand names: the same in every language.
+    _PROVIDER_LABELS = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI", "openrouter": "OpenRouter"}
 
     def _provider_enabled(self, provider: str) -> bool:
-        flag = "claude_enabled" if provider == "claude" else "openrouter_enabled"
-        return bool(self.data.get(flag, True))
+        return bool(self.data.get(f"{provider}_enabled", True))
 
     def _build_heavy_card(self, outer):
         if self.data.get("project_type") == "no_ue":
@@ -753,9 +756,9 @@ class Dashboard(ctk.CTk):
         card = theme.card(outer)
         card.pack(fill="x")
         # Switcher: which brain takes the heavy tasks (brand names: the same in every language).
-        self.provider_switch = theme.segmented(card, ["Claude Code", "OpenRouter"], command=self._on_provider_pick)
+        self.provider_switch = theme.segmented(card, list(self._PROVIDER_LABELS.values()), command=self._on_provider_pick)
         self.provider_switch.pack(fill="x", padx=12, pady=(12, 10))
-        self.provider_switch.set("Claude Code" if self._heavy_provider() == "claude" else "OpenRouter")
+        self.provider_switch.set(self._PROVIDER_LABELS[self._heavy_provider()])
         theme.hairline(card)
         status_row = ctk.CTkFrame(card, fg_color="transparent")
         status_row.pack(fill="x", padx=16, pady=(10, 4))
@@ -771,8 +774,22 @@ class Dashboard(ctk.CTk):
         self.heavy_btn = theme.button(self.heavy_actions, "", "secondary", height=30, command=self._on_heavy_action)
         self.heavy_window_btn = theme.button(self.heavy_actions, _loc("brain_title", self._lang) + "  ↗", "secondary",
                                              height=30, command=self._on_open_brain_window)
+        # Pictures from prompts (generate_image): Google bills image models, so it is the user's explicit choice.
+        theme.hairline(card)
+        img_row = ctk.CTkFrame(card, fg_color="transparent")
+        img_row.pack(fill="x", padx=16, pady=(8, 12))
+        self.image_gen_var = ctk.BooleanVar(value=bool(self.data.get("image_generation_enabled", False)))
+        ctk.CTkSwitch(img_row, text="", variable=self.image_gen_var, width=40, height=20, switch_width=34,
+                      switch_height=18, progress_color=theme.ACCENT,
+                      command=lambda: setattr(self, "data", update_config(
+                          image_generation_enabled=bool(self.image_gen_var.get())))).pack(side="right")
+        theme.autowrap(ctk.CTkLabel(img_row, text=_loc("image_gen_label", self._lang), font=theme.FONT_SMALL,
+                                    text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w"),
+                       pad=70).pack(side="left", fill="x", expand=True)
         self._claude_state = None
         self._openrouter_state = None
+        self._cli_states: dict = {}
+        self._cli_note: dict = {}
         self._refresh_heavy(use_cache=True)
 
     def _on_open_brain_window(self):
@@ -795,7 +812,7 @@ class Dashboard(ctk.CTk):
             self.heavy_window_btn.pack(side="left")
 
     def _on_provider_pick(self, label: str):
-        provider = "openrouter" if label == "OpenRouter" else "claude"
+        provider = next((k for k, v in self._PROVIDER_LABELS.items() if v == label), "claude")
         if provider == self._heavy_provider():
             return
         self.data = update_config(heavy_provider=provider)
@@ -803,7 +820,7 @@ class Dashboard(ctk.CTk):
         self._refresh_heavy(use_cache=True)
 
     def _on_heavy_toggle(self):
-        flag = "claude_enabled" if self._heavy_provider() == "claude" else "openrouter_enabled"
+        flag = f"{self._heavy_provider()}_enabled"
         self.data = update_config(**{flag: bool(self.heavy_switch_var.get())})
         self._refresh_heavy(use_cache=True)
 
@@ -811,17 +828,25 @@ class Dashboard(ctk.CTk):
         """Opens the connection page of the selected brain (Claude or OpenRouter)."""
         if self._heavy_provider() == "openrouter":
             self._open_openrouter_setup()
+        elif self._heavy_provider() in cli_brains.CLI_PROVIDERS:
+            self._on_cli_action()
         else:
             self._open_claude_setup()
 
     def _refresh_heavy(self, use_cache: bool = False):
         if not hasattr(self, "heavy_status_label"):
             return      # the group is hidden (no Unreal project chosen)
-        key = "openrouter_checking" if self._heavy_provider() == "openrouter" else "claude_checking"
-        self.heavy_status_label.configure(text=_loc(key, self._lang), text_color=theme.COLOR_TEXT_DIM)
+        provider = self._heavy_provider()
+        if provider in cli_brains.CLI_PROVIDERS:
+            text = _loc("cli_checking", self._lang, name=cli_brains.LABELS[provider])
+        else:
+            text = _loc("openrouter_checking" if provider == "openrouter" else "claude_checking", self._lang)
+        self.heavy_status_label.configure(text=text, text_color=theme.COLOR_TEXT_DIM)
         self.heavy_lamp.set_state("starting")
         self._layout_heavy_actions(None)
-        if self._heavy_provider() == "openrouter":
+        if provider in cli_brains.CLI_PROVIDERS:
+            self._refresh_cli(provider, use_cache)
+        elif provider == "openrouter":
             self._refresh_openrouter(use_cache)
         else:
             self._refresh_claude(use_cache)
@@ -893,6 +918,69 @@ class Dashboard(ctk.CTk):
 
     def _on_openrouter_action(self):
         self._open_openrouter_setup()
+
+    # --- Codex CLI / Gemini CLI: no separate page; install, sign in and the window open their own consoles ---
+    def _refresh_cli(self, provider: str, use_cache: bool = False):
+        cfg = dict(self.data)
+
+        def work():
+            status = cli_brains.check_status(provider, cfg, use_cache=use_cache)
+            try:
+                self.after(0, lambda: self._show_cli(status))
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_cli(self, status):
+        if not self.winfo_exists():
+            return
+        provider = status.provider
+        self._cli_states[provider] = status
+        if self._heavy_provider() != provider:
+            return
+        name = cli_brains.LABELS[provider]
+        sub = _loc(f"sub_{provider}", self._lang)
+        code = self._cli_note.get(provider) or status.code
+        key = {"disabled": "cli_status_disabled", "not_installed": "cli_status_not_installed",
+               "not_logged_in": "cli_status_not_logged_in", "ready": "cli_status_ready",
+               "api_billing": "cli_status_api_billing", "no_node": "cli_status_no_node",
+               "installing": "cli_status_not_installed", "signing_in": "cli_status_not_logged_in"}.get(code, "cli_status_not_installed")
+        ready = status.ready
+        self.heavy_lamp.set_state("online" if ready else "offline")
+        self.heavy_status_label.configure(text=theme.clean_label(_loc(key, self._lang, name=name, sub=sub)),
+                                          text_color=theme.COLOR_TEXT if ready else theme.COLOR_TEXT_DIM)
+        if code in ("installing", "signing_in", "no_node"):
+            action = ("cli_recheck_btn", lambda: self._cli_recheck(provider))
+        else:
+            action = {"not_installed": ("cli_install_btn", self._on_cli_action),
+                      "not_logged_in": ("cli_login_btn", self._on_cli_action),
+                      "ready": ("cli_open_window_btn", self._on_cli_action),
+                      "api_billing": ("cli_open_window_btn", self._on_cli_action)}.get(status.code)
+        self._layout_heavy_actions((_loc(action[0], self._lang, name=name), action[1]) if action else None)
+
+    def _cli_recheck(self, provider: str):
+        self._cli_note.pop(provider, None)
+        cli_brains.forget_status()
+        self._refresh_heavy(use_cache=False)
+
+    def _on_cli_action(self):
+        provider = self._heavy_provider()
+        status = self._cli_states.get(provider)
+        code = status.code if status is not None else "not_installed"
+        if code == "not_installed":
+            problem = cli_brains.install(provider)
+            self._cli_note[provider] = "no_node" if problem == "no_node" else "installing"
+            if problem == "no_node":
+                webbrowser.open("https://nodejs.org/en/download")
+        elif code == "not_logged_in":
+            cli_brains.login(provider, self.data)
+            self._cli_note[provider] = "signing_in"
+        else:
+            cli_brains.open_window(provider, self.data)
+            return
+        if status is not None:
+            self._show_cli(status)
 
     def _on_claude_action(self):
         """Opens the "Connect Claude" page in this window: install and sign-in are explained there."""
@@ -995,6 +1083,8 @@ class Dashboard(ctk.CTk):
                 self._show_claude(self._claude_state)
             elif self._heavy_provider() == "openrouter" and self._openrouter_state is not None:
                 self._show_openrouter(self._openrouter_state)
+            elif self._heavy_provider() in getattr(self, "_cli_states", {}):
+                self._show_cli(self._cli_states[self._heavy_provider()])
 
     def _is_agent_running(self) -> bool:
         """Checks whether the child agent process is alive."""

@@ -533,7 +533,48 @@ def _plugin(request: dict[str, Any], save_after: bool = False) -> str:
         request = {**request, "undo_title": title}
     result = _run(PLUGIN_CALL_SCRIPT, _transact=False, request_json=json.dumps(request, ensure_ascii=False),
                   save_after=save_after)
+    if request.get("cmd") in ("components", "describe"):
+        result = _dedupe_component_lists(result)
     return _with_auto_install(result)
+
+
+def _dedupe_component_lists(text: str) -> str:
+    """The SubobjectData walk right after a structural change returns every component twice (the Blueprint's node and
+    its freshly compiled template): components_now read «LampLight, LampLight, TriggerBox, TriggerBox» and the model
+    added/removed «duplicates» that did not exist (UE 5.5 run B2.1/B2.5, reproduced on 5.8). Same name = one row."""
+    lines = str(text or "").splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        line = lines[i].strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(obj, dict):
+            return text
+        changed = False
+        names = obj.get("components_now")
+        if isinstance(names, list):
+            unique = list(dict.fromkeys(str(n) for n in names))
+            changed = changed or len(unique) != len(names)
+            obj["components_now"] = unique
+        rows = obj.get("components")
+        if isinstance(rows, list) and all(isinstance(r, dict) for r in rows):
+            seen, unique_rows = set(), []
+            for row in rows:
+                key = (str(row.get("name", "")), str(row.get("class", "")))
+                if key in seen:
+                    continue
+                seen.add(key)
+                unique_rows.append(row)
+            changed = changed or len(unique_rows) != len(rows)
+            obj["components"] = unique_rows
+        if changed:
+            lines[i] = json.dumps(obj, ensure_ascii=False)
+            return "\n".join(lines)
+        return text
+    return text
 
 
 def _with_auto_install(result: str) -> str:

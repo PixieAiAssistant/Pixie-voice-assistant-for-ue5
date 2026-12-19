@@ -291,6 +291,14 @@ def tool_resources(name: str, args: dict | None) -> list[str]:
         return []
     if name in _EDITOR_TOOLS:
         return [] if action == "history" else [EDITOR]
+    if name == "ue_import":
+        dest = str(args.get("destination") or "/Game/Pixie/Imported").strip()
+        return [asset_key(dest)]
+    if name in ("generate_texture", "generate_sound", "generate_image", "blender"):
+        dest = str(args.get("import_to") or "").strip()
+        return [asset_key(dest)] if dest else []
+    if name == "unreal_mcp":
+        return [EDITOR] if action == "call" else []
     if name == "ue_save_level" and truthy(args.get("save_all")):
         return [EDITOR]  # saves every modified package, including assets a background task is editing
     if name == "ue_play":

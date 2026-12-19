@@ -30,6 +30,10 @@ class Plan:
     graph: str = "EventGraph"
     needs_component: str = ""                    # template needs this existing component (checked first)
     applied: dict = field(default_factory=dict)  # the values actually used (echoed in the reply)
+    # A variable only this template adds: when the Blueprint already has it, the template's logic is there and a second
+    # apply would add a second copy of the events. Then only the `tunable` variables (name -> new default) are updated.
+    signature: str = ""
+    tunable: dict = field(default_factory=dict)
 
 
 def _num(args: dict, key: str, default: float) -> float:
@@ -51,7 +55,11 @@ def _str(args: dict, key: str, default: str = "") -> str:
 _PARAM_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
     "fall_damage": {
         "min_height_m": ("min_height_m", "min_height", "height_m", "height", "высота", "высота_м"),
-        "damage_per_meter": ("damage_per_meter", "damage", "per_meter", "damage_per_m", "урон"),
+        "damage_per_meter": ("damage_per_meter", "damage", "per_meter", "damage_per_m", "урон", "урон_за_метр"),
+        # 'если падает больше двух метров, отнимай десять' = a FIXED amount (UE 5.5 run B3.3: flat_damage was refused,
+        # the model then added an unconnected FlatFallDamage and set the per-metre damage to 0 — the fall did nothing).
+        "flat_damage": ("flat_damage", "flat", "fixed_damage", "damage_flat", "flat_amount", "фиксированный_урон",
+                        "ровно", "фикс"),
         "damage_mode": ("damage_mode", "mode", "режим"),
         "health_variable": ("health_variable", "health_var", "health", "переменная_здоровья"),
         "max_health": ("max_health", "max_hp", "hp", "здоровье"),
@@ -207,21 +215,34 @@ def link(a, b) -> dict:
 # Templates
 # ---------------------------------------------------------------------------
 
+def _fall_amount_text(per_m: float, flat: float) -> str:
+    if flat and per_m:
+        return f"{flat:g} HP plus {per_m:g} HP per metre of the fall"
+    if flat:
+        return f"exactly {flat:g} HP (a fixed amount, whatever the height)"
+    return f"{per_m:g} HP per metre of the fall"
+
+
 def fall_damage(args: dict) -> Plan:
-    """Character takes damage after falling from a height: N metres → N × damage_per_meter HP."""
+    """Character takes damage after falling from a height: flat_damage + metres × damage_per_meter HP."""
     min_m = max(0.0, _num(args, "min_height_m", 3))
-    per_m = max(0.0, _num(args, "damage_per_meter", 1))
+    flat = max(0.0, _num(args, "flat_damage", 0))
+    # A fixed amount alone means no per-metre part (unless both were asked).
+    per_m = max(0.0, _num(args, "damage_per_meter", 0 if flat and "damage_per_meter" not in args else 1))
     mode = _str(args, "damage_mode", "health").lower()
     health = _str(args, "health_variable", "Health")
     plan = Plan(
-        title=(f"when the character lands after falling at least {min_m:g} m, it loses {per_m:g} HP per metre of the fall "
+        title=(f"when the character lands after falling at least {min_m:g} m, it loses {_fall_amount_text(per_m, flat)} "
                + ("(sent as Apply Damage, so Event AnyDamage handles it)" if mode == "apply_damage"
                   else f"(subtracted from the {health} variable, never below 0)")),
         variables=[
             _var("FallStartZ", "float", 0, "Fall Damage", False),
             _var("MinFallHeight", "float", round(min_m * 100, 3), "Fall Damage"),
             _var("FallDamagePerMeter", "float", per_m, "Fall Damage"),
+            _var("FallDamageFlat", "float", flat, "Fall Damage"),
         ],
+        signature="FallStartZ",
+        tunable={"MinFallHeight": round(min_m * 100, 3), "FallDamagePerMeter": per_m, "FallDamageFlat": flat},
     )
     if mode != "apply_damage":
         plan.variables.append(_var(health, "float", _num(args, "max_health", 100), "Health"))
@@ -248,11 +269,15 @@ def fall_damage(args: dict) -> Plan:
         add("br2", "branch", (840, 600)),
         add("meters", "call_function", (780, 1080), function=M + "Divide_DoubleDouble", pins={"B": 100}),
         add("gdpm", "variable_get", (780, 1240), variable="FallDamagePerMeter"),
-        add("dmg", "call_function", (1040, 1080), function=M + "Multiply_DoubleDouble"),
+        add("perm", "call_function", (1040, 1080), function=M + "Multiply_DoubleDouble"),
+        add("gflat", "variable_get", (1040, 1240), variable="FallDamageFlat"),
+        # damage = FallDamageFlat + metres × FallDamagePerMeter (one formula for both kinds of request)
+        add("dmg", "call_function", (1300, 1240), function=M + "Add_DoubleDouble"),
         link("ld.then", "br2.execute"),
         link("loc2.ReturnValue", "bv2.InVec"), link("gz.FallStartZ", "drop.A"), link("bv2.Z", "drop.B"),
         link("drop.ReturnValue", "ge.A"), link("gmin.MinFallHeight", "ge.B"), link("ge.ReturnValue", "br2.Condition"),
-        link("drop.ReturnValue", "meters.A"), link("meters.ReturnValue", "dmg.A"), link("gdpm.FallDamagePerMeter", "dmg.B"),
+        link("drop.ReturnValue", "meters.A"), link("meters.ReturnValue", "perm.A"), link("gdpm.FallDamagePerMeter", "perm.B"),
+        link("perm.ReturnValue", "dmg.A"), link("gflat.FallDamageFlat", "dmg.B"),
     ]
     if mode == "apply_damage":
         ops += [
@@ -274,7 +299,7 @@ def fall_damage(args: dict) -> Plan:
     if str(args.get("print_debug", True)).strip().lower() not in ("false", "0", "no", "off"):
         ops += [add("pr", "call_function", (1600, 600), function="KismetSystemLibrary.PrintString",
                     pins={"InString": "Fall damage!"}), link(last, "pr.execute")]
-    plan.applied = {"min_height_m": min_m, "damage_per_meter": per_m, "damage_mode": mode}
+    plan.applied = {"min_height_m": min_m, "damage_per_meter": per_m, "flat_damage": flat, "damage_mode": mode}
     plan.ops = ops
     return plan
 
@@ -340,7 +365,8 @@ def rotator(args: dict) -> Plan:
     axis = _str(args, "axis", "yaw").lower()
     pin = {"yaw": "Yaw", "pitch": "Pitch", "roll": "Roll"}.get(axis, "Yaw")
     plan = Plan(title=f"the actor rotates around its {pin} axis at {speed:g}°/s (RotationSpeed is editable per instance)",
-                variables=[_var("RotationSpeed", "float", speed, "Rotation")])
+                variables=[_var("RotationSpeed", "float", speed, "Rotation")],
+                signature="RotationSpeed", tunable={"RotationSpeed": speed})
     plan.applied = {"speed_deg_per_sec": speed, "axis": pin.lower()}
     plan.ops = [
         add("tk", "event", (0, 0), event="Tick"),
@@ -423,6 +449,61 @@ def list_templates() -> str:
     return "✅ Blueprint templates:\n" + "\n".join(lines)
 
 
+_TUNE_PARAMS: dict[str, dict[str, tuple[str, ...]]] = {
+    "fall_damage": {"MinFallHeight": ("min_height_m",),
+                    "FallDamagePerMeter": ("damage_per_meter", "flat_damage"),
+                    "FallDamageFlat": ("flat_damage", "damage_per_meter")},
+    "rotator": {"RotationSpeed": ("speed_deg_per_sec",)},
+}
+
+
+def _update_applied(name: str, bp: str, plan: Plan, params: dict, existing_vars: set, renamed: dict,
+                    tools: Any) -> str:
+    """The template's logic is already in the Blueprint: change the values its graph reads instead of adding a second
+    copy of the events (UE 5.5 run B3.3/B3.5: 'не десять, а двадцать' ended in an unconnected variable)."""
+    # Only the values the request is about: a param left out must keep the value set earlier (min height 2 m must not
+    # fall back to the default 3 m when the user only changes the damage). One kind of damage alone zeroes the other.
+    triggers = _TUNE_PARAMS.get(name, {})
+    wanted = {v: val for v, val in plan.tunable.items()
+              if any(p in params for p in triggers.get(v, ())) or not triggers}
+    if not wanted:
+        return (f"❌ Template '{name}' is already applied to {bp} and no value to change was given (nothing was "
+                f"changed). Values it reads: {', '.join(plan.tunable)}.")
+    missing = [v for v in wanted if v.lower() not in existing_vars]
+    changed = {v: val for v, val in wanted.items() if v.lower() in existing_vars}
+    plan.tunable = wanted
+    needed_missing = [v for v in missing if plan.tunable[v]]
+    if needed_missing:
+        return (f"❌ Template '{name}' is already applied to {bp}, but by an older Pixie whose graph has no "
+                f"{', '.join(needed_missing)} — that value cannot be set without editing the graph (nothing was "
+                "changed). Tell the user; to do it, read the graph (ue_bp_graph_read) and add the node with "
+                "ue_bp_graph_edit, or remove the old logic first.")
+    done, failed = [], []
+    for var, value in changed.items():
+        res = tools.ue_bp_variables({"blueprint_path": bp, "action": "update", "name": var, "default": value})
+        (failed if _failed(res) else done).append(f"{var}={value:g}" if isinstance(value, (int, float)) else var)
+    if failed:
+        return (f"⚠️ Template '{name}' is already applied to {bp}; updated {', '.join(done) or 'nothing'}, but could NOT "
+                f"set {', '.join(failed)}. Say which value is still the old one.")
+    note = ""
+    if name == "rotator" and "axis" in params:
+        note = " The rotation axis stays as it was applied before (only the speed is a value)."
+    if renamed:
+        note += " Understood: " + ", ".join(f"{k} -> {v}" for k, v in renamed.items()) + "."
+    return (f"✅ Template '{name}' was already applied to {bp}, so its existing logic was UPDATED (no second copy): "
+            f"{', '.join(done)} (other values unchanged).{_tune_meaning(name, wanted)}{note} "
+            "Compile the Blueprint (ue_compile_blueprint) before testing.")
+
+
+def _tune_meaning(name: str, values: dict) -> str:
+    if name == "fall_damage" and ("FallDamageFlat" in values or "FallDamagePerMeter" in values):
+        return " A fall now costs " + _fall_amount_text(float(values.get("FallDamagePerMeter", 0)),
+                                                       float(values.get("FallDamageFlat", 0))) + "."
+    if name == "fall_damage" and "MinFallHeight" in values:
+        return f" Damage starts from a fall of {float(values['MinFallHeight']) / 100:g} m."
+    return ""
+
+
 @licensing.requires_pro("UE Blueprint tools")
 def ue_bp_template(args: dict, tools: Any = None) -> str:
     """tools: the module with ue_bp_* functions (ue_blueprint_tools); injectable for tests."""
@@ -463,6 +544,9 @@ def ue_bp_template(args: dict, tools: Any = None) -> str:
         return "❌ " + tools.PLUGIN_MISSING
     existing_vars = {str(v.get("name", "")).lower() for v in info.get("variables") or [] if isinstance(v, dict)}
     existing_comps = [str(c.get("name", "")) for c in info.get("components") or [] if isinstance(c, dict)]
+
+    if plan.signature and plan.signature.lower() in existing_vars:
+        return _update_applied(name, bp, plan, clean_params, existing_vars, renamed, tools)
 
     ops = plan.ops
     if plan.needs_component:

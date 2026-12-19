@@ -624,71 +624,70 @@ else:
     _output(info)
 """
 
-SELECT_ACTORS_SCRIPT = r"""
-def _find(identifier):
-    ident = (identifier or "").lower().strip()
-    subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-    for actor in subsystem.get_all_level_actors():
-        name = actor.get_name().lower()
-        try:
-            label = actor.get_actor_label().lower()
-        except Exception:
-            label = ""
-        if ident == name or ident == label or ident in name or ident in label:
-            return actor
-    return None
+# Select / focus resolve names like every other actor tool: an exact name/label first, a partial one only when it is
+# unique. The old private _find took the first substring hit in level order, so 'Cube,Sphere' selected the template's
+# SM_ChamferCube2 and SkyAtmosphere (UE 5.5 run A1.4), and the reply showed internal names, hiding the swap.
+_PICK_ACTORS = r"""
+def _pixie_pick_actors(identifiers):
+    targets, missing, ambiguous = [], [], {}
+    for ident in (identifiers or []):
+        _amb = _pixie_ambiguous(ident)
+        if _amb:
+            ambiguous[ident] = list(_amb)[:8]
+            continue
+        _a = _find_actor(ident)
+        if _a is None:
+            missing.append(ident)
+        elif all(_a is not t for t in targets):
+            targets.append(_a)
+    return targets, missing, ambiguous
 
-targets = []
-missing = []
-for ident in (identifiers or []):
-    actor = _find(ident)
-    if actor:
-        targets.append(actor)
-    else:
-        missing.append(ident)
+def _pixie_actor_rows(actors):
+    return [{"label": _safe_label(a) or a.get_name(), "name": a.get_name(), "class": a.get_class().get_name()}
+            for a in actors]
 
-subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-subsystem.set_selected_level_actors(targets)
-
-_output({
-    "selected": [a.get_name() for a in targets],
-    "missing": missing,
-    "count": len(targets),
-})
+def _pixie_pick_report(res, missing, ambiguous):
+    if missing:
+        res["missing"] = missing
+    if ambiguous:
+        res["ambiguous"] = ambiguous
+        res["warning"] = ("these names match several actors, so they were NOT selected: "
+                          + "; ".join("'%s' -> %s" % (k, ", ".join(v)) for k, v in ambiguous.items())
+                          + ". Use the exact label (ask the user which one if unsure).")
+    elif missing:
+        res["warning"] = "not found (nothing selected for them): " + ", ".join(missing)
+    return res
 """
 
-FOCUS_ACTORS_SCRIPT = r"""
-def _find(identifier):
-    ident = (identifier or "").lower().strip()
-    subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-    for actor in subsystem.get_all_level_actors():
-        name = actor.get_name().lower()
-        try:
-            label = actor.get_actor_label().lower()
-        except Exception:
-            label = ""
-        if ident == name or ident == label or ident in name or ident in label:
-            return actor
-    return None
-
-targets = []
-for ident in (identifiers or []):
-    actor = _find(ident)
-    if actor:
-        targets.append(actor)
-
+SELECT_ACTORS_SCRIPT = _PICK_ACTORS + r"""
+targets, missing, ambiguous = _pixie_pick_actors(identifiers)
 if not targets:
-    _output({"error": "No actor found", "requested": list(identifiers or [])})
+    _out = {"error": "No actor selected: " + ("the names are ambiguous" if ambiguous else "no actor with these names"),
+            "requested": list(identifiers or [])}
+    if ambiguous:
+        _out["ambiguous"] = ambiguous
+    if missing:
+        _out["missing"] = missing
+    _output(_out)
 else:
-    subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-    subsystem.set_selected_level_actors(targets)
+    unreal.get_editor_subsystem(unreal.EditorActorSubsystem).set_selected_level_actors(targets)
+    _output(_pixie_pick_report({"selected": _pixie_actor_rows(targets), "count": len(targets)}, missing, ambiguous))
+"""
+
+FOCUS_ACTORS_SCRIPT = _PICK_ACTORS + r"""
+targets, missing, ambiguous = _pixie_pick_actors(identifiers)
+if not targets:
+    _out = {"error": "No actor found to focus: " + ("the names are ambiguous" if ambiguous else "no actor with these names"),
+            "requested": list(identifiers or [])}
+    if ambiguous:
+        _out["ambiguous"] = ambiguous
+    _output(_out)
+else:
+    unreal.get_editor_subsystem(unreal.EditorActorSubsystem).set_selected_level_actors(targets)
     world = _get_editor_world()
     if world:
         unreal.SystemLibrary.execute_console_command(world, "FOCUS SELECTED")
-    _output({
-        "focused": [a.get_name() for a in targets],
-        "count": len(targets),
-    })
+    _output(_pixie_pick_report({"focused": _pixie_actor_rows(targets), "count": len(targets)}, missing, ambiguous))
 """
 
 SET_PROPERTY_SCRIPT = r"""
@@ -705,6 +704,13 @@ def _prop_key(name):
     # 'RelativeScale3D' / 'relative_scale3d' / 'Relative Location' -> one key. The old check compared
     # 'relativescale3d' with 'relative_scale3d', so a transform prop never routed to the root component.
     return _normalize_prop_name(str(name or "").strip()).lower().replace("_", "").replace(" ", "")
+
+def _pixie_real_prop(obj, prop):
+    try:
+        _resolve_prop_name(obj, _normalize_prop_name(prop))
+        return True
+    except Exception:
+        return False
 
 def _try_set(obj, obj_name, prop_name, val):
     try:
@@ -824,7 +830,22 @@ else:
                              " (for rotation/location of the object use ue_teleport_actor)",
                 }
         else:
-            result = _try_set(target, target_display, prop, value)
+            result = {"ok": False, "error": "no property"}
+            if target == actor and not _pixie_real_prop(actor, prop) and not _pixie_pseudo_kind(actor, prop):
+                # The actor has no such UPROPERTY, a component does: LightColor of a PointLight lives on its
+                # LightComponent, while the actor only has a set_light_color(FLinearColor) function that clamped
+                # [255,200,100] to white and still reported ✅ (UE 5.5 run A1.3/A2.1/A2.5, reproduced on 5.8).
+                for comp, display in _sort_components(_list_components(actor)):
+                    if not _pixie_real_prop(comp, prop):
+                        continue
+                    result2 = _try_set(comp, display or comp.get_name(), prop, value)
+                    if result2["ok"]:
+                        result = result2
+                        result["auto_routed"] = True
+                        break
+                    result = result2
+            if not result["ok"] and "no property" in str(result.get("error", "")):
+                result = _try_set(target, target_display, prop, value)
             if not result["ok"] and target == actor:
                 for comp, display in _sort_components(_list_components(actor)):
                     result2 = _try_set(comp, display or comp.get_name(), prop, value)

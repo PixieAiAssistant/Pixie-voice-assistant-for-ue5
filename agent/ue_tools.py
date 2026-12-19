@@ -592,6 +592,24 @@ def _pixie_placed_location(actor, target, placement, gap):
         _cz = _base + _ae.z
     return unreal.Vector(_cx - _off[0], _cy - _off[1], _cz - _off[2])
 
+def _pixie_explicit_z(placed, placement, loc):
+    # Beside a target the height came from the floor under the new spot, and a z the user asked for («рядом, но на
+    # высоте 300») was silently dropped (UE 5.5 run A3.4, reproduced: z stayed 50). A given z that is HIGHER than the
+    # floor height wins: the actor floats there on purpose. Lower ones would sink it into the floor: ignored.
+    _p = (placement or "above").strip().lower()
+    if placed is None or not loc or len(loc) < 3 or _p in ("above", "on_top", "on", "top", "над", "сверху",
+                                                          "below", "under", "под", "снизу"):
+        return placed, None
+    try:
+        _z = float(loc[2])
+    except (TypeError, ValueError):
+        return placed, None
+    if _z <= placed.z + 0.5:
+        return placed, None
+    return (unreal.Vector(placed.x, placed.y, _z),
+            f"z={_z:g} from location was kept (the floor beside the target is at z={placed.z:g}): it hangs in the air "
+            "there on purpose")
+
 def _pixie_unique_label(actor, wanted):
     # (label, renamed_from): keeps labels unique so a later call by label never hits an ambiguity (Floor vs Floor).
     wanted = str(wanted or "").strip()
@@ -747,6 +765,9 @@ else:
                                          f"is the pre-existing actor (leave it alone unless the user meant it)")
             if _target is not None:
                 _placed = _pixie_placed_location(actor, _target, placement, float(gap))
+                _placed, _z_note = _pixie_explicit_z(_placed, placement, loc)
+                if _z_note:
+                    _result["z_note"] = _z_note
                 if _placed is not None:
                     actor.set_actor_location(_placed, False, True)
                     new_loc = _placed
@@ -770,6 +791,23 @@ else:
                     _result["warning"] = ("Floor check skipped: " + _snap_info.get("refused", "no surface found") +
                                           ". The actor was left at the given location — tell the user if it is not "
                                           "standing where they wanted or move it with ue_teleport_actor.")
+            try:
+                # Two identical actors in one spot look like one, and the model reported «a character» while two
+                # stood there (UE 5.5 run A2.1: a second spawn after a set_property in between was not deduped).
+                _here = actor.get_actor_location()
+                _twins = []
+                for _o in _eas().get_all_level_actors():
+                    if _o is actor or _o.get_class() != actor.get_class():
+                        continue
+                    _ol = _o.get_actor_location()
+                    if abs(_ol.x - _here.x) < 1.0 and abs(_ol.y - _here.y) < 1.0 and abs(_ol.z - _here.z) < 1.0:
+                        _twins.append(_safe_label(_o) or _o.get_name())
+                if _twins:
+                    _result["warning_overlap"] = ("an actor of the same class already stands EXACTLY here: " + ", ".join(_twins[:3])
+                                                  + ". If the user wanted one, delete this new one (or move it apart); "
+                                                  "otherwise say there are now two in the same spot.")
+            except Exception:
+                pass
             try:
                 _skel = list(actor.get_components_by_class(unreal.SkeletalMeshComponent))
                 if len(_skel) > 1 and any(c.get_editor_property("only_owner_see") for c in _skel):
@@ -1525,6 +1563,9 @@ else:
         actor.root_component.modify()
     if _target is not None:
         _placed = _pixie_placed_location(actor, _target, placement, float(gap))
+        _placed, _z_note = _pixie_explicit_z(_placed, placement, loc)
+        if _z_note:
+            result["z_note"] = _z_note
         if _placed is None:
             result["location_error"] = "placement must be above, below, left, right, front or behind"
         else:
@@ -1758,10 +1799,25 @@ else:
                 if _meshes:
                     res["warning"] = ("It does NOT cut the mesh actor(s) " + ", ".join(_meshes[:6]) + " that overlap it "
                                       "(a subtractive brush cuts only BSP brushes).")
-            elif _meshes:
-                res["warning"] = ("A subtractive BSP brush only cuts BSP brushes: the overlapping mesh actor(s) "
-                                  + ", ".join(_meshes[:6]) + " are NOT cut, there is no opening in them. Build the wall "
-                                  "from parts (two columns + a lintel) or as a BSP brush (ue_add_brush additive), then cut it.")
+            elif _cuts is not None and _brush is not None:
+                # Nothing to cut: the invisible brush was left on the level and reported as created, so the model
+                # told the user about a doorway that did not exist (UE 5.5 run C1.2). Remove it and say why.
+                try:
+                    _eas().destroy_actor(_brush)
+                    _gone = True
+                except Exception:
+                    _gone = False
+                if _meshes:
+                    _why = ("a subtractive BSP brush only cuts BSP brushes, and the actor(s) " + ", ".join(_meshes[:6])
+                            + " here are meshes: no opening would appear in them")
+                    _fix = ("Build the wall from parts (two columns + a lintel above the doorway), or build it as a BSP "
+                            "brush (ue_add_brush additive) and cut that.")
+                else:
+                    _why = "no BSP brush overlaps this place, so there is nothing to cut"
+                    _fix = ("A doorway needs a wall first: add the wall as a BSP brush (ue_add_brush brush_type=additive), "
+                            "then cut it with a subtractive brush inside it.")
+                res = {"error": ("Nothing created: " + _why + ". " + ("The subtractive brush was removed again. " if _gone
+                                 else "") + _fix)}
             else:
                 res["warning"] = ("A subtractive BSP brush only cuts BSP brushes, and no BSP brush overlaps it here: it "
                                   "cuts nothing yet. Move it into a BSP wall (ue_add_brush additive) to make the opening.")

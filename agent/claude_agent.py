@@ -726,7 +726,13 @@ SHELL_TOOLS = ("Bash", "PowerShell", "BashOutput", "KillShell", "KillBash")
 
 def system_text(language: str, job_id: Any = "N", direct: bool = False) -> str:
     rule = (FINAL_DIRECT if direct else FINAL_SPOKEN).format(language=language)
-    return SYSTEM_APPEND.format(final_rule=rule).replace("Claude task #N", f"Claude task #{job_id}")
+    text = SYSTEM_APPEND.format(final_rule=rule).replace("Claude task #N", f"Claude task #{job_id}")
+    try:
+        import content_tools
+        extra = content_tools.brain_prompt_current()
+    except Exception:
+        extra = ""
+    return text + ("\n" + extra if extra else "")
 
 
 def build_prompt(task: str, context: dict[str, Any]) -> str:

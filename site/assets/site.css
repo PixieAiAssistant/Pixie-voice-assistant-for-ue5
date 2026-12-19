@@ -217,46 +217,7 @@ h3 { font-size: 1.02rem; font-weight: 600; letter-spacing: -0.01em; }
 .tile p { color: var(--dim); font-size: 0.88rem; }
 .viz { height: 92px; border-radius: 12px; background: linear-gradient(180deg, var(--bg-2), #0d0d10); border: 1px solid var(--line);
        position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; gap: 6px; }
-.v-voice i { width: 5px; height: 14px; border-radius: 3px; background: var(--green); animation: wave 1.1s ease-in-out infinite; }
-.v-voice i:nth-child(2) { animation-delay: .1s } .v-voice i:nth-child(3) { animation-delay: .2s } .v-voice i:nth-child(4) { animation-delay: .3s }
-.v-voice i:nth-child(5) { animation-delay: .4s } .v-voice i:nth-child(6) { animation-delay: .5s } .v-voice i:nth-child(7) { animation-delay: .6s }
-@keyframes wave { 50% { height: 46px; background: var(--violet); } }
-.v-spawn b { width: 26px; height: 26px; border-radius: 6px; background: linear-gradient(135deg, #8b89ff, #4d4bc9); opacity: 0;
-             transform: translateY(-30px) scale(.6); animation: drop 3.6s cubic-bezier(.3, 1.4, .5, 1) infinite; margin-top: 30px; }
-.v-spawn b:nth-child(2) { animation-delay: .35s; background: linear-gradient(135deg, #ffd27a, #e08a2a); }
-.v-spawn b:nth-child(3) { animation-delay: .7s; background: linear-gradient(135deg, #6ee7a0, #229955); }
-@keyframes drop { 0% { opacity: 0; transform: translateY(-30px) scale(.6); } 18%, 80% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
-.v-graph span { position: absolute; width: 44px; height: 26px; border-radius: 6px; background: #22222a; border: 1px solid #3a3a44; }
-.v-graph span::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 7px; border-radius: 5px 5px 0 0; background: #5e5ce6; }
-.v-graph .n1 { left: 14%; top: 18%; } .v-graph .n2 { left: 14%; top: 58%; } .v-graph .n3 { right: 14%; top: 38%; }
-.v-graph .n3::before { background: #30a46c; }
-.v-graph svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.v-graph path { fill: none; stroke: #ebebf0; stroke-width: 2; stroke-dasharray: 120; stroke-dashoffset: 120; animation: wire 3.2s ease-in-out infinite; }
-.v-graph .w2 { animation-delay: .6s; stroke: var(--violet); }
-@keyframes wire { 40%, 85% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: -120; } }
-.v-mat span { width: 58px; height: 58px; border-radius: 50%; animation: mat 6s ease-in-out infinite;
-              background: radial-gradient(circle at 32% 30%, #ffffff 0, #c9c9d2 12%, #6d6d78 55%, #1d1d22 100%); }
-@keyframes mat { 33% { background: radial-gradient(circle at 32% 30%, #ffe3c4 0, #b5652a 18%, #5a2a10 60%, #1d0f08 100%); }
-                 66% { background: radial-gradient(circle at 32% 30%, #e7f7ff 0, #4fc3f7 20%, #145e86 60%, #08202d 100%); } }
-.v-keys kbd { font: 600 0.75rem var(--sans); color: #ebebf0; background: #22222a; border: 1px solid #3a3a44; border-bottom-width: 3px;
-              border-radius: 7px; padding: 7px 10px; animation: key 2.4s ease-in-out infinite; }
-.v-keys kbd.wide { padding: 7px 26px; animation-delay: .8s; } .v-keys kbd:last-child { animation-delay: 1.6s; }
-@keyframes key { 0%, 20%, 100% { transform: none; border-bottom-width: 3px; } 10% { transform: translateY(2px); border-bottom-width: 1px; background: #4846be; } }
-.v-undo svg { width: 46px; height: 46px; fill: none; stroke: var(--violet); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
-              animation: rewind 2.8s ease-in-out infinite; }
-@keyframes rewind { 0%, 60%, 100% { transform: rotate(0); } 30% { transform: rotate(-200deg); } }
-.v-log { flex-direction: column; align-items: stretch; justify-content: center; padding: 0 12px; gap: 4px; }
-.v-log span { font: 0.66rem var(--mono); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.v-log span:first-child { color: #ff8a80; }
-.v-log .hl { color: var(--green); animation: blink 3s ease-in-out infinite; }
-@keyframes blink { 0%, 30% { opacity: 0; } 45%, 100% { opacity: 1; } }
-.v-win span { position: absolute; width: 70px; height: 46px; border-radius: 7px; background: #1d1d23; border: 1px solid #3a3a44; }
-.v-win span::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 9px; background: #2a2a33; border-radius: 6px 6px 0 0; }
-.v-win span:nth-child(1) { animation: win1 4.5s ease-in-out infinite; } .v-win span:nth-child(2) { animation: win2 4.5s ease-in-out infinite; }
-.v-win span:nth-child(3) { animation: win3 4.5s ease-in-out infinite; }
-@keyframes win1 { 0%, 100% { transform: translate(-40px, -6px); z-index: 3; border-color: var(--violet); } 33% { transform: translate(0, 6px); z-index: 1; border-color: #3a3a44; } 66% { transform: translate(40px, -6px); z-index: 2; } }
-@keyframes win2 { 0%, 100% { transform: translate(0, 6px); z-index: 1; } 33% { transform: translate(40px, -6px); z-index: 3; border-color: var(--violet); } 66% { transform: translate(-40px, -6px); z-index: 2; border-color: #3a3a44; } }
-@keyframes win3 { 0%, 100% { transform: translate(40px, -6px); z-index: 2; } 33% { transform: translate(-40px, -6px); z-index: 1; } 66% { transform: translate(0, 6px); z-index: 3; border-color: var(--violet); } }
+.viz .sc { position: absolute; inset: 0; width: 100%; height: 100%; font-family: var(--sans); }
 
 /* ---- second brain additions ---- */
 .window .you small.from { display: block; color: var(--violet); font-size: 0.66rem; font-weight: 600; text-transform: uppercase;
@@ -328,7 +289,7 @@ footer a:hover { color: var(--text); }
 /* ---- reveal on scroll ---- */
 .js .rv { opacity: 0; transform: translateY(14px); transition: opacity .7s cubic-bezier(.16, 1, .3, 1), transform .7s cubic-bezier(.16, 1, .3, 1); }
 .js .rv.in { opacity: 1; transform: none; }
-@media (prefers-reduced-motion: reduce) { .js .rv { opacity: 1; transform: none; transition: none; } .dot, .lamp, .viz *, .pixie-meanwhile i { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .js .rv { opacity: 1; transform: none; transition: none; } .dot, .lamp, .pixie-meanwhile i { animation: none !important; } }
 
 /* ---- simple pages (privacy, terms, promo, success) ---- */
 .page { max-width: 720px; margin: 0 auto; padding: 64px 24px 96px; }

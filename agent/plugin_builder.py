@@ -2,7 +2,7 @@
 
 Why: an editor plugin is a DLL compiled against one engine version AND one engine BuildId (Unreal's module manager
 skips a module whose UnrealEditor.modules BuildId differs from the engine's), and building it needs that engine. Every
-supported UE 5 version (5.0 – 5.9) ships a prebuilt package; this module compiles the same version-independent source
+supported UE 5 version (5.5 – 5.9) ships a prebuilt package; this module compiles the same version-independent source
 (all API differences sit behind PIXIE_UE_AT_LEAST in PixieCommon.h) on the user's PC for a hotfix / source build of
 that version whose BuildId does not match the shipped DLL, for a version without a shipped package yet, or for a newer
 engine before its package is added — with the engine the user already has and their Visual Studio, the same

@@ -2,6 +2,56 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.9.0
+
+The second brain makes game content, two new second brains, the UE 5.9 Unreal MCP set up by itself, and support narrowed to UE 5.5 – 5.9.
+
+* **Assets from the second brain (and by voice), free and without keys:**
+  * `generate_texture`: seamless procedural textures (bricks, tiles, planks, wood, marble, rock, sand, dirt, grass, snow, lava, water, rust, metal, clouds, hexagons, checker, stripes, dots, gradient, noise) with a matching normal map (DirectX) and roughness map, up to 2048 px.
+  * `generate_sound`: 20 game sounds as WAV (UI clicks, coin, jump, power-up, laser, hit, explosion, footstep, door, alarm, and loopable wind, rain, fire, engine).
+  * `ue_import`: imports PNG/TGA/JPG/EXR, WAV/OGG and FBX/OBJ/GLB/GLTF into /Game with the right settings (normal maps as TC_Normalmap and linear, roughness/AO as masks) and can build a material from a texture set. Works on every supported engine through UE's own Python import API, no plugin rebuild.
+  * `blender`: if Blender is installed, the second brain writes a bpy script, Pixie runs Blender headless and imports the model. Blender is never downloaded by Pixie.
+  * `generate_image`: pictures from a prompt through Google image models. Off by default (switch on the home screen), because Google bills image models even on a free key.
+  * The second brain's prompt says when to use which: procedural tools first, its own Python script for anything custom, Blender for 3D, Google only when switched on.
+* **Codex and Gemini CLI as second brains.** Next to Claude Code and OpenRouter: Codex on the user's ChatGPT subscription, Gemini CLI on a Google account. Install and sign-in buttons on the home screen, API keys are removed from their environment so they use the subscription, live progress in the second-brain window, follow-up messages continue the same session.
+* **UE 5.9 Unreal MCP, set up by itself.** When a 5.9 project is picked, Pixie turns on the engine's MCP server for that project (`bAutoStartServer` in the project's own editor settings; nothing else in the file changes). If the editor is already open, Pixie starts the server in it. Every second brain gets the `unreal_mcp` tool: UMG, Niagara, Sequencer, PCG, MetaSound, StateTree and the other engine toolsets (111 in 5.9.0). Shell, file system, MCP client and plugin toolsets are refused, so they cannot bypass Pixie's permission settings. While the editor is busy (loading, compiling shaders), calls wait instead of failing.
+* **Unreal Engine 5.5 – 5.9.** Notes and prebuilt PixieBridge packages for 5.0 – 5.4 are removed.
+* **Site:** the eight "What Pixie does" tiles are now small animated scenes (voice, level, Blueprint, materials, controls, undo, log, PC) instead of abstract shapes.
+
+## 1.8.6
+
+Fixes from the UE 5.5 stress run of 1.8.5. Every tool defect in it was first reproduced in a live UE 5.8.4 editor (7 of 8 new live tests failed before the fix) and is fixed in the shared code, so all engines 5.0 – 5.9 get it.
+
+* **«Закрой всё, что мы открывали» no longer closes your own windows.** `open_app` of a program that was already running (for example «открой анрил» with the editor open) only brings its window to the front, and that window is now marked as the user's: `close_opened` leaves it open and says so. Before, it closed the user's Unreal Editor.
+* **Programs open as programs, not websites.**
+  * If Windows' app list (Get-StartApps) times out or is blocked, Pixie now reads the Start-menu folders, so installed programs are not reported as «not installed» and sent to the browser. A failed scan is retried after a minute.
+  * Websites installed as browser «apps» (Chrome/Edge PWAs) lose to the real desktop program of the same name, and are labelled as web apps when they open.
+  * `open_url` to the start page of a site whose desktop program is installed (Telegram, Discord, Spotify, WhatsApp, Teams, Zoom, Slack, Notion, Figma, Claude, ChatGPT, the Steam store) opens the program. `web_version=true` asks for the site.
+* **Undo:**
+  * After a command that changed nothing (the value was already set), «отмени последнее» no longer fails with «another edit (Pixie #27 …)», which was Pixie's own earlier step. It says nothing needed rolling back and that the earlier command is still in place.
+  * Pixie's own failed steps are stepped over like selection clicks.
+  * Undo of a command that also deleted an asset refuses to restore key bindings to the deleted Input Action (before, it left `Q → IA_Dash` pointing at nothing). In other cases it says the deleted assets are not restored.
+* **Selecting and focusing by name prefers exact names.** «Cube», «Sphere» picked SM_ChamferCube2 and SkyAtmosphere. The result now shows labels and classes, and lists names that were missing or ambiguous.
+* **Light colour on a light actor is applied for real.** `LightColor` on a PointLight went to the actor's `set_light_color` function, which clamped `[255,200,100]` to white and still said ✅. A property the actor lacks now goes to the component that has it. Function-backed setters convert lists to LinearColor (sRGB 0–255 like the colour picker), Color, Vector or Rotator, and refuse when Unreal keeps another value.
+* **Fall damage:**
+  * The template accepts `flat_damage` («отнимай ровно 10»), which is wired into the graph.
+  * Applying it again to a Blueprint that has it updates its values instead of failing or adding a second copy.
+  * An old graph without the flat input is refused honestly.
+  * The prompt requires reading the graph before saying a logic change works, and says that a value no node reads changes nothing.
+* **Blueprint component lists have no duplicates.** `components_now` listed every component twice right after a change, and the model added and removed «duplicates» that did not exist.
+* **A subtractive brush with nothing to cut is not left behind.** It is removed again, and the result says how to make a doorway: a BSP wall, or a wall built from parts.
+* **«Рядом, но выше».** With `relative_to` + left/right/front/behind, a given `location` z higher than the floor is kept (`z_note`). Before, it was silently dropped.
+* **Glass, ice, transparency.** New `ue_material_edit` op `set_material` sets `blend_mode` (translucent, masked, additive…), `shading_model`, `two_sided` and `opacity_mask_clip_value`. Edit and read report the material settings. Wiring Opacity on an Opaque material is flagged as having no effect.
+* **Two identical actors in one spot** are flagged when spawned (`warning_overlap`).
+* **Files and folders:**
+  * When a folder is not found, the hint lists similar existing folders in Desktop, Documents, Downloads and OneDrive. «piki test» matches «pixie_test», and the prompt says to ask «нашла pixie_test — туда?» instead of inventing a folder.
+  * `manage_file` names the full path it created, including new parent folders.
+* **Prompt:**
+  * a key mapping or a bare MaxWalkSpeed is not «бег на шифт»;
+  * a door or doorway needs walls;
+  * assets created in the conversation are part of «убери всё».
+* **Tests:** new `test_ue55_stress_run.py` (21 tests). Python suite **606 tests OK**. Live suite on UE 5.8.4 **50/50**, with 12 new UE 5.5-run tests.
+
 ## 1.8.5
 
 1.8.2, 1.8.3 and 1.8.4 were never published: each release build stopped at a unit test. 1.8.2 and 1.8.3 hit a test that needs a Desktop folder, which the GitHub runner does not have (fixed in 1.8.4). 1.8.4 then hit `test_kill_success_is_checked_by_the_process_not_the_text`: the test feeds cp866 taskkill output («Успешно: …») and relied on the host's OEM code page to decode it, but the runner is an English Windows (OEM 437), so the bytes decoded as cp437 mojibake. The test now pins the console code page to 866, which is what a Russian Windows has. No app code changed; 1.8.5 contains everything from 1.8.2 – 1.8.4.

@@ -35,7 +35,7 @@ DEDUP_TOOLS = {
     "claude_delegate", "ue_load_level", "ue_play", "ue_save_level", "ue_delete_asset", "ue_asset_manage",
 }
 # The background-task owners (resource_locks owners are "kind:id") and how Pixie names them.
-_AGENT_LABELS = {"claude": "Claude", "openrouter": "OpenRouter"}
+_AGENT_LABELS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini CLI", "openrouter": "OpenRouter"}
 # Stateful tools: the same arguments twice in a row are two real actions ("undo" + "undo again" = two steps back),
 # so they are never skipped by the time window. Only a re-send of a call that is STILL running is merged.
 INFLIGHT_ONLY_TOOLS = {"ue_undo"}

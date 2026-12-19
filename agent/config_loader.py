@@ -147,7 +147,7 @@ DEFAULTS: dict[str, Any] = {
     "telemetry": False,  # reserved: telemetry is not implemented yet and sends nothing
     "onboarding_complete": False,
     # The second, "heavy" agent: Claude Code CLI or an OpenRouter model (claude_agent.py / openrouter_agent.py).
-    "heavy_provider": "claude",         # claude | openrouter — what the home screen switcher picked
+    "heavy_provider": "claude",         # claude | codex | gemini | openrouter — the home screen switcher
     "openrouter_enabled": True,         # used only when an API key and a model are saved
     "openrouter_api_key": "",           # encrypted at rest with DPAPI (see _KEY_FIELDS)
     "openrouter_model": "",             # empty = the user has not chosen a model yet
@@ -165,6 +165,19 @@ DEFAULTS: dict[str, Any] = {
     "claude_max_parallel": 1,
     "claude_timeout_min": 60,
     "claude_max_turns": 0,              # 0 = no limit
+    # Codex CLI (ChatGPT subscription) and Gemini CLI (Google account) — cli_brains.py; shell/timeout follow Claude's.
+    "codex_enabled": True,
+    "codex_auth": "subscription",       # subscription: OPENAI_API_KEY is hidden from the CLI
+    "codex_cli_path": "",
+    "codex_model": "",
+    "gemini_enabled": True,
+    "gemini_auth": "subscription",      # subscription: GEMINI_API_KEY is hidden from the CLI (Login with Google)
+    "gemini_cli_path": "",
+    "gemini_model": "",
+    # Content tools (content_tools.py). Google bills image models, so pictures from prompts are opt-in.
+    "image_generation_enabled": False,
+    "image_model": "",                  # empty = the first available of content_tools.IMAGE_MODELS
+    "blender_path": "",                 # empty = find Blender automatically
     "config_version": CONFIG_VERSION,
 }
 

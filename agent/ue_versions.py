@@ -2,7 +2,7 @@
 
 Everything that depends on the engine version lives in ue_versions/<version>/ (version notes, the built plugin);
 what holds for every UE 5 version lives in ue_versions/_shared/ (API rules, common errors, recipes), see
-ue_versions/README.md. Every version 5.0 – 5.9 ships a built plugin; a version without a shipped build, or an engine
+ue_versions/README.md. Every version 5.5 – 5.9 ships a built plugin; a version without a shipped build, or an engine
 build/hotfix whose BuildId does not match the shipped DLL, gets one built on the user's PC from the shipped plugin
 source by plugin_builder.py (their engine + Visual Studio), once. A DLL is tied to one engine BuildId too (Unreal's
 module manager skips a module built for another build/hotfix), so a shipped package is installed only when its
@@ -640,6 +640,15 @@ def ensure_plugin(project_path: str | os.PathLike | None, version: str, install=
     wanted = major_minor(version)
     if state.project_version and wanted and state.project_version != wanted:
         return EnsureResult("version_mismatch", state, state.project_version)
+    # UE 5.9+: switch on the engine's own MCP server for this project too (Pixie proxies it as `unreal_mcp`),
+    # so the user never has to find the checkbox in Editor Preferences.
+    try:
+        import unreal_mcp
+        up = find_uproject(project_path)
+        if up is not None:
+            unreal_mcp.enable_autostart(up.parent, wanted or version)
+    except Exception:
+        pass
     if state.code == "installed":
         return EnsureResult("up_to_date", state)
     if plugin_package(version) is None:

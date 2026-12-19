@@ -203,6 +203,19 @@ _TABBED_EXES = {"notepad", "windowsterminal", "explorer"}
 # Launchers (Steam…) that were NOT running before Pixie started a game through them: "закрой всё, что мы открывали"
 # must stop them too (UE 5.6 run E3.7/E3.8: Steam kept running while Pixie said everything was closed).
 _launchers_started: set[str] = set()
+# Windows that were ALREADY open before Pixie's open_app and were only brought to the front ('открой анрил' with the
+# editor running): "закрой всё, что мы открывали" must leave them alone. UE 5.5 run E3.7: close_opened closed the
+# user's Unreal Editor, which Pixie had merely focused.
+_preexisting: set[int] = set()
+
+
+def _note_preexisting(hwnd, existed: bool) -> None:
+    if not hwnd:
+        return
+    if existed:
+        _preexisting.add(int(hwnd))
+    else:
+        _preexisting.discard(int(hwnd))
 
 
 def _exe_stem_of(hwnd) -> str:
@@ -651,6 +664,12 @@ def installed_apps(refresh: bool = False) -> list[dict]:
                 apps.append(_classify({"name": name, "app_id": app_id}))
     except Exception as exc:
         logger.warning("Get-StartApps failed: %s", exc)
+    start_menu_ok = bool(apps)
+    if not start_menu_ok:
+        # Get-StartApps timed out (a cold PowerShell on a slow PC), is blocked by policy, or PowerShell is missing:
+        # every Start-menu program then read as "not installed" and the model went to the web version in a browser.
+        # The Start-menu folders themselves hold the same shortcuts (classic desktop programs).
+        apps.extend(_start_menu_folder_apps())
     apps.extend(_shortcut_apps())
     apps.extend(_registry_app_paths())
     for loader in (_steam_library_apps, _epic_library_apps):
@@ -660,8 +679,43 @@ def installed_apps(refresh: bool = False) -> list[dict]:
         except Exception as exc:
             logger.warning("game library scan failed: %s", exc)
     apps.extend(dict(b, builtin=True) for b in _BUILTINS)
-    _apps_cache.update(time=time.time(), apps=apps)
+    for app in apps:
+        _mark_browser_app(app)
+    # A failed Get-StartApps is retried after a minute instead of keeping the poorer list for five.
+    _apps_cache.update(time=time.time() - (0.0 if start_menu_ok else _CACHE_TTL - 60.0), apps=apps)
     return apps
+
+
+def _start_menu_folder_apps() -> list[dict]:
+    """Shortcuts (.lnk) of the Start-menu folders (all users + this user), without uninstallers and help links."""
+    roots = [Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+             Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"]
+    found: list[dict] = []
+    seen: set[str] = set()
+    for root in roots:
+        try:
+            items = list(root.rglob("*.lnk"))
+        except OSError:
+            continue
+        for item in items[:2000]:
+            key = item.stem.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append({"name": item.stem, "target": str(item)})
+    return found
+
+
+# A website installed as an app by a browser (Chrome/Edge/Yandex "Install app" PWAs): it opens in a browser window.
+# The real desktop program of the same name must win; when only the web app exists, the result says so.
+_BROWSER_APP_ID = re.compile(r"(^|[._])_?crx_[a-p]{32}|chrome_proxy\.exe|msedge_proxy\.exe|--app-id=", re.IGNORECASE)
+
+
+def _mark_browser_app(app: dict) -> dict:
+    ref = " ".join(str(app.get(k) or "") for k in ("app_id", "target", "args"))
+    if _BROWSER_APP_ID.search(ref):
+        app["browser_app"] = True
+    return app
 
 
 _NOISE = ("uninstall", "удал", "readme", "help", "справк", "website", "web site", "веб-сайт", "documentation",
@@ -921,7 +975,10 @@ def match_apps(query: str, apps: list[dict] | None = None) -> list[tuple[float, 
             best = min(best, 0.7)
         if best >= 0.5:
             # tie-break: a real installed entry beats the built-in launcher of the same program, then the shorter name
-            scored.append((best - len(name) * 0.0005 - (0.001 if app.get("builtin") else 0.0), app))
+            # A browser-installed web app of the same name loses to the desktop program (still found when it is the
+            # only one: the user installed it as their "app").
+            scored.append((best - len(name) * 0.0005 - (0.001 if app.get("builtin") else 0.0)
+                           - (0.04 if app.get("browser_app") else 0.0), app))
     scored.sort(key=lambda t: -t[0])
     return scored
 
@@ -1062,6 +1119,7 @@ def _open_epic_launcher(reason: str) -> str:
     hit = _wait_window(before, app["name"], timeout=10.0)
     if hit:
         _remember_window(app["name"], hit[0], hit[1])
+        _note_preexisting(hit[0], hit[0] in before)
     return (f"⚠️ {reason} Opened the Epic Games Launcher instead: Unreal Engine is started from its Library tab "
             "(Launch). Tell the user so; to let Pixie open the editor directly, set the engine folder or the project "
             "in Pixie's settings.")
@@ -1077,6 +1135,7 @@ def _open_unreal(name: str = "") -> str:
     if hit:
         hwnd, title = hit
         _remember_window("Unreal Editor", hwnd, title)
+        _note_preexisting(hwnd, True)   # only focused: not "opened by Pixie" for close_opened
         if force_foreground(hwnd):
             return f"✅ The Unreal editor is already open, active window «{title}»."
         return f"✅ The Unreal editor is already open («{title}»), but Windows did not let it become active."
@@ -1117,6 +1176,7 @@ def _open_unreal(name: str = "") -> str:
         hit = _wait_window(before, "Unreal Editor", timeout=8.0)
         if hit:
             _remember_window("Unreal Editor", hit[0], hit[1])
+            _note_preexisting(hit[0], hit[0] in before)
         return (f"✅ Started Unreal Editor {version} with {what}. The editor takes a minute or two to load — "
                 "Unreal tools work once it is open.")
     if project is not None and project.is_file():
@@ -1270,11 +1330,17 @@ def _start_and_wait(app: dict, name: str) -> str | None:
     _remember_window(app["name"], hwnd, title)
     _remember_window(name, hwnd, title)
     meta = _note_opened(hwnd, title, app["name"], reused=hwnd in before)
+    # An existing window of a non-tabbed program was only re-activated (the program was already running): it is the
+    # user's window, not something Pixie opened. A tabbed one got Pixie's own tab, which close_opened closes alone.
+    _note_preexisting(hwnd, hwnd in before and not meta.get("tabbed"))
     shared = ""
     if meta.get("shared"):
         shared = (f" It is a new TAB «{title}» in a {app['name']} window that may also hold the user's own documents: "
                   "type only with window=" + json.dumps(app["name"], ensure_ascii=False) + " (Pixie checks its tab "
                   "is active) and close it with close_by_name — Pixie closes only its own tab.")
+    if app.get("browser_app"):
+        shared += (" Note: this «app» is a website the user installed from their browser (a web app), so it opens in a "
+                   "browser-style window — there is no desktop program of this name. Say so if the user expected one.")
     if force_foreground(hwnd):
         return f"✅ Opened «{app['name']}», active window «{title}»: you can type right away.{shared}"
     return f"✅ Opened «{app['name']}» (window «{title}»), but Windows did not let it become active.{shared}"
@@ -1303,7 +1369,40 @@ def terminal_start_redirect(command: str) -> str | None:
 # Websites
 # ---------------------------------------------------------------------------
 
-def open_url(url: str) -> str:
+# Web versions of desktop programs: (host regex, path regex for the app's start page, program name for open_app).
+# 'открой телеграм' answered with web.telegram.org in the browser although Telegram Desktop was installed — the model
+# skipped open_app. Only the start pages are redirected; a specific page (a video, a channel link) stays a website.
+_APP_SITES: tuple[tuple[str, str, str], ...] = (
+    (r"(web\.)?telegram\.org", r"(/[akz])?/?", "Telegram"),
+    (r"(www\.)?discord\.com", r"/(app|channels/@me|login)?/?", "Discord"),
+    (r"open\.spotify\.com", r"/?", "Spotify"),
+    (r"web\.whatsapp\.com", r"/?", "WhatsApp"),
+    (r"teams\.(microsoft|live)\.com", r"/?(v2/?)?", "Microsoft Teams"),
+    (r"app\.zoom\.us", r"/?(wc/?)?", "Zoom"),
+    (r"(app\.)?slack\.com", r"/?(client/?)?", "Slack"),
+    (r"(www\.)?notion\.so", r"/?", "Notion"),
+    (r"(www\.)?figma\.com", r"/?(files/?)?", "Figma"),
+    (r"claude\.ai", r"/?(new/?)?", "Claude"),
+    (r"chatgpt\.com", r"/?", "ChatGPT"),
+    (r"store\.steampowered\.com", r"/?", "Steam"),
+)
+
+
+def _desktop_app_for_url(url: str) -> dict | None:
+    """The installed desktop program whose web version this URL is (start page only), or None."""
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path or "/"
+    for host_re, path_re, program in _APP_SITES:
+        if re.fullmatch(host_re, host) and re.fullmatch(path_re, path, re.IGNORECASE) and not parsed.query:
+            for score, app in match_apps(program):
+                if score >= 0.9 and not app.get("web") and not app.get("browser_app"):
+                    return app
+            return None
+    return None
+
+
+def open_url(url: str, web_version: bool = False) -> str:
     url = (url or "").strip()
     if not url:
         return "❌ Give the website address."
@@ -1311,6 +1410,17 @@ def open_url(url: str) -> str:
         url = "https://" + url
     if not re.match(r"^https?://", url, re.I):
         return "❌ I only open http:// and https:// addresses."
+    if not web_version:
+        try:
+            app = _desktop_app_for_url(url)
+        except Exception as exc:   # never block a website on a lookup error
+            logger.warning("open_url desktop lookup: %s", exc)
+            app = None
+        if app is not None:
+            result = open_app(app["name"])
+            return (f"{result} (The desktop program «{app['name']}» is installed, so it was opened instead of {url}. "
+                    "If the user explicitly wants the WEBSITE / web version in the browser, call open_url again with "
+                    "web_version=true.)")
     # Spaces and non-ASCII text in the query (youtube.com/results?search_query=котики смешные): encode them.
     url = urllib.parse.quote(url.strip(), safe=":/?&=#%+@,;~!$'()*[]")
     try:
@@ -1571,11 +1681,15 @@ def close_opened(force: bool = False) -> str:
     Task Manager / Steam, closed the user's Notepad and said 'всё закрыто' (UE 5.6 run E1.12, E3.7, E3.8)."""
     done: list[str] = []
     seen: set[int] = set()
+    kept: list[str] = []
     for _key, (_t, hwnd, title) in sorted(_recent_windows.items(), key=lambda kv: -kv[1][0]):
         if hwnd in seen:
             continue
         seen.add(hwnd)
         if not _window_alive(hwnd):
+            continue
+        if int(hwnd) in _preexisting:
+            kept.append(_title(hwnd) or title)
             continue
         pid = window_pid(hwnd)
         exe = _exe(pid).rsplit(".", 1)[0] if pid else ""
@@ -1596,10 +1710,15 @@ def close_opened(force: bool = False) -> str:
             else:
                 _launchers_started.discard("steam")
                 done.append("✅ Closed Steam (Pixie had started it for the game; verified: the process is gone).")
+    note = ""
+    if kept:
+        note = (" Left open (they were already open before Pixie, which only brought them to the front): "
+                + ", ".join(f"«{t}»" for t in kept[:6]) + ". Tell the user they stay open; close one only if the "
+                "user names it (close_by_name).")
     if not done:
-        return ("✅ Nothing to close: no window Pixie opened in this session is still open. Websites opened with open_url "
-                "are tabs in the user's browser — they close those tabs themselves.")
-    return " ".join(done) + (" Websites opened with open_url stay as tabs in the user's browser (not closed).")
+        return ("✅ Nothing to close: no window Pixie opened in this session is still open." + note +
+                " Websites opened with open_url are tabs in the user's browser — they close those tabs themselves.")
+    return " ".join(done) + note + (" Websites opened with open_url stay as tabs in the user's browser (not closed).")
 
 
 # ---------------------------------------------------------------------------
@@ -1645,10 +1764,43 @@ def new_profile_folder_reason(path: str, resolved: str) -> str:
     except OSError:
         names = []
     similar = difflib.get_close_matches(parts[0], names, 4, 0.5)
-    hint = (" Similar folders: " + ", ".join(similar) + ".") if similar else ""
+    # The folder the user meant usually lives in Desktop/Documents/Downloads, not in the profile root: «pixie_test»
+    # heard as «test» got only profile-root suggestions, so the model invented «Desktop/piki test» (UE 5.5 run E2.1).
+    nearby = _similar_in_user_folders(parts[0])
+    hint = ""
+    if nearby:
+        hint = (" Existing folders with a similar name: " + ", ".join(nearby) + " — most likely the one the user meant: "
+                "ASK «нашла <folder> — туда?» before creating anything; never make up a new folder name.")
+    elif similar:
+        hint = " Similar folders: " + ", ".join(similar) + "."
     return (f"there is no folder «{parts[0]}» in the user profile ({profile}); a relative path would create it there. "
             f"Check the name with the user (speech recognition may have misheard it), or give the full path "
             f"(e.g. Desktop/{'/'.join(parts)} or an absolute path).{hint}")
+
+
+def _user_folder_roots() -> list[str]:
+    profile = os.path.expanduser("~")
+    roots = [os.path.join(profile, n) for n in ("Desktop", "Documents", "Downloads")]
+    onedrive = os.environ.get("OneDrive", "")
+    if onedrive:
+        roots += [os.path.join(onedrive, n) for n in ("Desktop", "Documents", "Рабочий стол", "Документы")]
+    return [r for r in dict.fromkeys(roots) if os.path.isdir(r)]
+
+
+def _similar_in_user_folders(name: str, limit: int = 4) -> list[str]:
+    """Full paths of folders one level inside Desktop/Documents/Downloads whose name looks like `name`."""
+    hits: list[str] = []
+    for root in _user_folder_roots():
+        try:
+            entries = [n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n))]
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.lower() == name.lower() or _looks_like(name, entry):
+                hits.append(os.path.join(root, entry))
+                if len(hits) >= limit:
+                    return hits
+    return hits
 
 
 def _looks_like(asked: str, existing: str) -> bool:
@@ -1658,7 +1810,11 @@ def _looks_like(asked: str, existing: str) -> bool:
     tokens = [t for t in re.split(r"[\s_.\-]+", e) if t]
     if a in tokens or e.startswith(a) or e.endswith(a):
         return True
-    return difflib.SequenceMatcher(None, a, e).ratio() >= 0.8
+    if difflib.SequenceMatcher(None, a, e).ratio() >= 0.8:
+        return True
+    # Without separators and spaces: «piki test» vs «pixie_test» (0.74 as written, 0.82 squeezed).
+    sa, se = _norm(a), _norm(e)
+    return len(sa) >= 4 and difflib.SequenceMatcher(None, sa, se).ratio() >= 0.8
 
 
 def similar_folder_reason(folder: str) -> str:

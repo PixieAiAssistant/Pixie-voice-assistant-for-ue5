@@ -103,6 +103,9 @@ jobs:
             --hidden-import=resource_locks `
             --hidden-import=tool_router `
             --hidden-import=pixie_mcp_http `
+            --hidden-import=content_tools `
+            --hidden-import=unreal_mcp `
+            --hidden-import=cli_brains `
             --hidden-import=action_journal `
             --hidden-import=ue_undo `
             --hidden-import=ue_python_guard `

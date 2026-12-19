@@ -284,7 +284,13 @@ class ProviderStatus:
             from config_loader import load_config
             cfg = load_config()
             provider = str(cfg.get("heavy_provider") or "claude").lower()
-            if provider == "openrouter":
+            if provider in ("codex", "gemini"):
+                import cli_brains
+                st = cli_brains.check_status(provider, cfg)
+                model = str(cfg.get(f"{provider}_model") or "")
+                self.label = cli_brains.LABELS[provider] + (f" · {model}" if model else "")
+                self.ready, self.detail = st.ready, st.code
+            elif provider == "openrouter":
                 import openrouter_agent
                 st = openrouter_agent.check_status(cfg)
                 model = st.model or str(cfg.get("openrouter_model") or "")
@@ -296,7 +302,7 @@ class ProviderStatus:
                 model = str(cfg.get("claude_model") or "")
                 self.label = "Claude Code" + (f" · {model}" if model else "")
                 self.ready, self.detail = st.ready, st.code
-            self.provider = "openrouter" if provider == "openrouter" else "claude"
+            self.provider = provider if provider in ("openrouter", "codex", "gemini") else "claude"
         except Exception as exc:
             logger.debug("brain status: %s", exc)
             self.ready, self.detail = False, "error"
@@ -831,7 +837,7 @@ class BrainConsole:
     def _composer_caption(self) -> str:
         job = self._job()
         if job is not None:
-            who = "Claude Code" if job.kind == "claude" else "OpenRouter" + (
+            who = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}.get(job.kind) or "OpenRouter" + (
                 f" · {job.meta.get('model')}" if job.meta.get("model") else "")
         else:
             who = status.label or "…"
@@ -1025,7 +1031,7 @@ class BrainConsole:
             title = self._fit(job.title, self.f_body, max(px(60), self.side_w - px(84)))
             t1 = tk.Label(texts, text=title, bg=bg, fg=TEXT if selected else "#cfcfd6", font=self.f_body, anchor="w")
             t1.pack(fill="x")
-            who = "Claude" if job.kind == "claude" else "OpenRouter"
+            who = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini CLI"}.get(job.kind, "OpenRouter")
             sub = f"#{job.id} · {who} · " + (_t("brain_state_" + job.state) if job.active else
                                               _ago(job.finished or job.created))
             t2 = tk.Label(texts, text=sub, bg=bg, fg=TEXT_FAINT, font=self.f_small, anchor="w")

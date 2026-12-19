@@ -321,6 +321,53 @@ def _material_outputs(material):
     return out
 
 
+_BLEND = {"opaque": "BLEND_OPAQUE", "masked": "BLEND_MASKED", "translucent": "BLEND_TRANSLUCENT",
+          "transparent": "BLEND_TRANSLUCENT", "additive": "BLEND_ADDITIVE", "modulate": "BLEND_MODULATE"}
+_SHADING = {"default_lit": "MSM_DEFAULT_LIT", "defaultlit": "MSM_DEFAULT_LIT", "lit": "MSM_DEFAULT_LIT",
+            "unlit": "MSM_UNLIT", "subsurface": "MSM_SUBSURFACE", "clear_coat": "MSM_CLEAR_COAT",
+            "clearcoat": "MSM_CLEAR_COAT", "thin_translucent": "MSM_THIN_TRANSLUCENT",
+            "two_sided_foliage": "MSM_TWO_SIDED_FOLIAGE", "foliage": "MSM_TWO_SIDED_FOLIAGE"}
+_SETTING_KEYS = ("blend_mode", "shading_model", "two_sided", "opacity_mask_clip_value")
+
+
+def _material_setting(key, raw):
+    # (editor property, value) for op=set_material; raises ValueError with the real choices.
+    if key == "blend_mode":
+        name = _BLEND.get(str(raw).strip().lower().replace(" ", "_"))
+        enum = getattr(unreal, "BlendMode", None)
+        if name is None or enum is None or not hasattr(enum, name):
+            raise ValueError("blend_mode must be one of: opaque, masked, translucent, additive, modulate")
+        return "blend_mode", getattr(enum, name)
+    if key == "shading_model":
+        name = _SHADING.get(str(raw).strip().lower().replace(" ", "_"))
+        enum = getattr(unreal, "MaterialShadingModel", None)
+        if name is None or enum is None or not hasattr(enum, name):
+            raise ValueError("shading_model must be one of: default_lit, unlit, subsurface, clear_coat, "
+                             "thin_translucent, two_sided_foliage")
+        return "shading_model", getattr(enum, name)
+    if key == "two_sided":
+        return "two_sided", raw if isinstance(raw, bool) else str(raw).strip().lower() in ("1", "true", "yes", "on")
+    if key == "opacity_mask_clip_value":
+        return "opacity_mask_clip_value", float(raw)
+    raise ValueError("set_material accepts only: " + ", ".join(_SETTING_KEYS))
+
+
+def _material_settings(material):
+    out = {}
+    for key in _SETTING_KEYS:
+        try:
+            val = material.get_editor_property(key)
+        except Exception:
+            continue
+        if isinstance(val, (bool, float)):
+            out[key] = round(val, 4) if isinstance(val, float) else val
+        else:
+            name = str(getattr(val, "name", "") or val).split(".")[-1].split(":")[0].strip("<> ").lower()
+            out[key] = name.replace("blend_", "").replace("msm_", "")
+    return out
+
+
+
 def _convert(current, raw):
     """Value from the model -> the type of the current property (color, vector, asset, number, name)."""
     if isinstance(raw, str) and raw.startswith("/"):
@@ -374,7 +421,7 @@ else:
     exprs = _mel_expressions(material)
     nodes = [_expr_info(material, e) for e in exprs]
     _output({"material": material.get_path_name().split(".")[0], "node_count": len(nodes),
-             "outputs": _material_outputs(material), "nodes": nodes[int(offset):int(offset) + int(limit)]})
+             "outputs": _material_outputs(material), "settings": _material_settings(material), "nodes": nodes[int(offset):int(offset) + int(limit)]})
 '''
 
 FIND_SCRIPT = r'''
@@ -493,6 +540,19 @@ else:
                     real = _editor_props(cls)
                     if real and prop not in real:
                         plan_errors.append("op %d: %s has no property '%s'. Real: %s" % (i, short, prop, ", ".join(_close(prop, real) or real[:20])))
+        elif kind == "set_material":
+            # Blend mode / shading model / two sided are MATERIAL settings, not nodes: «как стекло» needs
+            # blend_mode=translucent, and Opacity on an Opaque material silently did nothing (UE 5.5 run C2.2).
+            settings = op.get("props") if isinstance(op.get("props"), dict) else {
+                k: v for k, v in op.items() if k in _SETTING_KEYS}
+            if not settings:
+                plan_errors.append("op %d: set_material needs props {%s}" % (i, ", ".join(_SETTING_KEYS)))
+            for key, raw in settings.items():
+                try:
+                    _material_setting(str(key).strip().lower(), raw)
+                except (ValueError, TypeError) as exc:
+                    plan_errors.append("op %d: %s" % (i, exc))
+            op["_settings"] = settings
         elif kind in ("connect", "disconnect", "set_props", "remove_node", "move_node"):
             if kind == "disconnect" and not _mel_can_disconnect():
                 plan_errors.append("op %d: this UE version (%s) cannot disconnect material links from Python — "
@@ -511,7 +571,8 @@ else:
                 if _mnorm(to.split(".", 1)[1]) not in _MAT_OUTPUTS:
                     plan_errors.append("op %d: material has no output '%s'. Real: %s" % (i, to.split(".", 1)[1], ", ".join(_MAT_OUTPUT_NAMES)))
         else:
-            plan_errors.append("op %d: unknown op '%s' (add_node, connect, disconnect, set_props, remove_node, move_node)" % (i, kind))
+            plan_errors.append("op %d: unknown op '%s' (add_node, connect, disconnect, set_props, remove_node, move_node, "
+                               "set_material)" % (i, kind))
     if plan_errors:
         _output({"error": "Nothing changed: " + " | ".join(plan_errors[:8])})
     else:
@@ -574,6 +635,12 @@ else:
                 elif kind == "set_props":
                     expr, _ = get(op["node"])
                     _set_props(expr, op.get("props"))
+                elif kind == "set_material":
+                    for key, raw in op["_settings"].items():
+                        prop, value = _material_setting(str(key).strip().lower(), raw)
+                        material.set_editor_property(prop, value)
+                        if material.get_editor_property(prop) != value:
+                            raise ValueError("op %d: Unreal kept %s = %s" % (i, prop, material.get_editor_property(prop)))
                 elif kind == "move_node":
                     expr, _ = get(op["node"])
                     pos = op.get("pos") or [0, 0]
@@ -596,9 +663,15 @@ else:
         except Exception:
             pass
         saved = unreal.EditorAssetLibrary.save_asset(material.get_path_name().split(".")[0], only_if_is_dirty=False)
-        _output({"material": material.get_path_name().split(".")[0], "applied": applied,
-                 "new_nodes": {ref: _expr_info(material, e) for ref, e in refs.items()},
-                 "outputs": _material_outputs(material), "saved": bool(saved)})
+        _res = {"material": material.get_path_name().split(".")[0], "applied": applied,
+                "new_nodes": {ref: _expr_info(material, e) for ref, e in refs.items()},
+                "outputs": _material_outputs(material), "settings": _material_settings(material), "saved": bool(saved)}
+        _blend = _res["settings"].get("blend_mode", "")
+        if "Opacity" in _res["outputs"] and str(_blend) == "opaque":
+            _res["warning"] = ("Opacity is wired but the material is Opaque, so it has NO effect: add "
+                               "{\"op\":\"set_material\",\"props\":{\"blend_mode\":\"translucent\"}} for see-through "
+                               "(glass, ice, water) or masked for cut-out holes.")
+        _output(_res)
 '''
 
 
@@ -869,7 +942,10 @@ def build_declarations(types: Any) -> list:
               "Changes the material graph in ONE atomic batch (an error in any operation changes nothing). ops is a JSON array:\n"
               "add_node {ref, kind (from ue_material_find_nodes), props:{property: value}, pos:[x,y]}; "
               "connect {from:'ref' or 'ref.Output', to:'ref.Input' or 'material.BaseColor|Metallic|Roughness|EmissiveColor|Normal|Opacity|…'}; "
-              "disconnect {from, to} or {to:'material.X'}; set_props {node, props}; move_node {node, pos}; remove_node {node}.\n"
+              "disconnect {from, to} or {to:'material.X'}; set_props {node, props}; move_node {node, pos}; remove_node {node};\n"
+              "set_material {props:{blend_mode: opaque|masked|translucent|additive|modulate, shading_model: default_lit|unlit|"
+              "subsurface|clear_coat|thin_translucent, two_sided: true|false, opacity_mask_clip_value}} — material settings: "
+              "glass/ice/water = blend_mode translucent + a value on material.Opacity (0.2–0.5); Opacity does nothing on Opaque.\n"
               "Existing nodes by id from ue_material_read. Colors are [r,g,b,a] 0..1, textures are /Game/... paths.\n"
               "For a Material Instance: ops=[{op:'set_param', name, value}] (parameter names come from ue_material_read). "
               "The material is compiled and saved."),

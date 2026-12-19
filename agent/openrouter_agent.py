@@ -1213,6 +1213,11 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
     final_rule = (FINAL_DIRECT if direct else FINAL_SPOKEN).format(language=language)
     system = SYSTEM_PROMPT.format(model=model, agent_label="OpenRouter", task_id=getattr(job, "id", 0),
                                   final_rule=final_rule)
+    try:
+        import content_tools
+        system += "\n" + content_tools.brain_prompt_current()
+    except Exception:
+        pass
     user_text = prompt
     if mcp_failed:
         user_text += ("\nNOTE: the Unreal editor tools are not available in this task (Pixie's MCP endpoint did "

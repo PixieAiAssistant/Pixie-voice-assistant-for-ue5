@@ -29,7 +29,7 @@ You say *"put a point light above the table and make it warmer"*, and Pixie does
 | | |
 |---|---|
 | 🎙 **Voice first** | Real-time conversation over Gemini Live. Pixie speaks back, and you can interrupt it at any time. |
-| 🎮 **Works inside UE 5.0 – 5.9** | Actors, components, properties, levels, Play In Editor, camera rigs, console, editor Python. |
+| 🎮 **Works inside UE 5.5 – 5.9** | Actors, components, properties, levels, Play In Editor, camera rigs, console, editor Python. |
 | 🧩 **Edits Blueprint graphs** | Creates nodes and wires them, adds variables and functions, compiles, and reads the compiler log. All of this runs through the PixieBridge editor plugin. |
 | 🎨 **Materials and Enhanced Input** | Builds material graphs and Material Instances, creates Input Actions and Mapping Contexts, binds keys. |
 | ↩️ **Undo for every action** | Each change is one step in the editor's own undo history. Undo it by voice, from the panel, or with Ctrl+Z. |
@@ -99,7 +99,7 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 
 1. In the editor, open **Edit → Project Settings → Plugins → Python** and enable **Remote Execution**. Then restart the editor.
 2. That's it: Pixie installs **PixieBridge** into your project's `Plugins` folder by itself as soon as it knows the project (the **Unreal Engine** card follows the project's engine version; there is no button to press). If the editor has an older plugin loaded, the card waits and installs the update when the editor closes. You need the plugin for full Blueprint graph editing, Enhanced Input nodes and history-aware undo.
-   * **UE 5.0 – 5.9:** the plugin ships prebuilt for every version (`agent/ue_versions/<version>/plugin/PixieBridge`) — no Visual Studio and no 5–10 minute build.
+   * **UE 5.5 – 5.9:** the plugin ships prebuilt for every version (`agent/ue_versions/<version>/plugin/PixieBridge`) — no Visual Studio and no 5–10 minute build.
    * **Fallback for a hotfix / source engine:** if the engine's `BuildId` differs from the shipped DLL (or a version has no shipped package yet), Pixie builds the plugin **once on your PC** with your own engine (in the background, the card shows the progress) and installs it. That needs Visual Studio with *Game development with C++*; without it the card says so and everything except Blueprint graph editing still works. Without the plugin, Pixie still handles actors, assets, components, properties and simple Blueprint changes, and undo still works as one Ctrl+Z step through the editor's own history (it cannot check whether you edited something after Pixie). If you ask for something that needs the plugin, it tells you.
 
 ### Requirements
@@ -108,7 +108,7 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 * A microphone and speakers or headphones
 * An internet connection (Gemini Live streams audio, screen frames and tool calls)
 * Your own Google Gemini API key — the free key from [Google AI Studio](https://aistudio.google.com/app/apikey) is enough; Pixie does not include or resell API access
-* **Pro:** Unreal Engine **5.0 – 5.9** with Python Remote Execution enabled. Blueprint graph editing works out of the box: PixieBridge ships prebuilt for every version 5.0 – 5.9; Visual Studio with *Game development with C++* is only needed for the on-PC fallback build (a hotfix/source engine whose BuildId differs from the shipped DLL, or a version without a shipped package yet).
+* **Pro:** Unreal Engine **5.5 – 5.9** with Python Remote Execution enabled. Blueprint graph editing works out of the box: PixieBridge ships prebuilt for every version 5.0 – 5.9; Visual Studio with *Game development with C++* is only needed for the on-PC fallback build (a hotfix/source engine whose BuildId differs from the shipped DLL, or a version without a shipped package yet).
 
 ## Free and Pro
 
@@ -118,7 +118,7 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 | Windows helper (windows, apps, keys, text, files, terminal) | ✅ | ✅ |
 | Floating panel, hotkeys, audio devices, design document search | ✅ | ✅ |
 | Second brain for C++ and heavy tasks: Claude Code (your subscription) or OpenRouter (your key, per use) | ✅ | ✅ |
-| Unreal Engine 5.0 – 5.9: actors, levels, Blueprint graphs, materials, Enhanced Input, camera, console, recipes | | ✅ |
+| Unreal Engine 5.5 – 5.9: actors, levels, Blueprint graphs, materials, Enhanced Input, camera, console, recipes | | ✅ |
 | Undo for editor changes | | ✅ |
 
 Every Unreal Engine tool (`ue_*`) is license-gated: the Free tier does not touch the editor at all. Neither brain is billed through Pixie — Claude Code uses your own Claude Pro/Max subscription, OpenRouter tasks are paid from your own OpenRouter balance, and both are optional.
@@ -138,6 +138,16 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Add fall damage to BP_Hero: from 5 metres up, 1 HP per metre." *(a ready Blueprint template)*
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
+
+## What's new in 1.8.6
+
+* **Pixie closes only what it opened:** a program that was already running and was only brought to the front (like your Unreal Editor) stays open on «закрой всё, что мы открывали».
+* **Programs open as programs:** installed apps are found even when Windows' app list is slow, browser «web apps» no longer win over the real program, and «открой телеграм» opens Telegram Desktop when you have it.
+* **Undo tells the truth:** no false «another edit» after a command that changed nothing; undo never brings back key bindings to an Input Action you deleted.
+* **Exact names first:** «выдели куб» selects Cube, not SM_ChamferCube2.
+* **Colours really change:** light colour on a light actor is applied (it stayed white while Pixie said ✅).
+* **Fall damage «ровно 10»** works, and changing it later updates the existing logic.
+* **Glass and transparency** in materials (blend mode, two sided); no useless subtractive brushes; «рядом, но выше» keeps the height; when a folder is not found, Pixie asks about the similar one it found.
 
 ## What's new in 1.8.5
 

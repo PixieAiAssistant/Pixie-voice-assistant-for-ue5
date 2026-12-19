@@ -112,6 +112,9 @@ def _serialize(value):
     _color_cls = getattr(unreal, "Color", None)
     if _color_cls is not None and isinstance(value, _color_cls):
         return [int(value.r), int(value.g), int(value.b), int(value.a)]
+    _linear_cls = getattr(unreal, "LinearColor", None)
+    if _linear_cls is not None and isinstance(value, _linear_cls):
+        return [round(value.r, 4), round(value.g, 4), round(value.b, 4), round(value.a, 4)]
     if hasattr(value, "get_name"):
         try:
             return value.get_name()
@@ -1100,7 +1103,8 @@ def _pixie_enum_text(value):
 _TWO_SIDED_HINT = ("Two Sided is a setting of the MATERIAL, not of the component or actor. Read which material the "
                    "mesh uses (ue_inspect_properties / ue_get_actor_info), make an own copy if it is a shared template "
                    "material (/Game/LevelPrototyping, StarterContent, /Engine — changing it changes every object "
-                   "that uses it), set two_sided=true on that material asset with ue_set_property, and assign it with "
+                   "that uses it), set two_sided=true on that material (ue_material_edit op set_material, props "
+                   "two_sided=true), and assign it with "
                    "ue_set_material.")
 
 
@@ -1264,6 +1268,55 @@ def _pixie_verify_struct(prop, want, got):
             raise RuntimeError(f"{prop}: Unreal kept [{got.r:.3f},{got.g:.3f},{got.b:.3f}] instead of the requested colour")
 
 
+def _pixie_coerce_like(current, value, what=""):
+    """A parsed list -> the struct type a function-backed setter expects (LinearColor / Color / Vector / Rotator).
+    Colours given as 0-255 are sRGB: converted like the editor's colour picker (FColor -> FLinearColor)."""
+    linear_cls = getattr(unreal, "LinearColor", None)
+    color_cls = getattr(unreal, "Color", None)
+    if isinstance(value, dict):
+        low = {str(k).lower(): v for k, v in value.items()}
+        if all(k in low for k in ("r", "g", "b")):
+            value = [low["r"], low["g"], low["b"]] + ([low["a"]] if "a" in low else [])
+        elif all(k in low for k in ("x", "y", "z")):
+            value = [low["x"], low["y"], low["z"]]
+    if not isinstance(value, (list, tuple)) or len(value) < 3:
+        return value
+    try:
+        nums = [float(v) for v in value[:4]]
+    except (TypeError, ValueError):
+        raise Exception(f"{what}: expected numbers, got {value!r}")
+    if linear_cls is not None and isinstance(current, linear_cls):
+        if max(nums[:3]) > 1.0:
+            col = _pixie_color_from_raw(nums)
+            try:
+                return unreal.MathLibrary.conv_color_to_linear_color(col)
+            except Exception:
+                return linear_cls(col.r / 255.0, col.g / 255.0, col.b / 255.0, col.a / 255.0)
+        return linear_cls(nums[0], nums[1], nums[2], nums[3] if len(nums) > 3 else 1.0)
+    if color_cls is not None and isinstance(current, color_cls):
+        return _pixie_color_from_raw(nums)
+    if isinstance(current, unreal.Vector):
+        return unreal.Vector(nums[0], nums[1], nums[2])
+    if isinstance(current, unreal.Rotator):
+        return unreal.Rotator(pitch=nums[0], yaw=nums[1], roll=nums[2])
+    return value
+
+
+def _pixie_check_same(what, want, got):
+    """Raises when a function-backed setter kept something else (rgb of colours, xyz of vectors)."""
+    linear_cls = getattr(unreal, "LinearColor", None)
+    color_cls = getattr(unreal, "Color", None)
+    pairs = None
+    if linear_cls is not None and isinstance(want, linear_cls) and isinstance(got, linear_cls):
+        pairs, tol = ((want.r, got.r), (want.g, got.g), (want.b, got.b)), 0.01
+    elif color_cls is not None and isinstance(want, color_cls) and isinstance(got, color_cls):
+        pairs, tol = ((want.r, got.r), (want.g, got.g), (want.b, got.b)), 1.5
+    elif isinstance(want, unreal.Vector) and isinstance(got, unreal.Vector):
+        pairs, tol = ((want.x, got.x), (want.y, got.y), (want.z, got.z)), 0.01
+    if pairs and any(abs(a - b) > tol for a, b in pairs):
+        raise Exception(f"{what}: Unreal kept {_serialize(got)} instead of the requested value")
+
+
 def _pixie_asset_for_property(raw, current):
     """'/Game/.../Asset' string for an object/class property (mesh, anim class...) -> the loaded object; else None."""
     text = str(raw or "").strip()
@@ -1316,12 +1369,17 @@ def _apply_property(obj, prop, raw_value):
             value = value if isinstance(value, bool) else str(value).strip().lower() in ("true", "1", "on", "yes")
         elif _pixie_is_enum(current):
             value = _pixie_enum_value(type(current), value)
+        else:
+            # [255, 200, 100] passed as is to set_light_color(FLinearColor) was clamped to WHITE and reported ✅
+            # (UE 5.5 run A1.3, reproduced on 5.8): convert lists to the setter's struct type first.
+            value = _pixie_coerce_like(current, value, snake)
         obj.modify()
         setter(value)
         after = _pixie_accessor_value(obj, snake)
         if isinstance(value, bool) and isinstance(after, bool) and after != value:
             hint = (" (physics needs a Movable component with a mesh and collision)" if "physics" in snake else "")
             raise Exception(f"{snake}: Unreal kept {after} instead of {value}{hint}")
+        _pixie_check_same(snake, value, after)
         return after
     value = _parse_value(raw_value)
     current = None

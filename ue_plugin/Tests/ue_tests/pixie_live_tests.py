@@ -530,6 +530,39 @@ def material_bad_ops_change_nothing():
 
 
 @test
+def ue55_material_glass_settings():
+    """C2.2: «как стекло» could not be made: no blend mode / two sided op, Opacity on Opaque silently did nothing."""
+    mg = ROOT + "/M_U55Glass"
+    ok(call("ue_material_create", mt.run_tool, "ue_material_create", {"asset_path": mg}, _args={"asset_path": mg}))
+    ops = [{"op": "add_node", "ref": "o", "kind": "Constant", "props": {"r": 0.3}},
+           {"op": "connect", "from": "o", "to": "material.Opacity"}]
+    text = call("ue_material_edit", mt.run_tool, "ue_material_edit", {"material_path": mg, "ops": json.dumps(ops)},
+                _args={"material_path": mg})
+    check("Opaque" in str(data_of(text).get("warning", "")), "Opacity on an Opaque material must be warned about", text)
+    err(mt.run_tool("ue_material_edit", {"material_path": mg, "ops": json.dumps(
+        [{"op": "set_material", "props": {"blend_mode": "glassy"}}])}), "translucent")
+    data = data_of(ok(call("ue_material_edit", mt.run_tool, "ue_material_edit", {"material_path": mg, "ops": json.dumps(
+        [{"op": "set_material", "props": {"blend_mode": "translucent", "two_sided": True}}])},
+        _args={"material_path": mg})))
+    mat = unreal.EditorAssetLibrary.load_asset(mg)
+    check(mat.get_editor_property("blend_mode") == unreal.BlendMode.BLEND_TRANSLUCENT, "blend mode not set", data)
+    check(mat.get_editor_property("two_sided") is True, "two sided not set", data)
+    check("warning" not in data and "translucent" in str(data.get("settings")), "settings must be reported", data)
+    read = data_of(ok(mt.run_tool("ue_material_read", {"material_path": mg})))
+    check("translucent" in str(read.get("settings")), "read must show the blend mode", read)
+
+
+@test
+def ue55_spawn_in_the_same_spot_warns():
+    """A2.1: two identical actors spawned into one spot were reported as one."""
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "PointLight", "[12000,3500,200]", "", "U55_TwinA",
+            _args={"label": "U55_TwinA"}))
+    text = ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "PointLight", "[12000,3500,200]", "", "U55_TwinB",
+                   _args={"label": "U55_TwinB"}))
+    check("U55_TwinA" in text and "EXACTLY here" in text, "same-spot twin must be named", text)
+
+
+@test
 def material_edit_can_be_undone():
     n = mat_nodes()
     ok(call("ue_material_edit", mt.run_tool, "ue_material_edit", {"material_path": M, "ops": json.dumps(
@@ -695,7 +728,7 @@ def _dump(started, running=None):
 
 def _clean():
     for a in EAS.get_all_level_actors():
-        if a.get_actor_label().startswith(("PL_", "UN_", "RB_", "GD_", "Pixie_", "SH_", "BR_", "FS_")):
+        if a.get_actor_label().startswith(("PL_", "UN_", "RB_", "GD_", "Pixie_", "SH_", "BR_", "FS_", "U55_")):
             EAS.destroy_actor(a)
     if EAL.does_directory_exist(ROOT):
         EAL.delete_directory(ROOT)
@@ -847,6 +880,223 @@ def regress_new_level_create_and_switch_does_not_crash():
     check(unreal.EditorAssetLibrary.does_asset_exist(path), "level asset created", text)
     err(ue_tools.ue_load_level(path, True), "already exists")
     err(ue_tools.ue_load_level("/Game/PixieTests/Lvl_NoSuchLevel"), "No level at this path")
+
+# ---------------------------------------------------------------------------
+# 1.8.6: UE 5.5 stress run (REPORT_pixie_ue55_stress_1.8.5) — reproductions of the tool defects
+# ---------------------------------------------------------------------------
+
+def call_in_turn(tool_name, fn, *args, **kwargs):
+    """Like call(), but the model's turn goes on (several tools of ONE user request)."""
+    margs = kwargs.pop("_args", None) or {}
+    entry = journal.begin(tool_name, margs)
+    token = ue_bridge.UNDO_TITLE.set(entry.title if entry is not None else None)
+    try:
+        result = fn(*args, **kwargs)
+    finally:
+        ue_bridge.UNDO_TITLE.reset(token)
+    journal.finish(entry, str(result))
+    return result
+
+
+@test
+def ue55_select_and_focus_prefer_exact_label():
+    """A1.4: 'Cube,Sphere' selected SM_ChamferCube2 and SkyAtmosphere (first substring hit in the level)."""
+    # spawned FIRST, so a level-order substring search meets them before the exact ones (as in the template level)
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cube", "[12000,0,50]", "", "U55_SM_ChamferZqCube2",
+            _args={"label": "U55_SM_ChamferZqCube2"}))
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "sphere", "[12000,300,50]", "", "U55_SkyAtmoZqSphere",
+            _args={"label": "U55_SkyAtmoZqSphere"}))
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cube", "[12000,600,50]", "", "ZqCube",
+            _args={"label": "ZqCube"}))
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "sphere", "[12000,900,50]", "", "ZqSphere",
+            _args={"label": "ZqSphere"}))
+    text = ok(ue_bridge.run_with_args(ue_bridge.SELECT_ACTORS_SCRIPT, identifiers=["ZqCube", "ZqSphere"]))
+    labels = sorted(a.get_actor_label() for a in EAS.get_selected_level_actors())
+    check(labels == ["ZqCube", "ZqSphere"], "exact labels must win over substring hits", labels, text)
+    check("ZqCube" in text and "label" in text, "the reply must show labels", text)
+    text = ue_bridge.run_with_args(ue_bridge.FOCUS_ACTORS_SCRIPT, identifiers=["ZqCube"])
+    labels = sorted(a.get_actor_label() for a in EAS.get_selected_level_actors())
+    check(labels == ["ZqCube"], "focus picked another actor", labels, text)
+    # an ambiguous partial name is reported, not silently replaced by the first hit
+    text = ue_bridge.run_with_args(ue_bridge.SELECT_ACTORS_SCRIPT, identifiers=["Zq"])
+    check("ambiguous" in text.lower(), "ambiguity not reported", text)
+    for a in EAS.get_all_level_actors():
+        if a.get_actor_label() in ("ZqCube", "ZqSphere"):
+            EAS.destroy_actor(a)
+
+
+@test
+def ue55_light_color_on_light_actor_is_applied():
+    """A1.3/A2.1/A2.5: LightColor on a PointLight ACTOR returned ✅ and the light stayed white."""
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "PointLight", "[12000,2000,200]", "", "U55_Lamp",
+            _args={"label": "U55_Lamp"}))
+    text = ue_bridge.run_with_args(ue_bridge.SET_PROPERTY_SCRIPT, identifier="U55_Lamp", property_name="LightColor",
+                                   value="[255,200,100]", component_class="")
+    col = actor("U55_Lamp").get_component_by_class(unreal.PointLightComponent).get_editor_property("light_color")
+    check([col.r, col.g, col.b] == [255, 200, 100], "light colour not applied", [col.r, col.g, col.b], text)
+    check(str(text).startswith("✅"), "tool must report success only when applied", text)
+
+
+@test
+def ue55_undo_after_a_command_that_changed_nothing():
+    """B2.7: 'отмени последнее' after a no-op command refused with «another edit (Pixie #27 …)» — its own step."""
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "PointLight", "[12000,2500,200]", "", "U55_NoOp",
+            _args={"label": "U55_NoOp"}))
+    ok(call("ue_set_property", ue_bridge.run_with_args, ue_bridge.SET_PROPERTY_SCRIPT, identifier="U55_NoOp",
+            property_name="Intensity", value="7000", component_class="", _args={"identifier": "U55_NoOp"}))
+    # the same value again: Unreal keeps no transaction for an edit that changed nothing
+    ok(call("ue_set_property", ue_bridge.run_with_args, ue_bridge.SET_PROPERTY_SCRIPT, identifier="U55_NoOp",
+            property_name="Intensity", value="7000", component_class="", _args={"identifier": "U55_NoOp"}))
+    text = ue_undo.ue_undo_tool("undo")
+    check("another edit" not in text, "own earlier step taken for the user's edit", text, history())
+    check(text.startswith("✅"), "undo of a no-op command must not fail", text)
+    comp = actor("U55_NoOp").get_component_by_class(unreal.PointLightComponent)
+    check(abs(comp.get_editor_property("intensity") - 7000) < 0.1, "earlier command must stay", text)
+
+
+@test
+def ue55_undo_does_not_restore_a_mapping_to_a_deleted_action():
+    """D1.6/D2.3: undo of 'unmap Q + delete IA_Dash' brought back Q → IA_Dash that no longer exists."""
+    ia = ROOT + "/IA_U55Dash"
+    imc = ROOT + "/IMC_U55"
+    ok(it.run_tool("ue_input", {"action": "create_action", "asset_path": ia, "value_type": "bool"}))
+    ok(it.run_tool("ue_input", {"action": "create_context", "asset_path": imc}))
+    ok(call("ue_input", it.run_tool, "ue_input", {"action": "map_key", "context_path": imc, "action_path": ia,
+                                                  "key": "Q"}, _args={"action": "map_key"}))
+    ok(call_in_turn("ue_input", it.run_tool, "ue_input", {"action": "unmap_key", "context_path": imc,
+                                                          "action_path": ia, "key": "Q"}, _args={"action": "unmap_key"}))
+    ok(call_in_turn("ue_delete_asset", ue_tools.ue_delete_asset, ia, True, _args={"paths": ia}))
+    journal.end_turn()
+    text = ue_undo.ue_undo_tool("undo")
+    rows = data_of(it.run_tool("ue_input", {"action": "list_mappings", "context_path": imc})).get("mappings", [])
+    check(not rows, "a mapping to the deleted action came back", rows, text)
+    check("deleted" in text.lower(), "the reply must say why it was not undone", text)
+
+
+@test
+def ue55_bp_components_list_has_no_duplicates():
+    """B2.1/B2.5: components_now printed every component twice."""
+    bp = ROOT + "/BP_U55Comps"
+    bt.run_tool("ue_bp_create", {"asset_path": bp, "parent_class": "Actor"})
+    text = bt.run_tool("ue_bp_components", {"blueprint_path": bp, "action": "add", "component_class": "PointLightComponent",
+                                             "component_name": "LampLight"})
+    text = bt.run_tool("ue_bp_components", {"blueprint_path": bp, "action": "add", "component_class": "BoxComponent",
+                                             "component_name": "TriggerBox"})
+    now = data_of(text).get("components_now") or []
+    check(len(now) == len(set(now)), "duplicate names in components_now", now, text)
+
+
+@test
+def ue55_subtractive_brush_with_nothing_to_cut_is_not_left_behind():
+    """G1.5: a subtractive brush over mesh walls cuts nothing, but the useless Box Brush stayed in the level."""
+    before = {a.get_name() for a in EAS.get_all_level_actors()}
+    text = call("ue_add_brush", ue_tools.ue_add_brush, "box", "[13000,0,100]", "", "subtractive", "", "U55_Cut",
+                _args={"label": "U55_Cut"})
+    new = [a.get_actor_label() for a in EAS.get_all_level_actors() if a.get_name() not in before]
+    check(not new, "a brush that cuts nothing must not be created", new, text)
+    check(str(text).startswith("❌"), "the reply must say nothing was made", text)
+
+
+@test
+def ue55_beside_with_explicit_higher_z():
+    """F2.2: 'второй куб рядом, чуть выше' — location.z was ignored with relative_to."""
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cube", "[14000,0,-50]", "", "U55_Floor",
+            _args={"label": "U55_Floor"}))
+    actor("U55_Floor").set_actor_scale3d(unreal.Vector(10.0, 10.0, 1.0))
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cube", "[14000,0,50]", "", "U55_First",
+            _args={"label": "U55_First"}))
+    text = ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cube", "[14000,0,160]", "", "U55_Second",
+                   "U55_First", "right", _args={"label": "U55_Second"}))
+    o, e = actor("U55_Second").get_actor_bounds(False)
+    check(abs(o.z - 160) < 1.0, "the asked height must be kept beside the target", o, text)
+
+
+@test
+def ue55_line_trace_works_in_the_editor_world():
+    """Probe for the floor checks: does a downward line trace hit a mesh in the editor world (no PIE)?"""
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cube", "[15000,0,-50]", "", "U55_TraceFloor",
+            _args={"label": "U55_TraceFloor"}))
+    world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
+    hit = unreal.SystemLibrary.line_trace_single(world, unreal.Vector(15000, 0, 500), unreal.Vector(15000, 0, -500),
+                                                 unreal.TraceTypeQuery.TRACE_TYPE_QUERY1, False, [],
+                                                 unreal.DrawDebugTrace.NONE, True)
+    check(hit is not None, "line_trace_single returned None", hit)
+    t = hit.to_tuple()
+    RESULTS_EXTRA["line_trace_tuple"] = repr(t)[:600]
+    blocking, impact = t[0], t[4]
+    check(blocking and abs(impact.z) < 1.0, "trace must hit the floor top z=0", t)
+
+
+@test
+def ue55_function_setter_converts_and_verifies_colours():
+    """A1.3 root cause: a function-backed setter got [255,200,100] as is; set_light_color clamped it to white."""
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "PointLight", "[12000,3000,200]", "", "U55_SetterLamp",
+            _args={"label": "U55_SetterLamp"}))
+    script = ("_a = _find_actor('U55_SetterLamp')\n"
+              "_c = _a.get_component_by_class(unreal.PointLightComponent)\n"
+              "_v = _pixie_coerce_like(unreal.LinearColor(1, 1, 1, 1), _parse_value('[255,200,100]'), 'light_color')\n"
+              "_c.set_light_color(_v)\n"
+              "_k = _c.get_editor_property('light_color')\n"
+              "_output({'linear': [_v.r, _v.g, _v.b], 'color': [_k.r, _k.g, _k.b]})\n")
+    text = ue_bridge.run_with_args(script)
+    raw = str(text)
+    try:
+        data = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
+    except ValueError:
+        data = {}
+    check(data.get("color") == [255, 200, 100], "sRGB 0-255 must survive the setter", text)
+    lin = data.get("linear") or [9, 9, 9]
+    check(all(0.0 <= v <= 1.0 for v in lin) and lin[0] > lin[1] > lin[2], "linear colour expected", text)
+
+
+@test
+def content_generate_and_import_texture_set_sound_and_material():
+    """generate_texture / generate_sound (stdlib, no keys) + ue_import: textures with the right compression and sRGB,
+    a SoundWave, and a material wired from the set — the second brain's asset path on every UE version."""
+    import content_tools as cont
+    out = os.path.join(os.path.dirname(RESULTS), "generated")
+    tex = cont.make_texture("bricks", name="LiveWall", size=128, maps="all", seed=4, folder=out)
+    snd = cont.make_sound("coin", name="LiveCoin", folder=out)
+    dest = ROOT + "/Content"
+    text = ok(cont.ue_import({"files": list(tex["files"].values()) + [snd["file"]], "destination": dest,
+                              "make_material": True, "replace": True}))
+    base = unreal.load_asset(dest + "/T_LiveWall_BaseColor")
+    normal = unreal.load_asset(dest + "/T_LiveWall_Normal")
+    rough = unreal.load_asset(dest + "/T_LiveWall_Roughness")
+    wav = unreal.load_asset(dest + "/LiveCoin")
+    check(isinstance(base, unreal.Texture2D) and isinstance(normal, unreal.Texture2D), "textures imported", text)
+    check(isinstance(rough, unreal.Texture2D), "roughness imported", text)
+    check(isinstance(wav, unreal.SoundWave), "sound imported as SoundWave", text)
+    check(normal.get_editor_property("compression_settings") == unreal.TextureCompressionSettings.TC_NORMALMAP,
+          "normal map compression", normal.get_editor_property("compression_settings"))
+    check(not normal.get_editor_property("srgb") and not rough.get_editor_property("srgb"), "linear data maps")
+    check(base.get_editor_property("srgb"), "base color stays sRGB")
+    mats = [a for a in EAL.list_assets(dest, recursive=False) if "/M_" in a]
+    check(mats, "a material was made from the set", text, EAL.list_assets(dest, recursive=False))
+    mat = unreal.load_asset(mats[0].split(".")[0])
+    check(isinstance(mat, unreal.Material), "material asset", mats)
+    mel = unreal.MaterialEditingLibrary
+    check(mel.get_material_property_input_node(mat, unreal.MaterialProperty.MP_BASE_COLOR) is not None,
+          "BaseColor is wired", text)
+    check(mel.get_material_property_input_node(mat, unreal.MaterialProperty.MP_NORMAL) is not None,
+          "Normal is wired", text)
+    again = ok(cont.ue_import({"files": [tex["files"]["basecolor"]], "destination": dest, "replace": True}))
+    check("T_LiveWall_BaseColor" in again, "re-import replaces in place", again)
+    err(cont.ue_import({"files": [os.path.join(out, "missing.png")], "destination": dest}), "not found")
+
+
+@test
+def unreal_mcp_proxy_answers_on_59_and_refuses_before():
+    """UE 5.9+: the official ModelContextProtocol server (auto-start written by Pixie) is reachable through
+    unreal_mcp; older engines get a clear "needs 5.9" answer without any network call."""
+    import unreal_mcp as um
+    version = ue_versions.major_minor(unreal.SystemLibrary.get_engine_version())
+    if not um.supported(version):
+        text = um.call_tool({"action": "list_toolsets"}, version=version, starter=lambda: "")
+        check("5.9" in text, "older engine refused", text)
+        return
+    unreal.SystemLibrary.execute_console_command(None, "ModelContextProtocol.StartServer")
+    RESULTS_EXTRA["mcp_note"] = "server started in-process; HTTP is served from the game thread, checked by the app"
 
 def main():
     started = time.time()

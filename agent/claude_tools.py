@@ -13,18 +13,22 @@ import time
 from typing import Any, Callable
 
 import claude_agent
+import cli_brains
 import openrouter_agent
 import resource_locks
 from job_manager import Job, JobManager
 
 # English card title on the home screen (localization uses the same wording in every UI language).
 CARD_TITLE_EN = "Second brain for heavy tasks"
-PROVIDERS = ("claude", "openrouter")
+PROVIDERS = ("claude", "codex", "gemini", "openrouter")
+CLI_PROVIDERS = ("codex", "gemini")   # the same session model as Claude Code (resume by session id)
+SESSION_PROVIDERS = ("claude",) + CLI_PROVIDERS
 
 DELEGATION_PROMPT = """
 🤝 SECOND BRAIN FOR HEAVY TASKS — INCLUDING WINDOWS WORK (tool `claude_delegate`, status in `background_tasks`):
-The user can connect a second brain on the Pixie home screen: Claude Code CLI (their Claude subscription) or
-OpenRouter (any tool-capable model: DeepSeek, Qwen, Claude, GPT … paid per use). Either way it is a strong agent
+The user can connect a second brain on the Pixie home screen: Claude Code CLI (their Claude subscription), Codex CLI
+(their ChatGPT subscription), Gemini CLI (their Google account) or OpenRouter (any tool-capable model: DeepSeek, Qwen,
+Claude, GPT … paid per use). Either way it is a strong agent
 that works in the background while you keep talking. It works across the WHOLE Windows PC like a desktop IDE agent:
 files anywhere on the PC, cmd/PowerShell, installed programs, windows, typing/pressing keys, processes and
 screenshots — and the Unreal Editor and project too.
@@ -42,7 +46,10 @@ DELEGATE to the second brain as soon as the request is beyond that:
   button/door/pickup with logic, a game mechanic), or any Unreal task your own tools FAILED at once (❌ or ⚠️ after
   you fixed the arguments from the error) or that your tools cannot do at all. The goal is that the user's request
   is done the FIRST time: do not try the same failing thing a third time and do not give up with "I can't".
-If the user explicitly asks for Claude, OpenRouter or a specific model (e.g. DeepSeek), delegate with that `provider`.
+If the user explicitly asks for Claude, Codex/ChatGPT/OpenAI, Gemini CLI, OpenRouter or a specific model (e.g. DeepSeek),
+delegate with that `provider`. The second brain can also MAKE assets: 3D models (in Blender), custom textures, sounds and
+images — delegate "сделай модель бочки / набор текстур для замка / звуки для уровня" when it is more than one quick
+generate_texture / generate_sound call.
 WHEN TO ASK: an UNREAL task the user asked you to do (their project, level, Blueprints, materials, C++) is delegated
 right away without asking: say in one sentence that you hand it to the second brain because your tools could not do
 it, then call claude_delegate. ASK FIRST (one short sentence, call only after a yes) for Windows/system changes
@@ -50,7 +57,7 @@ it, then call claude_delegate. ASK FIRST (one short sentence, call only after a 
 not explicitly ask for. (A "no" means: do it yourself or explain what is possible.) If the second brain is not
 connected, say what failed and offer to connect it on the home screen.
 How to delegate well:
-- `provider`: claude | openrouter | auto. `auto` (or leaving it out) uses whichever brain the user selected on the
+- `provider`: claude | codex | gemini | openrouter | auto. `auto` (or leaving it out) uses whichever brain the user selected on the
   Pixie home screen. Use `openrouter` when the user asks for DeepSeek/OpenRouter, or when Claude is not connected but
   OpenRouter is.
 - `task`: a complete, self-contained brief IN ENGLISH: goal, exact files/classes/assets or Windows paths (from your
@@ -170,6 +177,8 @@ def openrouter_not_ready_text(status) -> str:
 def provider_for(args: dict, config: dict) -> str:
     """claude | openrouter: an explicit `provider` wins, else the provider selected on the home screen."""
     raw = str((args or {}).get("provider") or "").strip().lower()
+    raw = {"openai": "codex", "chatgpt": "codex", "gpt": "codex", "gemini_cli": "gemini", "google": "gemini",
+           "claude_code": "claude", "anthropic": "claude"}.get(raw, raw)
     if raw in PROVIDERS:
         return raw
     chosen = str((config or {}).get("heavy_provider") or "claude").strip().lower()
@@ -210,17 +219,23 @@ def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[]
         return (f"✅ OpenRouter ({model}) started background task #{job.id} \"{title}\". Locked zone: {zone_text}.{limit} "
                 "Tell the user in one sentence that OpenRouter is working on it in the background and they can keep "
                 "working with you; you will announce the result. Do not wait or poll.")
-    billing = " (billed per token: Claude Code is signed in with an API key)" if status.code == "api_billing" else ""
+    label = cli_brains.LABELS.get(provider, "Claude")
+    billing = (f" (billed per token: {label} is signed in with an API key)" if status.code == "api_billing" else "")
     if job.state == "queued":
-        wait = job.progress[-1] if job.progress else "another Claude task is running"
-        return (f"✅ Queued for Claude as background task #{job.id} \"{title}\" — it starts by itself ({wait}). "
+        wait = job.progress[-1] if job.progress else f"another {label} task is running"
+        return (f"✅ Queued for {label} as background task #{job.id} \"{title}\" — it starts by itself ({wait}). "
                 f"Zone: {zone_text}.{billing} Tell the user briefly; do not wait or poll.")
-    return (f"✅ Claude started background task #{job.id} \"{title}\". Locked zone: {zone_text}.{billing} "
-            "Tell the user in one sentence that Claude is working on it in the background and they can keep working "
+    return (f"✅ {label} started background task #{job.id} \"{title}\". Locked zone: {zone_text}.{billing} "
+            f"Tell the user in one sentence that {label} is working on it in the background and they can keep working "
             "with you; you will announce the result. Do not wait or poll.")
 
 
 def _status(provider: str, config: dict, status_check=None):
+    if provider in CLI_PROVIDERS:
+        status = (status_check or (lambda c: cli_brains.check_status(provider, c)))(config)
+        if not status.ready and status_check is None:
+            status = cli_brains.check_status(provider, config, use_cache=False)
+        return status, (None if status.ready else cli_brains.not_ready_text(status, CARD_TITLE_EN))
     if provider == "openrouter":
         status = (status_check or openrouter_agent.check_status)(config)
         if not status.ready and status_check is None:
@@ -252,13 +267,21 @@ def _make_work(provider: str, status, run_cfg: dict, ctx: dict, mcp, runner, fir
                     extra = {"history": past} if past else {}
                     ok, text = fn(job, status.model, prompt, run_cfg, project_dir, endpoint, extra_dirs, **extra)
                     past = job.meta.get("_messages")
+                elif provider in CLI_PROVIDERS:
+                    extra = {"resume": sid} if sid else {}
+                    if runner is not None:
+                        ok, text = runner(job, status.cli, prompt, run_cfg, project_dir, endpoint, extra_dirs, **extra)
+                    else:
+                        ok, text = cli_brains.run_task(job, provider, status.cli, prompt, run_cfg, project_dir,
+                                                       endpoint, extra_dirs, **extra)
+                    sid = job.meta.get("session_id") or ""
                 else:
                     fn = runner or claude_agent.run_task
                     extra = {"resume": sid} if sid else {}
                     ok, text = fn(job, status.cli, prompt, run_cfg, project_dir, endpoint, extra_dirs, **extra)
                     sid = job.meta.get("session_id") or ""
                 left = job.take_messages() if hasattr(job, "take_messages") else []
-                if not left or job.cancel_requested or (provider == "claude" and not sid) or \
+                if not left or job.cancel_requested or (provider in SESSION_PROVIDERS and not sid) or \
                         (provider == "openrouter" and not past):
                     return ok, text
                 prompt = "Message from the user (typed in the Pixie console): " + "\n\n".join(left)
@@ -297,7 +320,7 @@ def start_task(provider: str, task: str, args: dict, *, config: dict, jobs: JobM
         meta["model"] = status.model
         jobs.max_parallel["openrouter"] = max(1, int(config.get("openrouter_max_parallel") or 1))
     else:
-        jobs.max_parallel["claude"] = max(1, int(config.get("claude_max_parallel") or 1))
+        jobs.max_parallel[provider] = max(1, int(config.get(f"{provider}_max_parallel") or config.get("claude_max_parallel") or 1))
     work = _make_work(provider, status, run_cfg, ctx, mcp, runner, prompt)
     job = jobs.submit(provider, title, work, resources=zone, announce=not direct, meta=meta)
     if not isinstance(job, Job):
@@ -367,7 +390,8 @@ def console_send(text: str, job_id: int | None = None, provider: str | None = No
         else:
             sid = str(meta.get("session_id") or "")
             if not sid:
-                return False, "This Claude task has no session to continue: start a new chat.", job
+                label = cli_brains.LABELS.get(provider, "Claude")
+                return False, f"This {label} task has no session to continue: start a new chat.", job
             work = _make_work(provider, status, run_cfg, ctx, mcp, None, text, resume=sid)
         job.add_event("user", text)
         resumed = jobs.resume(job.id, work, announce=False)
@@ -478,8 +502,8 @@ def build_declarations(types: Any) -> list:
         F(
             name="claude_delegate",
             description=(
-                "Hand a HEAVY task to the user's second brain: Claude Code (their Claude subscription) or an OpenRouter "
-                "model. It works across the whole Windows PC like a desktop IDE agent (files, cmd/PowerShell, programs, "
+                "Hand a HEAVY task to the user's second brain: Claude Code, Codex (ChatGPT), Gemini CLI or an "
+                "OpenRouter model. It works across the whole Windows PC like a desktop IDE agent (files, cmd/PowerShell, programs, "
                 "windows, processes, screenshots) and in the Unreal project. Runs in the background; you keep talking. "
                 "Pixie locks the given zone for the task. Returns at once; the result arrives later as a "
                 "[Background task …] message."
@@ -492,8 +516,8 @@ def build_declarations(types: Any) -> list:
                 "kind": S(type="STRING", format="enum", enum=["cpp", "blueprint", "debug", "refactor", "build", "analysis",
                                                                  "windows", "system"],
                           description="windows/system = whole-PC Windows work (PowerShell scripts, installs, bulk files, programs); no Unreal zone is locked"),
-                "provider": S(type="STRING", format="enum", enum=["auto", "claude", "openrouter"],
-                              description="auto = the brain selected on the Pixie home screen; openrouter for DeepSeek/OpenRouter requests; claude for Claude Code"),
+                "provider": S(type="STRING", format="enum", enum=["auto", "claude", "codex", "gemini", "openrouter"],
+                              description="auto = the brain selected on the Pixie home screen; claude = Claude Code; codex = OpenAI Codex (ChatGPT); gemini = Gemini CLI; openrouter for DeepSeek/OpenRouter requests"),
                 "title": S(type="STRING", description="3-6 word title for the panel and announcements"),
             }, required=["task"]),
         ),

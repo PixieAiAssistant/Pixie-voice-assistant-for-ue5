@@ -111,8 +111,22 @@ def undo_last(redo: bool = False) -> str:
     titles = [e.title for e in group if e.title]
     if not titles:
         return "❌ The last command had no actions that can be undone through Unreal's edit history."
+    deleted = [] if redo else _deleted_in_turn(group[0].turn)
+    if deleted:
+        # The same command also deleted asset FILES, which the editor's undo cannot bring back. Undoing its key
+        # unmapping restored «Q → IA_Dash» for an IA_Dash that no longer exists (UE 5.5 run D1.6/D2.3, reproduced).
+        names = {n.lower() for n in deleted}
+        dangling = [e for e in group if e.category == "act_input" and e.target.lower() in names]
+        if dangling:
+            return (f"❌ Not undone: the last command also DELETED the asset(s) {', '.join(deleted)}, and undo cannot "
+                    "bring deleted assets back — undoing its Enhanced Input change would leave a key bound to an asset "
+                    "that does not exist. Nothing was changed. Tell the user; to have it back, create the Input Action "
+                    "again (ue_input create_action) and bind the key (map_key).")
+    # Pixie's own FAILED steps may have left a step in the history (a script that reported an error after a change):
+    # they are stepped over like selection clicks, never taken for the user's work.
+    skippable = sorted(set(SELECTION_TITLES) | set(journal.failed_titles()))
     data = _run(_UNDO_SCRIPT, mode="redo" if redo else "undo", titles=titles, steps=len(titles),
-                selection_titles=sorted(SELECTION_TITLES))
+                selection_titles=skippable)
     if data.get("fallback"):
         if redo:
             journal.mark_redone(group)
@@ -126,10 +140,21 @@ def undo_last(redo: bool = False) -> str:
     if data.get("error"):
         return f"❌ Did not work: {data['error']}"
     done = set(data.get("done") or [])
+    labels = ", ".join(e.model_label for e in group)
     if not done:
         top = data.get("top") or ""
+        blocker = data.get("blocker") or top
+        own = journal.title_ids()
+        first_id = min(e.id for e in group)
+        if not redo and blocker in own and own[blocker] < first_id:
+            # The newest step in the history is an EARLIER command of Pixie's: Unreal keeps no step for an edit that
+            # changed nothing (a value that was already set), so this command left nothing to undo. It used to be
+            # refused as «another edit in the editor (Pixie #27 …)» — Pixie's own step (UE 5.5 run B2.7, reproduced).
+            journal.mark_undone(group)
+            return (f"✅ Nothing to roll back: the last command ({labels}) changed nothing in the editor (the values were "
+                    f"already like that), so there was no step to undo. The command before it («{blocker}») is still in "
+                    "place: tell the user so; undo it only if they ask again ('отмени ещё раз').")
         if top and top not in titles:
-            blocker = data.get("blocker") or top
             return (f"❌ Not undoing: after Pixie's action there was another edit in the editor («{blocker}»). "
                     "To avoid touching your work, undo by hand with Ctrl+Z or Edit → Undo History.")
         # Unreal does not keep transactions without changes: so there was nothing to undo.
@@ -137,9 +162,21 @@ def undo_last(redo: bool = False) -> str:
         journal.mark_redone(group)
     else:
         journal.mark_undone(group)
-    labels = ", ".join(e.model_label for e in group)
     verb = "Redid" if redo else "Undid"
-    return f"✅ {verb}: {labels} ({len(group)} action(s))"
+    text = f"✅ {verb}: {labels} ({len(group)} action(s))"
+    if deleted:
+        text += (f". The asset(s) {', '.join(deleted)} deleted by that command are NOT restored (undo cannot bring "
+                 "deleted assets back): say so — what referenced them now shows a default/empty slot.")
+    return text
+
+
+def _deleted_in_turn(turn: int) -> list[str]:
+    """Names of asset files successfully deleted by the command `turn`."""
+    names: list[str] = []
+    for entry in journal.turn_entries(turn):
+        if entry.state == "done" and entry.deleted_assets:
+            names.extend(n for n in entry.deleted_assets if n not in names)
+    return names
 
 
 def history_text() -> str:
