@@ -2,6 +2,10 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.8.5
+
+1.8.2, 1.8.3 and 1.8.4 were never published: each release build stopped at a unit test. 1.8.2 and 1.8.3 hit a test that needs a Desktop folder, which the GitHub runner does not have (fixed in 1.8.4). 1.8.4 then hit `test_kill_success_is_checked_by_the_process_not_the_text`: the test feeds cp866 taskkill output («Успешно: …») and relied on the host's OEM code page to decode it, but the runner is an English Windows (OEM 437), so the bytes decoded as cp437 mojibake. The test now pins the console code page to 866, which is what a Russian Windows has. No app code changed; 1.8.5 contains everything from 1.8.2 – 1.8.4.
+
 ## 1.8.4
 
 1.8.2 and 1.8.3 were never published: their release builds stopped at a unit test that needs a Desktop folder, which the GitHub runner does not have. 1.8.4 contains everything from both.

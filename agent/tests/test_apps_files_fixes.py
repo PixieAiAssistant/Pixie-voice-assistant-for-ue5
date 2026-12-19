@@ -154,8 +154,12 @@ class CloseTest(unittest.TestCase):
     def test_kill_success_is_checked_by_the_process_not_the_text(self):
         russian = "Успешно: процесс с идентификатором 14896 успешно завершен.".encode("cp866")
         done = subprocess.CompletedProcess([], 0, stdout=russian, stderr=b"")
+        # The test describes a Russian Windows (OEM code page 866). The GitHub runner is English (OEM 437), which
+        # decodes the same cp866 bytes as cp437 mojibake, so the console code page is pinned here instead of
+        # reading the host's: the 1.8.4 release build stopped on this test for exactly that reason.
         with mock.patch.object(win_apps.subprocess, "run", return_value=done), \
-                mock.patch.object(win_apps, "pid_alive", return_value=False):
+                mock.patch.object(win_apps, "pid_alive", return_value=False), \
+                mock.patch.object(win_apps.ctypes.windll.kernel32, "GetOEMCP", return_value=866):
             ok, detail = win_apps.kill_pid_verified(14896)
         self.assertTrue(ok)
         self.assertIn("Успешно", detail, "decoded from the console code page, no mojibake")

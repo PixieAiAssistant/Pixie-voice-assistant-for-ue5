@@ -139,8 +139,9 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
-## What's new in 1.8.4
+## What's new in 1.8.5
 
+* **The 1.8.2 – 1.8.4 releases are published here.** This build carries everything from those three versions (below); the only change since the 1.8.4 tag is a unit test that no longer depends on the Windows language — it was the test that stopped the 1.8.4 release build on the English GitHub runner.
 * **Typed chat:** a keyboard button on the floating panel opens a small chat with Pixie; it shows the voice conversation too.
 * **New project tools:** read the editor log, project files and plugins; move the viewport camera and take screenshots; rename, move and duplicate assets.
 * **One look for every window,** and the app says clearly that the Google AI Studio key is free.
