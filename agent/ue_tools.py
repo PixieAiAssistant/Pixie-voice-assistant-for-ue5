@@ -990,13 +990,73 @@ _force = bool(force)
 _deleted, _blocked, _missing, _failed, _refused = [], [], [], [], []
 
 def _pkg(path):
-    p = _normalize_game_path(path)
+    raw = str(path).strip()
+    # /Engine/..., /Script/..., plugin roots keep their root (normalising made them /Game/Engine/... = "not found").
+    p = raw if (raw.startswith("/") and not raw.lower().startswith(("/game/", "/game"))) else _normalize_game_path(raw)
     return p.split(".")[0] if "." in p.rsplit("/", 1)[-1] else p
 
 try:
     _aes = unreal.get_editor_subsystem(unreal.AssetEditorSubsystem)
 except Exception:
     _aes = None
+
+# The asset registry learns a package's references when it is saved and indexed, not at once: right after saving a
+# material instance its parent had NO referencers, and the parent was deleted (1.8.3 live scenario). Finish pending
+# scans and rescan the target folders synchronously (where related assets usually are) before asking.
+_ar = unreal.AssetRegistryHelpers.get_asset_registry()
+try:
+    _ar.wait_for_completion()
+except Exception:
+    pass
+try:
+    _ar.scan_paths_synchronous(sorted(set(_pkg(p).rsplit("/", 1)[0] for p in _paths if _pkg(p).startswith("/Game/"))), True)
+except Exception:
+    pass
+# Unsaved assets are invisible to the registry: their references cannot be checked at all.
+_dirty = []
+try:
+    _dirty = [str(p.get_name()) for p in (unreal.EditorLoadingAndSavingUtils.get_dirty_content_packages() or [])]
+except Exception:
+    _dirty = []
+
+
+def _level_users(pkg):
+    # Actors of the open level that use the asset (an unsaved level is invisible to the registry as well):
+    # their class (a Blueprint), meshes and materials.
+    users = []
+    try:
+        actors = _eas().get_all_level_actors()
+    except Exception:
+        return users
+    for a in actors:
+        hit = False
+        try:
+            hit = str(a.get_class().get_path_name()).split(".")[0] == pkg
+        except Exception:
+            pass
+        if not hit:
+            try:
+                for comp in a.get_components_by_class(unreal.MeshComponent):
+                    objs = []
+                    for getter in ("get_materials",):
+                        fn = getattr(comp, getter, None)
+                        if fn:
+                            objs.extend(fn() or [])
+                    for prop in ("static_mesh", "skeletal_mesh_asset", "skeletal_mesh"):
+                        try:
+                            objs.append(comp.get_editor_property(prop))
+                        except Exception:
+                            pass
+                    if any(o is not None and str(o.get_path_name()).split(".")[0] == pkg for o in objs):
+                        hit = True
+                        break
+            except Exception:
+                pass
+        if hit:
+            users.append(_safe_label(a) or a.get_name())
+            if len(users) >= 10:
+                break
+    return users
 
 for raw in _paths:
     pkg = _pkg(raw)
@@ -1021,9 +1081,17 @@ for raw in _paths:
         refs = [str(r) for r in (_eal.find_package_referencers_for_asset(pkg, False) or []) if str(r) != pkg]
     except Exception:
         refs = []
-    if refs and not _force:
-        _blocked.append({"path": pkg, "reason": "other assets/levels use it; deleting would break them. Pass force=true "
-                         "only if the user agrees", "used_by": refs[:15]})
+    users = _level_users(pkg)
+    unsaved = [d for d in _dirty if d != pkg and not d.startswith("/Temp") and d not in _paths]
+    if (refs or users) and not _force:
+        _blocked.append({"path": pkg, "reason": "other assets or actors of the level use it; deleting would break "
+                         "them. Pass force=true only if the user agrees", "used_by": refs[:15],
+                         "actors_on_level": users})
+        continue
+    if unsaved and not _force:
+        _blocked.append({"path": pkg, "reason": "there are UNSAVED assets, and Unreal cannot tell whether they use it. "
+                         "Ask the user to save them (File > Save All) and try again, or pass force=true if they agree",
+                         "unsaved": unsaved[:15]})
         continue
     try:
         asset = _eal.load_asset(pkg)
@@ -1043,8 +1111,9 @@ for raw in _paths:
     else:
         _failed.append(f"{pkg}: Unreal did not delete it (it may be in use by the level or open)")
 
-_res = {"deleted": _deleted, "deleted_count": len(_deleted),
-        "note": "deleted from the project in the editor; this cannot be undone with ue_undo"}
+_res = {"deleted": _deleted, "deleted_count": len(_deleted)}
+if _deleted:
+    _res["note"] = "deleted from the project in the editor; this cannot be undone with ue_undo"
 if _blocked:
     _res["not_deleted_in_use"] = _blocked
 if _missing:
@@ -1053,8 +1122,9 @@ if _refused:
     _res["refused"] = _refused
 if _failed:
     _res["error"] = "failed: " + "; ".join(_failed)
-elif not _deleted and not _blocked:
-    _res["error"] = "nothing was deleted"
+elif not _deleted:
+    # Only refusals: an error, so the reply never starts with ✅ while nothing was deleted.
+    _res["error"] = ("nothing was deleted: " + "; ".join(b["reason"] for b in _blocked)) if _blocked else "nothing was deleted"
 _output(_res)
 """
 

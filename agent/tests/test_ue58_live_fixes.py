@@ -299,6 +299,29 @@ class ScriptContractTest(unittest.TestCase):
         self.assertIn('startswith("/Game/")', script)
         self.assertTrue(ue_tools.ue_delete_asset("").startswith("❌"))
 
+    def test_delete_asset_rescans_and_sees_unsaved_and_level_users(self):
+        # Found in the UE 5.8 live run: right after saving, the registry had no referencers and a used parent
+        # material was deleted; /Engine paths were rewritten to /Game/Engine and reported "not found".
+        import ue_tools
+        script = ue_tools.DELETE_ASSET_SCRIPT
+        for piece in ("scan_paths_synchronous", "wait_for_completion", "get_dirty_content_packages",
+                      "_level_users(pkg)", "UNSAVED", "nothing was deleted: "):
+            self.assertIn(piece, script)
+        ns = {}
+        start = script.index("def _pkg(path):")
+        exec(script[start:script.index("\n\n", start)], {"_normalize_game_path": lambda p: p if p.startswith("/Game/") else "/Game/" + p.lstrip("/")}, ns)
+        self.assertEqual(ns["_pkg"]("/Engine/BasicShapes/Cube.Cube"), "/Engine/BasicShapes/Cube")
+        self.assertEqual(ns["_pkg"]("Materials/M_X"), "/Game/Materials/M_X")
+        self.assertEqual(ns["_pkg"]("/Game/M_X.M_X"), "/Game/M_X")
+
+    def test_component_error_reaches_the_model_with_real_names(self):
+        import ue_bridge
+        text = json.dumps({"error": "Component 'FooBar' not found on TriggerBox",
+                           "available_components": ["CollisionComp (BoxComponent)"]})
+        self.assertIn("CollisionComp", ue_bridge._payload_error_from_text(text))
+        text = json.dumps({"error": "nothing was deleted: in use", "not_deleted_in_use": [{"path": "/Game/M"}]})
+        self.assertIn("/Game/M", ue_bridge._payload_error_from_text(text))
+
     def test_bp_manage_delete_routes_to_asset_deletion(self):
         import ue_blueprint_tools as bt
         import ue_tools

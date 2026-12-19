@@ -707,6 +707,132 @@ def _clean():
 
 
 
+# ---------------------------------------------------------------------------
+# 1.8.3: UE 5.8 live test / UE 5.7 stress run fixes
+# ---------------------------------------------------------------------------
+
+@test
+def live58_collision_pseudo_properties_on_actor_and_component():
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cube", "[8000,0,50]", "", "C58_Cube",
+            _args={"label": "C58_Cube"}))
+    smc = actor("C58_Cube").static_mesh_component
+    for name, value in (("CollisionEnabled", "QueryOnly"), ("CollisionProfiles", "Overlap All")):
+        ok(ue_bridge.run_with_args(ue_bridge.SET_PROPERTY_SCRIPT, identifier="C58_Cube", property_name=name,
+                                   value=value, component_class=""))
+    check(smc.get_collision_profile_name() == "OverlapAll", "profile set through the actor",
+          smc.get_collision_profile_name())
+    ok(ue_bridge.run_with_args(ue_bridge.SET_PROPERTY_SCRIPT, identifier="C58_Cube",
+                               property_name="CollisionEnabled", value="Collision Enabled (Query Only)",
+                               component_class=""))
+    check(smc.get_collision_enabled() == unreal.CollisionEnabled.QUERY_ONLY, "enabled mode",
+          smc.get_collision_enabled())
+    info = data_of(ok(ue_tools.ue_inspect_properties("C58_Cube", "CollisionEnabled,RelativeScale3D,StaticMesh")))
+    props = info.get("properties", {})
+    check(props.get("CollisionEnabled") == "QUERY_ONLY", "collision read back", info)
+    check(props.get("RelativeScale3D") == [1.0, 1.0, 1.0], "scale read on the root component", info)
+    check("Cube" in str(props.get("StaticMesh")), "mesh read on the component", info)
+    text = ue_bridge.run_with_args(ue_bridge.SET_PROPERTY_SCRIPT, identifier="C58_Cube",
+                                   property_name="bTwoSidedMaterial", value="true", component_class="")
+    check("MATERIAL" in text, "two sided explained as a material setting", text)
+    text = ue_bridge.run_with_args(ue_bridge.SET_PROPERTY_SCRIPT, identifier="C58_Cube",
+                                   property_name="RelativeRotation", value="[0,45,0]", component_class="")
+    check(text.startswith("✅") and "Camera property" not in text, "rotation of a mesh actor", text)
+
+
+@test
+def live58_trigger_box_component_by_guessed_name():
+    tb = EAS.spawn_actor_from_class(unreal.TriggerBox, unreal.Vector(8000, 400, 100))
+    tb.set_actor_label("C58_Trigger")
+    ok(call("ue_set_component_property", ue_tools.ue_set_component_property, "C58_Trigger",
+            "CollisionProfileName", "OverlapAllDynamic", "CollisionComponent", "", _args={"identifier": "C58_Trigger"}))
+    box = tb.get_components_by_class(unreal.BoxComponent)[0]
+    check(box.get_collision_profile_name() == "OverlapAllDynamic", "profile on CollisionComp",
+          box.get_collision_profile_name())
+    text = err(ue_tools.ue_set_component_property("C58_Trigger", "CollisionEnabled", "NoCollision", "FooBar", ""))
+    check("available_components" in text and "CollisionComp" in text, "error lists the real component names", text)
+
+
+@test
+def live58_selection_copy_many_with_rotation_then_delete_selected():
+    for i in range(2):
+        ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cylinder", "[9000,%d,50]" % (i * 300), "",
+                "C58_Cyl%d" % i, _args={"label": "C58_Cyl%d" % i}))
+    EAS.set_selected_level_actors([actor("C58_Cyl0"), actor("C58_Cyl1")])
+    res = data_of(ok(call("ue_duplicate_actor", ue_tools.ue_duplicate_actor, "selection", "[200,0,0]", "C58_Copy",
+                          2, "", "[0,90,0]", _args={"identifier": "selection"})))
+    check(res.get("duplicated") == 4, "2 sources x 2 copies", res)
+    copies = [actor("C58_Copy_%d" % i) for i in range(1, 5)]
+    check(all(c is not None for c in copies), "numbered labels", res)
+    check(all(abs(c.get_actor_rotation().yaw - 90) < 0.5 for c in copies), "rotate_by applied", res)
+    xs = sorted(round(c.get_actor_location().x) for c in copies)
+    check(xs == [9200, 9200, 9400, 9400], "copy k at k*offset", xs)
+    EAS.set_selected_level_actors(copies)
+    res = data_of(ok(call("ue_delete_actor", ue_tools.ue_delete_actor, "selection", _args={"identifier": "selection"})))
+    check(res.get("deleted_count") == 4, "deleted exactly the selection", res)
+    check(actor("C58_Cyl0") is not None and actor("C58_Cyl1") is not None, "sources kept")
+    EAS.set_selected_level_actors([])
+    err(ue_tools.ue_delete_actor("selection"), "Nothing is selected")
+
+
+@test
+def live58_visual_only_copy_has_the_look_not_the_class():
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cone", "[9500,0,50]", "", "C58_Cone",
+            _args={"label": "C58_Cone"}))
+    res = data_of(ok(call("ue_duplicate_actor", ue_tools.ue_duplicate_actor, "C58_Cone", "[0,300,0]", "C58_Look",
+                          1, "", "", True, _args={"identifier": "C58_Cone"})))
+    look = actor("C58_Look")
+    check(look is not None and look.get_class().get_name() == "StaticMeshActor", "plain mesh actor", res)
+    check("Cone" in look.static_mesh_component.static_mesh.get_name(), "same mesh", res)
+    check("visual_only" in res.get("note", ""), "the kind of copy is reported", res)
+
+
+@test
+def live58_undo_steps_over_a_selection_click():
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cube", "[10000,0,50]", "", "C58_Undo",
+            _args={"label": "C58_Undo"}))
+    with unreal.ScopedEditorTransaction("Clicking on Elements"):
+        EAS.set_selected_level_actors([actor("C58_Undo")])
+    top = history()["undo"][0]
+    check(top == "Clicking on Elements", "the click is a transaction on top of Pixie's step", history())
+    text = ok(ue_undo.ue_undo_tool("undo"))
+    check(actor("C58_Undo") is None, "Pixie's spawn undone through the selection step", text)
+
+
+@test
+def live58_delete_asset_checks_references():
+    tools = unreal.AssetToolsHelpers.get_asset_tools()
+    unreal.EditorLoadingAndSavingUtils.save_dirty_packages(False, True)   # assets left unsaved by earlier tests
+    mat = tools.create_asset("M_C58_Parent", ROOT, unreal.Material, unreal.MaterialFactoryNew())
+    mi = tools.create_asset("MI_C58_Child", ROOT, unreal.MaterialInstanceConstant,
+                            unreal.MaterialInstanceConstantFactoryNew())
+    unreal.MaterialEditingLibrary.set_material_instance_parent(mi, mat)
+    EAL.save_asset(mat.get_path_name())
+    EAL.save_asset(mi.get_path_name())
+    parent, child = ROOT + "/M_C58_Parent", ROOT + "/MI_C58_Child"
+    err(ue_tools.ue_delete_asset(parent), "nothing was deleted", "MI_C58_Child")
+    check(EAL.does_asset_exist(parent), "a used asset is not deleted")
+    res = data_of(ok(ue_tools.ue_delete_asset(child)))
+    check(not EAL.does_asset_exist(child) and res.get("deleted_count") == 1, "unused asset deleted", res)
+    # an UNSAVED user of the asset is invisible to the registry: refused until saved
+    mi2 = tools.create_asset("MI_C58_Unsaved", ROOT, unreal.MaterialInstanceConstant,
+                             unreal.MaterialInstanceConstantFactoryNew())
+    unreal.MaterialEditingLibrary.set_material_instance_parent(mi2, mat)
+    err(ue_tools.ue_delete_asset(parent), "UNSAVED", "MI_C58_Unsaved")
+    check(EAL.does_asset_exist(parent), "not deleted while an unsaved asset may use it")
+    unreal.EditorLoadingAndSavingUtils.save_dirty_packages(False, True)
+    ok(ue_tools.ue_delete_asset(ROOT + "/MI_C58_Unsaved"))
+    # an actor of the open level that uses it
+    ok(call("ue_spawn_actor", ue_tools.ue_spawn_actor, "cube", "[11000,0,50]", "", "C58_MatUser",
+            _args={"label": "C58_MatUser"}))
+    actor("C58_MatUser").static_mesh_component.set_material(0, mat)
+    err(ue_tools.ue_delete_asset(parent), "C58_MatUser")
+    EAS.destroy_actor(actor("C58_MatUser"))
+    res = data_of(ok(ue_tools.ue_delete_asset(parent)))
+    check(not EAL.does_asset_exist(parent), "deleted once nothing uses it", res)
+    text = err(ue_tools.ue_delete_asset("/Engine/BasicShapes/Cube"), "only project assets")
+    check(EAL.does_asset_exist("/Engine/BasicShapes/Cube"), "engine content refused", text)
+
+
 # Last on purpose: it switches the editor to a new level.
 @test
 def regress_new_level_create_and_switch_does_not_crash():

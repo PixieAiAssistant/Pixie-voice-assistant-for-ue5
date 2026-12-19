@@ -341,7 +341,10 @@ def _normalize_ue_output(raw: Any) -> str:
     return str(raw).strip()
 
 
-_ERROR_DETAIL_KEYS = ("hint", "similar", "available", "note", "candidates_detail", "candidates")
+# Recovery details shown with an error. available_components was dropped before, so "component not found" reached
+# the model without the real names (found by the 1.8.3 live scenario on a TriggerBox).
+_ERROR_DETAIL_KEYS = ("hint", "similar", "available", "available_components", "note", "candidates_detail",
+                      "candidates", "deleted", "not_deleted_in_use", "not_found", "refused")
 
 
 def _payload_error_from_text(text: str) -> str | None:
