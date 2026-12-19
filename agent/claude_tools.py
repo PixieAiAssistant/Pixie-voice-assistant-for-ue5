@@ -71,6 +71,41 @@ How to delegate well:
 """.replace("{card}", CARD_TITLE_EN)
 
 
+def brain_status_line(config: dict | None) -> str:
+    """One line for the system prompt: is a second brain usable at all right now (no network or CLI call).
+    UE 5.6 stress run B2.1: with both brains off, the model called claude_delegate and SAID «запустила на фоне»
+    while the tool answered "not connected"; on «попроси Клода…» it asked questions instead of saying it is off."""
+    cfg = config or {}
+    reasons = []
+    claude_ok = bool(cfg.get("claude_enabled", True))
+    if claude_ok:
+        try:
+            claude_ok = bool(claude_agent.find_cli(cfg))
+        except Exception:
+            claude_ok = False
+        if not claude_ok:
+            reasons.append("Claude Code is not installed")
+    else:
+        reasons.append("Claude is turned off")
+    or_ok = bool(cfg.get("openrouter_enabled", True))
+    if or_ok:
+        try:
+            or_ok = bool(openrouter_agent.api_key_from(cfg))
+        except Exception:
+            or_ok = False
+        if not or_ok:
+            reasons.append("OpenRouter has no API key")
+    else:
+        reasons.append("OpenRouter is turned off")
+    if claude_ok or or_ok:
+        which = " and ".join(n for n, on in (("Claude", claude_ok), ("OpenRouter", or_ok)) if on)
+        return f"SECOND BRAIN RIGHT NOW: set up ({which}); claude_delegate's result says whether the task started."
+    return ("SECOND BRAIN RIGHT NOW: NOT CONNECTED (" + "; ".join(reasons) + "). Do not call claude_delegate and never "
+            "say that something runs 'in the background' or that you handed it over. When the user asks for Claude, "
+            "OpenRouter, DeepSeek or 'второй мозг', say at once in one sentence that it is not connected and that the "
+            f"card \"{CARD_TITLE_EN}\" on the Pixie home screen connects it; then offer what you can do yourself.")
+
+
 def _split(raw: Any) -> list[str]:
     if raw is None:
         return []

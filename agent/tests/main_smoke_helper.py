@@ -279,6 +279,10 @@ main.REPLY.voice(now=main.REPLY.undo_at + 2.0)
 main.REPLY.transcript("ещё раз", now=main.REPLY.undo_at + 2.3)
 _u4 = main.ue_undo_tool("undo", 3)
 report["fix182"]["undo"] = [_u1[:1], _u2[:1], _u3[:1], _u4[:1], len(_calls)]
+report["fix182"]["undo_repeat_text"] = _u2
+main.REPLY.tool_finished("ue_undo", _u1)
+main.REPLY.tool_finished("ue_undo", _u2)
+report["fix182"]["undo_repeat_not_failure"] = "ue_undo" not in main.REPLY.failures
 _routes = getattr(main, "ROUTER", None)
 report["fix182"]["time_routed"] = bool(_routes is not None and "current_time" in getattr(_routes, "_handlers", {}))
 report["stubbed"] = sorted(set(m.split(".")[0] for m in finder.stubbed))

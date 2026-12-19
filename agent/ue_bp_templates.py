@@ -76,7 +76,8 @@ _PARAM_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
         "component_name": ("component_name", "component", "target", "имя"),
     },
     "print_message": {
-        "text": ("text", "message", "msg", "string", "text_to_print", "сообщение", "текст"),
+        "text": ("text", "message", "msg", "string", "text_to_print", "in_string", "instring", "print_string",
+                 "сообщение", "текст"),
     },
 }
 _AXIS_NAMES = ("roll", "pitch", "yaw")   # [x, y, z] vector -> UE rotation axis (Z is up = yaw)
@@ -156,6 +157,10 @@ def _normalize_rotator_speed(params: dict) -> tuple[dict, str]:
     return params, error
 
 
+_PRINT_COSMETIC = {"text_color", "textcolor", "color", "colour", "duration", "time", "print_to_screen",
+                   "print_to_log", "key", "цвет", "длительность"}
+
+
 def _normalize_params(template: str, params: dict) -> tuple[dict, list[str], dict]:
     """(canonical params, unknown keys, {given: canonical} for aliases actually used)."""
     aliases = _PARAM_ALIASES.get(template, {})
@@ -166,6 +171,10 @@ def _normalize_params(template: str, params: dict) -> tuple[dict, list[str], dic
     out, unknown, renamed = {}, [], {}
     for key, value in params.items():
         canonical = lookup.get(_pkey(key))
+        if canonical is None and template == "print_message" and _pkey(key) in _PRINT_COSMETIC:
+            # PrintString's own look options (UE 5.6 run B1.3: {in_string, text_color} was refused as a whole).
+            renamed[str(key)] = "(ignored: the template prints with the default look)"
+            continue
         if canonical is None:
             unknown.append(str(key))
             continue

@@ -167,7 +167,7 @@ class CloseTest(unittest.TestCase):
 
     def test_window_asking_to_save_is_not_killed(self):
         hit = [(111, "*notes.txt — Блокнот", 222, "Notepad")]
-        with mock.patch.object(win_apps.user32, "PostMessageW"), \
+        with mock.patch.object(win_apps._u32e, "PostMessageW"), \
                 mock.patch.object(win_apps, "_window_alive", return_value=True), \
                 mock.patch.object(win_apps, "_wait_until_gone", return_value=False), \
                 mock.patch.object(win_apps, "_owned_popups", return_value=["Блокнот"]), \
@@ -179,7 +179,7 @@ class CloseTest(unittest.TestCase):
 
     def test_force_kills_but_never_the_shell(self):
         hits = [(111, "Блокнот", 222, "Notepad"), (333, "Загрузки — проводник", 444, "explorer")]
-        with mock.patch.object(win_apps.user32, "PostMessageW"), \
+        with mock.patch.object(win_apps._u32e, "PostMessageW"), \
                 mock.patch.object(win_apps, "_window_alive", return_value=True), \
                 mock.patch.object(win_apps, "_wait_until_gone", return_value=False), \
                 mock.patch.object(win_apps, "_owned_popups", return_value=[]), \
@@ -275,7 +275,12 @@ class MainFixesTest(unittest.TestCase):
 
     def test_one_undo_per_reply(self):
         # After one undo, any further undo in the same model turn (also steps=N) is refused; the next turn works.
-        self.assertEqual(self.report["undo"], ["✅", "❌", "❌", "✅", 2])
+        # The repeat is not run (the ue_undo stub was called only twice) but answers ✅ "already done": a ❌ was
+        # recorded as a failed step and the reminder made the model call ue_undo again (UE 5.6 run B3.8).
+        self.assertEqual(self.report["undo"], ["✅", "✅", "✅", "✅", 2])
+        self.assertIn("Already done in this reply", self.report["undo_repeat_text"])
+        self.assertIn("Do NOT call ue_undo again", self.report["undo_repeat_text"])
+        self.assertTrue(self.report["undo_repeat_not_failure"])
 
     def test_window_control_force(self):
         self.assertTrue(self.report["window_force"])

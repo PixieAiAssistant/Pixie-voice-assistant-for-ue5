@@ -229,6 +229,7 @@ class Journal:
             for entry in entries:
                 entry.state = "undone"
             self._redo = list(reversed(entries))  # return them oldest to newest
+        _ledger_undone(entries, True)
         self._notify()
 
     def redo_group(self) -> list[Entry]:
@@ -240,6 +241,7 @@ class Journal:
             for entry in entries:
                 entry.state = "done"
             self._redo = []
+        _ledger_undone(entries, False)
         self._notify()
 
     def summary(self, limit: int = 12) -> str:
@@ -301,6 +303,15 @@ class Journal:
         with self._lock:
             notes, self._notes = self._notes, []
         return notes
+
+
+def _ledger_undone(entries, undone: bool) -> None:
+    """Undone/redone asset changes stop/start counting as 'changed by Pixie' (asset_ledger)."""
+    try:
+        import asset_ledger
+        asset_ledger.set_undone([getattr(e, "id", None) for e in entries], undone)
+    except Exception:
+        pass
 
 
 def _short(result: str, limit: int = 140) -> str:

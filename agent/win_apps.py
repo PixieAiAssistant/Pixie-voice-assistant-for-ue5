@@ -46,6 +46,14 @@ try:
 except Exception:
     pass
 
+# PostMessageW with GetLastError: ERROR_ACCESS_DENIED (5) = UIPI, the window belongs to an elevated process.
+_u32e = ctypes.WinDLL("user32", use_last_error=True)
+try:
+    _u32e.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    _u32e.PostMessageW.restype = wintypes.BOOL
+except Exception:
+    pass
+
 SW_RESTORE = 9
 VK_SHIFT = 0x10
 KEYEVENTF_KEYUP = 0x2
@@ -183,6 +191,125 @@ def _remember_window(name: str, hwnd, title: str) -> None:
     key = _norm(name)
     if key and hwnd:
         _recent_windows[key] = (time.time(), int(hwnd), title or "")
+
+
+# What Pixie knows about each window it opened. Windows 11 Notepad (and Terminal, File Explorer) keep several
+# documents as TABS of one window: "открой блокнот" adds a tab to the user's own Notepad window (or a new window that
+# restores the user's previous tabs), so closing "Pixie's Notepad" with WM_CLOSE closed the user's documents too, and
+# typing could land in the user's tab (UE 5.6 stress run D-01, reproduced on Windows 11 26300).
+#   hwnd -> {"app", "tab" (the window title when Pixie's tab was active), "tabbed", "shared", "time"}
+_window_meta: dict[int, dict] = {}
+_TABBED_EXES = {"notepad", "windowsterminal", "explorer"}
+# Launchers (Steam…) that were NOT running before Pixie started a game through them: "закрой всё, что мы открывали"
+# must stop them too (UE 5.6 run E3.7/E3.8: Steam kept running while Pixie said everything was closed).
+_launchers_started: set[str] = set()
+
+
+def _exe_stem_of(hwnd) -> str:
+    try:
+        pid = window_pid(hwnd)
+        return (_exe(pid) if pid else "").lower().rsplit(".", 1)[0]
+    except Exception:
+        return ""
+
+
+def _note_opened(hwnd, title: str, app: str, reused: bool) -> dict:
+    stem = _exe_stem_of(hwnd)
+    tabbed = stem in _TABBED_EXES
+    meta = {"app": app, "tab": title or "", "tabbed": tabbed,
+            # Notepad restores the user's previous tabs even into a NEW window: always treat it as shared.
+            "shared": tabbed and (bool(reused) or stem == "notepad"), "time": time.time(), "exe": stem}
+    _window_meta[int(hwnd)] = meta
+    return meta
+
+
+def _tab_key(title: str) -> str:
+    """A window title without the 'unsaved' marks: '*Без имени — Блокнот' == 'Без имени — Блокнот'."""
+    return re.sub(r"^[\s*●•]+", "", str(title or "")).strip().lower()
+
+
+def own_tab_meta(hwnd) -> dict | None:
+    meta = _window_meta.get(int(hwnd or 0))
+    return meta if meta and meta.get("tabbed") and meta.get("shared") else None
+
+
+_VK = {"ctrl": 0x11, "tab": 0x09, "enter": 0x0D, "esc": 0x1B, "w": 0x57, "shift": 0x10}
+
+
+def _tap(*names: str) -> None:
+    """Press a key combination (virtual keys: independent of the keyboard layout) and release it."""
+    codes = [_VK[n] for n in names]
+    for code in codes:
+        user32.keybd_event(code, 0, 0, 0)
+    for code in reversed(codes):
+        user32.keybd_event(code, 0, KEYEVENTF_KEYUP, 0)
+
+
+def _wait_title(hwnd, predicate, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _window_alive(hwnd) or predicate(_title(hwnd)):
+            return True
+        time.sleep(0.1)
+    return not _window_alive(hwnd) or predicate(_title(hwnd))
+
+
+def activate_own_tab(hwnd, meta: dict) -> bool:
+    """Make Pixie's tab the active one in a tabbed window (the window must be in front). Ctrl+Tab cycles the tabs;
+    stops when the tab is found or the cycle came back to the first title."""
+    want = _tab_key(meta.get("tab"))
+    if not want:
+        return False
+    if _tab_key(_title(hwnd)) == want:
+        return True
+    first = _tab_key(_title(hwnd))
+    for _ in range(30):
+        if user32.GetForegroundWindow() != hwnd:
+            return False
+        _tap("ctrl", "tab")
+        time.sleep(0.15)
+        now = _tab_key(_title(hwnd))
+        if now == want:
+            return True
+        if now == first:
+            return False
+    return False
+
+
+def close_own_tab(hwnd, meta: dict, force: bool = False) -> str:
+    """Close ONLY the tab Pixie opened in a shared tabbed window (Ctrl+W on that tab), never the whole window."""
+    shown = meta.get("tab") or _title(hwnd)
+    if not _window_alive(hwnd):
+        _window_meta.pop(int(hwnd), None)
+        return f"✅ «{shown}» is already closed."
+    if not force_foreground(hwnd):
+        return (f"❌ Windows did not let Pixie switch to «{_title(hwnd)}», so nothing was closed (Pixie closes only "
+                "its own tab there, the other tabs are the user's). Ask the user to close that tab.")
+    if not activate_own_tab(hwnd, meta):
+        return (f"❌ Pixie's tab «{shown}» is not in that window any more (it may be closed already or renamed). "
+                "The window's other tabs are the user's documents: nothing was closed.")
+    want = _tab_key(meta.get("tab"))
+    _tap("ctrl", "w")
+    if _wait_title(hwnd, lambda t: _tab_key(t) != want, 1.5):
+        _window_meta.pop(int(hwnd), None)
+        rest = "" if not _window_alive(hwnd) else " The user's other tabs in that window stay open."
+        return f"✅ Closed only Pixie's tab «{shown}» (verified).{rest}"
+    if not force:
+        return (f"⚠️ Pixie's tab «{shown}» is still open: the program asks whether to save it (the question is inside "
+                "its window). Ask the user: save, or close WITHOUT saving (then window_control action=close_by_name "
+                "with force=true — it answers «Don't save» for this tab only; the user's other tabs stay).")
+    # The save question is a dialog with Save (focused) / Don't save / Cancel: Tab moves to "Don't save".
+    if user32.GetForegroundWindow() != hwnd or _tab_key(_title(hwnd)) != want:
+        return f"❌ The save question of «{shown}» lost focus: nothing more was pressed. Ask the user to answer it."
+    _tap("tab")
+    time.sleep(0.15)
+    _tap("enter")
+    if _wait_title(hwnd, lambda t: _tab_key(t) != want, 1.5):
+        _window_meta.pop(int(hwnd), None)
+        return f"✅ Closed Pixie's tab «{shown}» WITHOUT saving (verified); the user's other tabs stay open."
+    _tap("esc")
+    return (f"❌ Could not answer the save question of «{shown}»: ask the user to click «Не сохранять» (Don't save) "
+            "in that window.")
 
 
 def _uwp_child_pid(hwnd) -> int:
@@ -345,6 +472,7 @@ _BUILTINS: tuple[dict, ...] = (
     {"name": "Calculator", "target": "calc.exe"},
     {"name": "Notepad", "target": "notepad.exe"},
     {"name": "Paint", "target": "mspaint.exe"},
+    {"name": "Device Manager", "target": "devmgmt.msc"},
 )
 
 
@@ -420,6 +548,88 @@ def _registry_app_paths() -> list[dict]:
     return found
 
 
+_STEAM_SKIP = re.compile(r"redistributable|steamworks|proton|steam linux runtime|dedicated server|\bsdk\b|"
+                         r"soundtrack|benchmark", re.IGNORECASE)
+
+
+def _steam_root() -> Path | None:
+    try:
+        import winreg
+        for root, sub, value in ((winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+                                 (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+                                 (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath")):
+            try:
+                with winreg.OpenKey(root, sub) as key:
+                    path = Path(str(winreg.QueryValueEx(key, value)[0]))
+                if (path / "steamapps").is_dir():
+                    return path
+            except OSError:
+                continue
+    except ImportError:
+        pass
+    return None
+
+
+def _steam_library_apps() -> list[dict]:
+    """Installed Steam games from the Steam libraries themselves (libraryfolders.vdf + appmanifest_*.acf). A game
+    has a Start-menu entry only if the user let Steam create one; without it 'открой <игру>' answered 'not installed'
+    and the model offered the browser (the store page) instead of launching the game."""
+    root = _steam_root()
+    if root is None:
+        return []
+    libraries = {root / "steamapps"}
+    try:
+        vdf = (root / "steamapps" / "libraryfolders.vdf").read_text(encoding="utf-8", errors="replace")
+        for raw in re.findall(r'"path"\s+"([^"]+)"', vdf):
+            libraries.add(Path(raw.replace("\\\\", "\\")) / "steamapps")
+    except OSError:
+        pass
+    apps, seen = [], set()
+    for lib in libraries:
+        try:
+            manifests = list(lib.glob("appmanifest_*.acf"))
+        except OSError:
+            continue
+        for manifest in manifests:
+            try:
+                text = manifest.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            appid = re.search(r'"appid"\s+"(\d+)"', text)
+            name = re.search(r'"name"\s+"([^"]+)"', text)
+            if not appid or not name or appid.group(1) in seen or _STEAM_SKIP.search(name.group(1)):
+                continue
+            seen.add(appid.group(1))
+            apps.append({"name": name.group(1), "target": f"steam://rungameid/{appid.group(1)}", "protocol": True,
+                         "store": "steam"})
+    return apps
+
+
+def _epic_library_apps() -> list[dict]:
+    """Installed Epic Games Store games from the launcher's manifests (launched through the launcher's own URL)."""
+    folder = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Epic" / "EpicGamesLauncher" / "Data" / "Manifests"
+    apps = []
+    try:
+        items = list(folder.glob("*.item"))
+    except OSError:
+        return apps
+    for item in items:
+        try:
+            data = json.loads(item.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        name, app_name = str(data.get("DisplayName") or ""), str(data.get("AppName") or "")
+        ns, cat = str(data.get("CatalogNamespace") or ""), str(data.get("CatalogItemId") or "")
+        if not name or not app_name or data.get("bIsIncompleteInstall"):
+            continue
+        if "UE_" in app_name or name.lower().startswith("unreal engine"):
+            continue   # engine installs are opened by the Unreal branch of open_app
+        target = (f"com.epicgames.launcher://apps/{ns}%3A{cat}%3A{app_name}?action=launch&silent=true"
+                  if ns and cat else f"com.epicgames.launcher://apps/{app_name}?action=launch&silent=true")
+        apps.append({"name": name, "target": target, "protocol": True, "store": "epic"})
+    return apps
+
+
 def installed_apps(refresh: bool = False) -> list[dict]:
     if not refresh and _apps_cache["apps"] and time.time() - _apps_cache["time"] < _CACHE_TTL:
         return _apps_cache["apps"]
@@ -443,6 +653,12 @@ def installed_apps(refresh: bool = False) -> list[dict]:
         logger.warning("Get-StartApps failed: %s", exc)
     apps.extend(_shortcut_apps())
     apps.extend(_registry_app_paths())
+    for loader in (_steam_library_apps, _epic_library_apps):
+        try:
+            known = {_norm(a["name"]) for a in apps}
+            apps.extend(a for a in loader() if _norm(a["name"]) not in known)
+        except Exception as exc:
+            logger.warning("game library scan failed: %s", exc)
     apps.extend(dict(b, builtin=True) for b in _BUILTINS)
     _apps_cache.update(time=time.time(), apps=apps)
     return apps
@@ -465,6 +681,8 @@ _ALIASES: dict[str, tuple[str, ...]] = {
     "параметры windows": ("Settings", "Настройки", "Параметры"), "настройки windows": ("Settings", "Настройки"),
     "диспетчер задач": ("Task Manager", "Диспетчер задач"), "task manager": ("Task Manager", "Диспетчер задач"),
     "taskmgr": ("Task Manager", "Диспетчер задач"), "диспетчер": ("Task Manager", "Диспетчер задач"),
+    "таск менеджер": ("Task Manager", "Диспетчер задач"), "таскменеджер": ("Task Manager", "Диспетчер задач"),
+    "диспетчер устройств": ("Device Manager", "Диспетчер устройств"), "device manager": ("Device Manager",),
     "командная строка": ("Command Prompt", "Командная строка"), "cmd": ("Command Prompt", "Командная строка"),
     "command prompt": ("Command Prompt", "Командная строка"), "консоль": ("Command Prompt", "Командная строка"),
     "панель управления": ("Control Panel", "Панель управления"), "control panel": ("Control Panel",),
@@ -576,7 +794,7 @@ def _skeleton(text: str) -> str:
     drop vowels. «зум» == zoom, «клод» == Claude, «иксбокс» == Xbox, «павер поинт» == PowerPoint,
     «вижуал студио» == Visual Studio, «фейсит» == FACEIT, «танки» == Tanks."""
     s = _norm(text).translate(_TRANSLIT)
-    for a, b in (("sch", "sh"), ("tch", "ch"), ("wh", "v"), ("ph", "f"), ("ck", "k"), ("qu", "kv"), ("th", "t"),
+    for a, b in (("dzh", "g"), ("sch", "sh"), ("tch", "ch"), ("wh", "v"), ("ph", "f"), ("ck", "k"), ("qu", "kv"), ("th", "t"),
                  ("kh", "h"), ("ch", "h"), ("zh", "z"), ("ts", "s"), ("tz", "s"), ("x", "ks"), ("q", "k"),
                  ("w", "v"), ("j", "dz"), ("y", "i")):
         s = s.replace(a, b)
@@ -599,8 +817,13 @@ def _skeleton_score(query: str, name: str) -> float:
     for w in wholes:
         if len(q) >= 3 and q == w:
             best = max(best, 0.8)
-        elif len(q) >= 4 and w.startswith(q):
-            best = max(best, 0.78)
+    # A prefix counts only as whole leading words: «арена брейкаут» == Arena Breakout (Infinite), «валпейпер» ==
+    # Wallpaper (Engine); «контра» (kntr) is not the start of «Control Panel» (kntrl…) — it opened Control Panel.
+    core = [t for t in toks if t not in _VENDOR_WORDS] or toks
+    for words in (toks, core):
+        for k in range(1, len(words)):
+            if len(q) >= 4 and _skeleton("".join(words[:k])) == q:
+                best = max(best, 0.78)
     for i, tok in enumerate(toks):
         if tok in _GENERIC_WORDS:
             continue
@@ -692,6 +915,10 @@ def match_apps(query: str, apps: list[dict] | None = None) -> list[tuple[float, 
         if best < 0.8:
             for spoken in [query, *alias_names]:
                 best = max(best, _skeleton_score(spoken, name))
+        if app.get("exe") and app.get("name") == app.get("exe") and best < 0.95:
+            # A registry App Paths entry is often a helper exe of a bigger product (SKYPESERVER.EXE of Office for
+            # 'skype'): only an exact name may launch it, a near match is a different program.
+            best = min(best, 0.7)
         if best >= 0.5:
             # tie-break: a real installed entry beats the built-in launcher of the same program, then the shorter name
             scored.append((best - len(name) * 0.0005 - (0.001 if app.get("builtin") else 0.0), app))
@@ -718,10 +945,19 @@ _LAUNCHER_EXES = ("steam", "steamwebhelper", "steamservice", "epicgameslauncher"
                   "galaxyclient", "riotclientux", "riotclientservices")
 
 
+# Re-activating an already open window is accepted only after this long without a new window: Notepad opens its
+# new document a moment later, and the user's own Notepad document in front was taken for "the opened app" — Pixie
+# then typed into the user's file (UE 5.6 stress run E1.3, reproduced).
+_REUSE_GRACE = 2.0
+
+
 def _wait_window(before: set[int], name: str, timeout: float = 12.0,
-                 skip_launchers: bool = False) -> tuple[int, str] | None:
-    deadline = time.monotonic() + timeout
+                 skip_launchers: bool = False, before_titles: dict | None = None,
+                 fg_before: int = 0) -> tuple[int, str] | None:
+    start = time.monotonic()
+    deadline = start + timeout
     keys = _variants(name)
+    before_titles = before_titles or {}
     while time.monotonic() < deadline:
         time.sleep(0.3)
         for hwnd, title in top_windows():
@@ -732,15 +968,45 @@ def _wait_window(before: set[int], name: str, timeout: float = 12.0,
                     if exe in _LAUNCHER_EXES:
                         continue
                 return hwnd, title
-        # The app was already running and just re-activated its existing window.
+        # The app was already running and re-activated its existing window (or opened a tab in it).
         fg = user32.GetForegroundWindow()
         if fg and _pid(fg) != os.getpid():
             title = _title(fg)
             pid = window_pid(fg)
-            exe = _norm(_exe(pid).rsplit(".", 1)[0]) if pid else ""
+            exe_raw = (_exe(pid) if pid else "").lower().rsplit(".", 1)[0]
+            exe = _norm(exe_raw)
             if title and any(k in _norm(title) or (exe and (exe in k or k in exe)) for k in keys):
-                return fg, title
+                changed = fg != fg_before or (fg in before_titles and title != before_titles.get(fg))
+                waited = time.monotonic() - start >= _REUSE_GRACE
+                # A tabbed program's unchanged front window is the USER's document, never "the new one".
+                if changed or (waited and exe_raw not in _TABBED_EXES):
+                    return fg, title
     return None
+
+
+def _is_shell_error(hwnd) -> bool:
+    """A Windows shell error box instead of the program ('Problem with Shortcut' / «Проблема с ярлыком» when a
+    Start-menu shortcut is broken): UE 5.6 run E3.1 reported it as 'Opened Steam, active window «Problem with
+    Shortcut»'."""
+    try:
+        return _class(hwnd) == "#32770" and _exe_stem_of(hwnd) in ("explorer", "rundll32")
+    except Exception:
+        return False
+
+
+def _running_exe_stems() -> set[str]:
+    try:
+        proc = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, timeout=10,
+                              creationflags=subprocess.CREATE_NO_WINDOW)
+        lines = decode_console_output(proc.stdout or b"").splitlines()
+    except Exception:
+        return set()
+    stems = set()
+    for line in lines:
+        exe = line.split('","', 1)[0].strip().strip('"').lower()
+        if exe:
+            stems.add(exe.rsplit(".", 1)[0])
+    return stems
 
 
 _UNREAL_WORDS = re.compile(r"^(ue|ue4|ue5|уе|уе5|unreal|unrealengine|unrealengine5|unrealeditor|unreal5|анрил|анреал|"
@@ -912,14 +1178,17 @@ def open_app(name: str) -> str:
     folder = _folder_target(name)
     if folder:
         target, shown = folder
-        before = {hwnd for hwnd, _ in top_windows()}
+        listing = top_windows()
+        before = {hwnd for hwnd, _ in listing}
+        fg_before = user32.GetForegroundWindow() or 0
         try:
             subprocess.Popen(["explorer.exe", target], creationflags=subprocess.CREATE_NO_WINDOW)
         except OSError as exc:
             return f"❌ Could not open the folder {shown}: {exc}"
-        hit = _wait_window(before, "explorer", timeout=6.0)
+        hit = _wait_window(before, "explorer", timeout=6.0, before_titles=dict(listing), fg_before=fg_before)
         if hit:
             _remember_window(name, hit[0], hit[1])
+            _note_opened(hit[0], hit[1], "File Explorer", reused=hit[0] in before)
             force_foreground(hit[0])
             return f"✅ Opened the folder «{shown}» in File Explorer, window «{hit[1]}»."
         return f"✅ Opened the folder «{shown}» in File Explorer."
@@ -938,8 +1207,38 @@ def open_app(name: str) -> str:
         return (f"❌ Program «{name}» was not found among installed apps (Start menu, desktop shortcuts and registry "
                 f"App Paths). Similar: {near}. Do NOT open a website or browser yourself: tell the user the desktop "
                 "program is not installed and ASK whether to open the web version (then use open_url).")
-    app = matches[0][1]
-    before = {hwnd for hwnd, _ in top_windows()}
+    # The same program often has several entries (Start menu, desktop shortcut, registry exe): when one is broken
+    # (a 'Problem with Shortcut' box) the next one is tried.
+    best = matches[0][0]
+    candidates: list[dict] = []
+    seen_targets: set[str] = set()
+    for score, cand in matches:
+        if score < best - 0.03 or len(candidates) >= 3:
+            break
+        target = str(cand.get("app_id") or cand.get("target") or "").lower()
+        if target in seen_targets:
+            continue
+        seen_targets.add(target)
+        candidates.append(cand)
+    errors: list[str] = []
+    for app in candidates:
+        result = _start_and_wait(app, name)
+        if result is None:
+            errors.append(app["name"])
+            continue
+        return result
+    return (f"❌ «{candidates[0]['name']}» did not start: Windows showed an error instead of the program (a broken "
+            f"shortcut; tried {len(errors)} launch entries). Do not open a website: tell the user the program's "
+            "shortcut is broken and it may need repairing or reinstalling.")
+
+
+def _start_and_wait(app: dict, name: str) -> str | None:
+    """Launch one entry and wait for its window. None = Windows showed a shell error box (it was closed)."""
+    listing = top_windows()
+    before = {hwnd for hwnd, _ in listing}
+    before_titles = dict(listing)
+    fg_before = user32.GetForegroundWindow() or 0
+    running_before = _running_exe_stems() if app.get("protocol") else set()
     try:
         _launch(app)
     except Exception as exc:
@@ -947,22 +1246,57 @@ def open_app(name: str) -> str:
     if app.get("protocol"):
         # steam://rungameid/...: os.startfile only asks the launcher; the Steam client window used to count as
         # "the game opened" (UE 5.7 run). Wait for a window that is not the launcher's own.
-        hit = _wait_window(before, app["name"], timeout=30.0, skip_launchers=True)
+        hit = _wait_window(before, app["name"], timeout=30.0, skip_launchers=True, before_titles=before_titles,
+                           fg_before=fg_before)
+        started = (_running_exe_stems() - running_before) & set(_LAUNCHER_EXES)
+        if "steam" in started or "steamwebhelper" in started:
+            _launchers_started.add("steam")
+        if hit and _is_shell_error(hit[0]):
+            user32.PostMessageW(hit[0], WM_CLOSE, 0, 0)
+            return None
         if not hit:
             return (f"⚠️ Asked the launcher to start «{app['name']}», but no game window appeared in 30 s (the launcher "
                     "may be updating it, waiting for a login or showing a dialog). Do not say the game is running: "
                     "tell the user to check the launcher window.")
     else:
-        hit = _wait_window(before, app["name"])
+        hit = _wait_window(before, app["name"], before_titles=before_titles, fg_before=fg_before)
+        if hit and _is_shell_error(hit[0]):
+            user32.PostMessageW(hit[0], WM_CLOSE, 0, 0)
+            return None
     if not hit:
         return (f"✅ «{app['name']}» started, but its window has not appeared yet (the program may still be loading "
                 "or went to the tray). Call focus_window before typing.")
     hwnd, title = hit
     _remember_window(app["name"], hwnd, title)
     _remember_window(name, hwnd, title)
+    meta = _note_opened(hwnd, title, app["name"], reused=hwnd in before)
+    shared = ""
+    if meta.get("shared"):
+        shared = (f" It is a new TAB «{title}» in a {app['name']} window that may also hold the user's own documents: "
+                  "type only with window=" + json.dumps(app["name"], ensure_ascii=False) + " (Pixie checks its tab "
+                  "is active) and close it with close_by_name — Pixie closes only its own tab.")
     if force_foreground(hwnd):
-        return f"✅ Opened «{app['name']}», active window «{title}»: you can type right away."
-    return f"✅ Opened «{app['name']}» (window «{title}»), but Windows did not let it become active."
+        return f"✅ Opened «{app['name']}», active window «{title}»: you can type right away.{shared}"
+    return f"✅ Opened «{app['name']}» (window «{title}»), but Windows did not let it become active.{shared}"
+
+
+def terminal_start_redirect(command: str) -> str | None:
+    """`start <program>` / `start <https-url>` typed into the terminal: the program goes through open_app (desktop
+    version, verified window) and a website through open_url. `start discord` used to end in nothing or in the browser
+    when the program was not on PATH. Returns the result, or None for an ordinary command."""
+    text = str(command or "").strip()
+    if re.search(r"[&|<>]", text):
+        return None
+    m = re.fullmatch(r'start\s+(?:"[^"]*"\s+)?(?:/[a-z]+\s+)*("?)([^"]+)\1', text, re.IGNORECASE)
+    if not m:
+        return None
+    target = m.group(2).strip()
+    if re.match(r"^https?://", target, re.IGNORECASE):
+        return open_url(target) + " (opened with open_url instead of a terminal `start`)"
+    if re.fullmatch(r"[\w.+ -]{2,60}", target) and not re.search(r"\.(bat|cmd|ps1|vbs|js)$", target, re.IGNORECASE):
+        name = re.sub(r"\.exe$", "", target, flags=re.IGNORECASE)
+        return open_app(name) + " (opened with open_app instead of a terminal `start`: use open_app for programs)"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1130,10 +1464,24 @@ def close_windows(hits: list[tuple[int, str, int, str]], force: bool = False) ->
     hits = [h for h in hits if h[2] != os.getpid()]
     if not hits:
         return "❌ Nothing to close (that is Pixie's own window)."
+    # A tab Pixie opened inside a window shared with the user's documents: close that tab only.
+    tab_results: list[str] = []
+    plain: list[tuple[int, str, int, str]] = []
+    for hit in hits:
+        meta = own_tab_meta(hit[0])
+        if meta:
+            tab_results.append(close_own_tab(hit[0], meta, force=force))
+        else:
+            plain.append(hit)
+    if not plain:
+        return " ".join(tab_results)
+    hits = plain
     hwnds = [h[0] for h in hits]
+    denied: set[int] = set()
     for hwnd in hwnds:
         try:
-            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+            if not _u32e.PostMessageW(hwnd, WM_CLOSE, 0, 0) and ctypes.get_last_error() == 5:
+                denied.add(hwnd)   # UIPI: the window belongs to an elevated (administrator) process
         except Exception:
             pass
     _wait_until_gone(hwnds, timeout=3.0)
@@ -1142,8 +1490,21 @@ def close_windows(hits: list[tuple[int, str, int, str]], force: bool = False) ->
     asking: list[str] = []
     killed: list[str] = []
     stuck: list[str] = []
+    elevated: list[str] = []
+    shared_proc: list[str] = []
     for hwnd, title, pid, exe in left:
+        if hwnd in denied:
+            # Task Manager, Registry Editor and programs started "as administrator": Windows blocks both the polite
+            # close and taskkill from Pixie. It used to be reported as "asking whether to save" (UE 5.6 run E1.12).
+            elevated.append(title or exe)
+            continue
         if force and _norm(exe) not in _NEVER_KILL:
+            others = [t for h, t in top_windows() if h not in hwnds and window_pid(h) == pid]
+            if others:
+                # One process behind several windows (Windows 11 Notepad): killing it would close the user's other
+                # windows and their unsaved text too.
+                shared_proc.append(f"«{title or exe}» (the same process also shows «{others[0]}»)")
+                continue
             ok, _detail = kill_pid_verified(pid)
             (killed if ok else stuck).append(title or exe)
             continue
@@ -1162,6 +1523,15 @@ def close_windows(hits: list[tuple[int, str, int, str]], force: bool = False) ->
                      "action=close_by_name with force=true — that stops the whole program).")
     if stuck:
         parts.append(f"❌ Could not stop «{', '.join(stuck)}».")
+    if elevated:
+        parts.append(f"❌ «{', '.join(elevated)}» runs as administrator: Windows does not let Pixie close it, so it is "
+                     "still open. Tell the user to close it themselves (do not say it is closed).")
+    if shared_proc:
+        parts.append("⚠️ Not force-closed: " + "; ".join(shared_proc) + ". Stopping that process would close the "
+                     "user's other windows and lose their unsaved text: ask the user to answer the save question in "
+                     "that window themselves.")
+    if tab_results:
+        parts = tab_results + parts
     return " ".join(parts) or "❌ Nothing was closed."
 
 
@@ -1173,6 +1543,14 @@ def close_by_name(name: str, force: bool = False) -> str:
         return "❌ Give a program or window name (e.g. notepad, Calculator, Блокнот)."
     hits = _windows_matching(name)
     remembered = _recent_windows.get(_norm(name))
+    if not (remembered and _window_alive(remembered[1])):
+        # 'Notepad' after open_app('Блокнот'): any name of the same program finds the window Pixie opened.
+        keys = {_norm(t) for t in [name, *_alias_targets(name)]}
+        for key, hit in _recent_windows.items():
+            meta = _window_meta.get(hit[1]) or {}
+            if _window_alive(hit[1]) and (key in keys or _norm(meta.get("app", "")) in keys):
+                remembered = hit
+                break
     if remembered and _window_alive(remembered[1]):
         # The window Pixie opened for exactly this name ('папку Загрузки' -> «Загрузки — проводник»).
         hwnd = remembered[1]
@@ -1185,6 +1563,43 @@ def close_by_name(name: str, force: bool = False) -> str:
         return (f"❌ Window/process «{name}» was not found: nothing was closed (it may already be closed or named "
                 "differently). open_app opens programs; focus_window lists the exact window title.")
     return close_windows(hits, force=force)
+
+
+def close_opened(force: bool = False) -> str:
+    """'Закрой всё, что мы открывали': every window Pixie opened in this session (its own tab only in a window shared
+    with the user's documents) and the launchers it started (Steam). The model used to close by guessed names, missed
+    Task Manager / Steam, closed the user's Notepad and said 'всё закрыто' (UE 5.6 run E1.12, E3.7, E3.8)."""
+    done: list[str] = []
+    seen: set[int] = set()
+    for _key, (_t, hwnd, title) in sorted(_recent_windows.items(), key=lambda kv: -kv[1][0]):
+        if hwnd in seen:
+            continue
+        seen.add(hwnd)
+        if not _window_alive(hwnd):
+            continue
+        pid = window_pid(hwnd)
+        exe = _exe(pid).rsplit(".", 1)[0] if pid else ""
+        done.append(close_windows([(hwnd, _title(hwnd) or title, pid, exe)], force=force))
+    for launcher in sorted(_launchers_started):
+        if launcher == "steam" and "steam" in _running_exe_stems():
+            try:
+                os.startfile("steam://exit")  # noqa: S606 — Steam's own graceful shutdown
+            except OSError as exc:
+                done.append(f"❌ Could not ask Steam to exit: {exc}")
+                continue
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and "steam" in _running_exe_stems():
+                time.sleep(0.5)
+            if "steam" in _running_exe_stems():
+                done.append("⚠️ Steam (started by Pixie for the game) is still shutting down or asked something: tell "
+                            "the user to check it.")
+            else:
+                _launchers_started.discard("steam")
+                done.append("✅ Closed Steam (Pixie had started it for the game; verified: the process is gone).")
+    if not done:
+        return ("✅ Nothing to close: no window Pixie opened in this session is still open. Websites opened with open_url "
+                "are tabs in the user's browser — they close those tabs themselves.")
+    return " ".join(done) + (" Websites opened with open_url stay as tabs in the user's browser (not closed).")
 
 
 # ---------------------------------------------------------------------------
@@ -1234,6 +1649,45 @@ def new_profile_folder_reason(path: str, resolved: str) -> str:
     return (f"there is no folder «{parts[0]}» in the user profile ({profile}); a relative path would create it there. "
             f"Check the name with the user (speech recognition may have misheard it), or give the full path "
             f"(e.g. Desktop/{'/'.join(parts)} or an absolute path).{hint}")
+
+
+def _looks_like(asked: str, existing: str) -> bool:
+    a, e = asked.lower(), existing.lower()
+    if len(a) < 3 or a == e:
+        return False
+    tokens = [t for t in re.split(r"[\s_.\-]+", e) if t]
+    if a in tokens or e.startswith(a) or e.endswith(a):
+        return True
+    return difflib.SequenceMatcher(None, a, e).ratio() >= 0.8
+
+
+def similar_folder_reason(folder: str) -> str:
+    """'' when fine; otherwise why creating the missing folder(s) of `folder` looks like a misheard existing name.
+    Speech recognition dropped «pixie_» from «папка pixie_test» four times out of four; Pixie then created
+    Desktop\\test\\заметки\\список.txt next to the real Desktop\\pixie_test (UE 5.6 stress run E2)."""
+    path = os.path.abspath(folder)
+    missing: list[str] = []
+    current = path
+    while current and not os.path.exists(current):
+        parent = os.path.dirname(current)
+        if parent == current:
+            return ""
+        missing.append(os.path.basename(current))
+        current = parent
+    if not missing or not os.path.isdir(current):
+        return ""
+    first = missing[-1]
+    try:
+        siblings = [n for n in os.listdir(current) if os.path.isdir(os.path.join(current, n))]
+    except OSError:
+        return ""
+    similar = [n for n in siblings if _looks_like(first, n)][:3]
+    if not similar:
+        return ""
+    return (f"there is no folder «{first}» in {current}, but there is " + ", ".join(f"«{n}»" for n in similar) +
+            ". Speech recognition may have dropped part of the name: ask the user which folder they mean (nothing "
+            f"was created). If they really want a NEW folder «{first}», create it first with action=mkdir "
+            f"path={os.path.join(current, first)} and then repeat this call.")
 
 
 def protected_folder_reason(path: str) -> str:

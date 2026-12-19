@@ -908,6 +908,35 @@ _OPS_EXAMPLE = (
 )
 
 
+# Where models put the Input Action of an enhanced_input node instead of "action" (UE 5.6 stress run D1.1: twice
+# "Input Action '' not found", the path sat in a nested "params" object / an "input_action" key).
+_ENHANCED_INPUT_KINDS = ("enhancedinput", "enhancedinputaction", "inputaction")
+_ACTION_KEY_ALIASES = ("input_action", "action_path", "inputaction", "input_action_path", "ia", "asset", "asset_path",
+                       "path")
+
+
+def normalize_ops(ops: list) -> list:
+    """Flatten an op's nested params OBJECT into the op (a custom_event's params LIST stays) and move the Input
+    Action of an enhanced_input node to its real key. The plugin reads only top-level keys."""
+    out = []
+    for op in ops:
+        if isinstance(op, dict):
+            op = dict(op)
+            nested = op.get("params")
+            if isinstance(nested, dict):
+                op.pop("params")
+                for key, value in nested.items():
+                    op.setdefault(key, value)
+            if _norm(op.get("kind")) in _ENHANCED_INPUT_KINDS and not str(op.get("action") or "").strip():
+                for key in _ACTION_KEY_ALIASES:
+                    value = op.get(key)
+                    if isinstance(value, str) and value.strip():
+                        op["action"] = value.strip()
+                        break
+        out.append(op)
+    return out
+
+
 @licensing.requires_pro("UE Blueprint tools")
 def ue_bp_graph_edit(args: dict) -> str:
     if err := _require_bp(args):
@@ -923,6 +952,12 @@ def ue_bp_graph_edit(args: dict) -> str:
         ops = [ops]
     if not isinstance(ops, list) or not ops:
         return f"❌ ops must be a JSON array of operations. Example: {_OPS_EXAMPLE}"
+    ops = normalize_ops(ops)
+    for index, op in enumerate(ops):
+        if isinstance(op, dict) and _norm(op.get("kind")) in _ENHANCED_INPUT_KINDS and not str(op.get("action") or "").strip():
+            return (f"❌ op #{index}: an enhanced_input node needs \"action\" = the Input Action path, e.g. "
+                    '{"op":"add_node","ref":"ia","kind":"enhanced_input","action":"/Game/Input/Actions/IA_Jump"} '
+                    "(find it with ue_find_assets class_filter=InputAction). Nothing was changed.")
     blueprint, graph = _s(args, "blueprint_path"), _s(args, "graph", "EventGraph")
     notes: list[str] = []
     if _flag(args, "keep_existing_links") is not False:

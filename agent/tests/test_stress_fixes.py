@@ -459,7 +459,7 @@ class WinAppsTest(unittest.TestCase):
     def test_close_by_name_closes_politely_and_verifies(self):
         hit = [(111, "Калькулятор", 222, "CalculatorApp")]
         with mock.patch.object(win_apps, "_windows_matching", return_value=hit), \
-                mock.patch.object(win_apps.user32, "PostMessageW") as post, \
+                mock.patch.object(win_apps._u32e, "PostMessageW") as post, \
                 mock.patch.object(win_apps, "kill_pid_verified") as kill, \
                 mock.patch.object(win_apps, "_window_alive", return_value=False):
             res = win_apps.close_by_name("Calculator")

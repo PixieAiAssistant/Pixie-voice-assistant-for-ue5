@@ -893,6 +893,13 @@ def type_text(text: str, window: str = "") -> str:
         if not fg["hwnd"] or fg["shell"] or fg["ours"]:
             return ("❌ No active window to type into (the desktop or the taskbar is in front). "
                     "Give window=<window title> or open the program with open_app first.")
+        meta = win_apps.own_tab_meta(fg["hwnd"])
+        if meta and not win_apps.activate_own_tab(fg["hwnd"], meta):
+            # Windows 11 Notepad keeps the user's documents as tabs of the window Pixie's new tab opened in: the
+            # active tab may be the user's file (UE 5.6 stress run E1.3/E1.4).
+            return (f"❌ Not typed: Pixie's own tab «{meta.get('tab')}» is not active in «{fg['title']}» and was not "
+                    "found — the active tab is the user's document. Open a new one with open_app, or ask the user.")
+        fg = win_apps.foreground_info()
         pyperclip.copy(text)
         time.sleep(0.05)
         _send_key_combo(['ctrl', 'v'])
@@ -1000,7 +1007,12 @@ def window_control(action: str, name: str = "", force: bool = False) -> str:
                 else "❌ For close_by_name give name (notepad, chrome…).")
     if action == "show_desktop":
         return show_desktop()
-    return "❌ action: minimize | close_active | close_by_name | show_desktop"
+    if action in ("close_opened", "close_all_opened"):
+        try:
+            return win_apps.close_opened(force=force)
+        except Exception as e:
+            return f"❌ close_opened: {e}"
+    return "❌ action: minimize | close_active | close_by_name | close_opened | show_desktop"
 
 
 from ue_bridge import (
@@ -1057,6 +1069,7 @@ import ue_material_tools
 import ue_input_tools
 import ue_versions
 import ue_undo
+import asset_ledger
 import turn_state
 import ue_python_guard
 import gdd
@@ -1217,17 +1230,25 @@ def ue_api_lookup(query: str, limit: int = 12) -> str:
 REPLY = turn_state.REPLY
 
 
+_LAST_UNDO_RESULT = ""
+
+
 @licensing.requires_pro("UE tools")
 def ue_undo_tool(action: str = "undo", steps=1) -> str:
+    global _LAST_UNDO_RESULT
     act = str(action or "undo").strip().lower()
     if act == "undo":
         if REPLY.undo_blocked():
-            return ("❌ Not run: you already undid in this reply. One request to undo = ONE ue_undo call; another call "
-                    "now (with any steps) would remove more of the user's work. Say what was undone and stop; if the "
-                    "user asks for more, that is the next reply.")
+            # ✅, not ❌: the request IS done by the first call. A ❌ here was recorded as a failed step and the
+            # failure reminder then told the model "ue_undo FAILED, NOT done" — it called ue_undo a third time
+            # (UE 5.6 stress run B2.7/B3.8/F2.5).
+            first = " ".join(str(_LAST_UNDO_RESULT or "").split())[:200]
+            return ("✅ Already done in this reply" + (f" ({first})" if first else "") + ". Nothing more was undone: "
+                    "one request = one undo. Do NOT call ue_undo again; tell the user what was undone and stop.")
         result = ue_undo.ue_undo_tool(action, steps)
         if str(result).startswith("✅"):
             REPLY.undo_done()
+            _LAST_UNDO_RESULT = str(result)
         return result
     return ue_undo.ue_undo_tool(action, steps)
 
@@ -1350,6 +1371,9 @@ def manage_file(action: str, path: str, content: str = "", new_path: str = "") -
                 "(paths=/Game/...) deletes it with a reference check; Blueprints and materials have ue_* tools.")
     if action in ("write", "mkdir"):
         why = win_apps.new_profile_folder_reason(raw_path, resolved)
+        if not why:
+            # write: the folders above the file; mkdir: the folders above the new one (the leaf itself is asked for).
+            why = win_apps.similar_folder_reason(os.path.dirname(resolved))
         if why:
             return f"❌ Not created: {why}"
     try:
@@ -1419,7 +1443,8 @@ def current_time() -> str:
     days = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
     offset = now.strftime("%z")
     return (f"✅ Local time {now.strftime('%H:%M')} (24-hour), date {now.strftime('%Y-%m-%d')}, "
-            f"{now.strftime('%A')} / {days[now.weekday()]}, UTC{offset[:3]}:{offset[3:]}")
+            f"{now.strftime('%A')} / {days[now.weekday()]}, UTC{offset[:3]}:{offset[3:]}. Say exactly this hour and "
+            "minute, do not round it (00:30 is half past midnight, not midnight).")
 
 
 TERMINAL_QUICK_TIMEOUT = 5
@@ -1427,6 +1452,9 @@ TERMINAL_QUICK_TIMEOUT = 5
 
 def execute_terminal_command(command: str) -> str:
     logger.info("Terminal command: %s", command)
+    redirected = win_apps.terminal_start_redirect(command)
+    if redirected is not None:
+        return redirected
     reason = terminal_block_reason(command)
     if reason:
         logger.warning("Terminal command blocked (%s): %s", reason, command)
@@ -1603,14 +1631,16 @@ tools_list = [
                 "without saving — only when the user said 'без сохранения' / 'закрой полностью' or answered the save "
                 "question with 'не сохраняй'. A browser (chrome, msedge, firefox, yandex, opera) only when the user "
                 "explicitly asked to close the browser — a tab opened with open_url is not a reason to close their "
-                "windows. show_desktop: the desktop (Win+D)."
+                "windows. close_opened: close EVERYTHING you opened in this session ('закрой всё, что мы "
+                "открывали') — your windows, only your own tab in a Notepad window shared with the user's documents, "
+                "and Steam if you started it for a game; it reports what is still open. show_desktop: the desktop (Win+D)."
             ),
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
-                    "action": types.Schema(type="STRING", format="enum", enum=["minimize", "close_active", "close_by_name", "show_desktop"]),
+                    "action": types.Schema(type="STRING", format="enum", enum=["minimize", "close_active", "close_by_name", "close_opened", "show_desktop"]),
                     "name": types.Schema(type="STRING", description="For close_by_name: notepad.exe or part of the title"),
-                    "force": types.Schema(type="BOOLEAN", description="Close WITHOUT saving (stops the whole program). Default false."),
+                    "force": types.Schema(type="BOOLEAN", description="Close WITHOUT saving. For your own Notepad tab it answers «Don't save» for that tab only; otherwise it stops the program (refused when the same process also shows the user's other windows). Default false."),
                 },
                 required=["action"],
             ),
@@ -2157,7 +2187,8 @@ def _build_router() -> ToolRouter:
     r.register("gdd_search", lambda a: gdd.search(a.get("query", ""), _i(a.get("limit"), 3)), inline)
     # Unreal (blocking calls through the bridge: run in worker threads)
     r.register("ue_list_actors", lambda a: ue_list_actors(a.get("query", ""), a.get("class_filter", ""), _i(a.get("limit"), 40),
-                                                          a.get("created_by_pixie", False)))
+                                                          a.get("created_by_pixie", False))
+               + (asset_ledger.summary_note() if _truthy(a.get("created_by_pixie")) else ""))
     r.register("ue_find_actors", lambda a: ue_find_actors(a.get("name_part", ""), a.get("label_part", ""), a.get("class_part", "")))
     r.register("ue_get_actor_info", lambda a: ue_get_actor_info(a.get("identifier", ""), a.get("properties", "")))
     r.register("ue_select_actors", lambda a: ue_select_or_focus(a.get("identifiers", ""), a.get("focus", False)))
@@ -2202,7 +2233,8 @@ def _build_router() -> ToolRouter:
                                                          a.get("gap")))
     r.register("ue_add_brush", lambda a: ue_add_brush(a.get("shape", "box"), a.get("location", ""), a.get("rotation", ""),
                                                      a.get("brush_type", "additive"), a.get("params", ""), a.get("label", "")))
-    r.register("ue_delete_actor", lambda a: ue_delete_actor(a.get("identifier", ""), _truthy(a.get("all_created_by_pixie"))))
+    r.register("ue_delete_actor", lambda a: ue_delete_actor(a.get("identifier", ""), _truthy(a.get("all_created_by_pixie")))
+               + (asset_ledger.summary_note() if _truthy(a.get("all_created_by_pixie")) else ""))
     r.register("ue_duplicate_actor", lambda a: ue_duplicate_actor(
         a.get("identifier", ""), a.get("offset", ""), a.get("label", ""), a.get("count", 1), a.get("rotation", ""),
         a.get("rotate_by", ""), _truthy(a.get("visual_only"))))
@@ -2393,7 +2425,7 @@ def _build_system_instruction() -> str:
         "(after open_app the app is already active). The result names the window the text went into; if it is the wrong window or ❌, fix focus first — do not paste again blindly.\n"
         "- Window switching via `focus_window` (find a window by part of its title and bring it to focus).\n"
         "- Windows: `window_control` — minimize, close_active (the foreground window), close_by_name ('notepad', 'Calculator' — works without focus, the most reliable way to close an app), show_desktop.\n"
-        "  close_by_name closes politely like the X button (a window YOU opened is closed alone). '⚠️ Still open' means the program asks whether to save: ask the user; 'закрой без сохранения' / 'не сохраняй' → close_by_name with force=true (stops the whole program). Never use force on your own. 'закрой всё, что мы открывали' → close only the desktop programs YOU opened with open_app; never call close_by_name on a browser (chrome, msedge, firefox, yandex, opera) after open_url — the user has their own tabs there: say the website was opened in their browser tab and they can close that tab themselves (only close the browser itself if the user explicitly asks to close the browser).\n"
+        "  close_by_name closes politely like the X button (a window YOU opened is closed alone). '⚠️ Still open' means the program asks whether to save: ask the user; 'закрой без сохранения' / 'не сохраняй' → close_by_name with force=true (for your own Notepad tab it answers «Не сохранять» for that tab only; other programs are stopped). Never use force on your own. Windows 11 Notepad opens your new document as a TAB next to the user's own documents: type only with window='Notepad'/'Блокнот' (Pixie checks that its own tab is active) and never close the whole Notepad window. 'закрой всё, что мы открывали' → ONE call window_control action=close_opened (it closes exactly what YOU opened, your own Notepad tab only, and Steam if you started it) and then say what its result lists as closed and as still open — never 'всё закрыто' while something is listed as open. A window that 'runs as administrator' (Task Manager) cannot be closed by you: say so; never call close_by_name on a browser (chrome, msedge, firefox, yandex, opera) after open_url — the user has their own tabs there: say the website was opened in their browser tab and they can close that tab themselves (only close the browser itself if the user explicitly asks to close the browser).\n"
         "- FILE PATHS: never invent a user name like C:\\Users\\username. Use the exact folders from WINDOWS SYSTEM below, "
         "~ or %USERPROFILE%, or a path relative to the profile like Downloads/plan.txt (manage_file resolves it).\n"
         "- TEXT FILES: create/read them with `manage_file` (UTF-8). Do not use cmd echo or PowerShell > redirects for Cyrillic "
@@ -2411,6 +2443,9 @@ def _build_system_instruction() -> str:
         "your tools can, and if the second brain is not connected, say so in one short sentence.\n"
         "\n"
         "🚨 TOP PRIORITY RULES:\n"
+        "0. SAY A RESULT ONLY AFTER ITS TOOL RESULT: never say 'готово / сделала / запустила / закрыла' before the tool\n"
+        "   answered, and never against it. ❌ means not done; ⚠️ means done with a problem you must name. If you\n"
+        "   already started speaking and the result is ❌/⚠️, correct yourself in the next sentence.\n"
         "1. WITHIN A SINGLE COMMAND, NEVER REPEAT THE SAME ACTION TWICE, AND SAY YOUR ANSWER ONLY ONCE.\n"
         "   A result '⚠️ DUPLICATE SKIPPED / MERGED' means this call changed NOTHING: the earlier identical call is the only effect.\n"
         "   Count it once (never as an extra step done), just continue, and do not repeat the spoken reply.\n"
@@ -2497,7 +2532,20 @@ def _build_system_instruction() -> str:
         "     history and protects the user's work.\n"
         "   - A VERIFICATION QUESTION ('ты уверена?', 'точно?', 'готово?', 'проверил?') needs a check in THIS turn: call\n"
         "     ue_get_actor_info (geometry) or ue_list_actors (what is on the level) and answer from its reply; never say\n"
-        "     'абсолютно / всё готово' with zero tool calls.\n"
+        "     'абсолютно / всё готово' with zero tool calls. The same for 'где он / тот, первый?' (ue_get_actor_info) and\n"
+        "     'сколько объектов (на уровне)?' (ue_list_actors → total_in_level, not only the ones you created).\n"
+        "   - SOMEONE ELSE'S ASSET: before you change a Blueprint or material you did NOT create in this conversation (a\n"
+        "     template asset like a door/jump pad/target Blueprint, or any asset of the user), ask ONE short question first,\n"
+        "     or build the new thing as YOUR OWN Blueprint (a door that lights up → your own BP with a light and a trigger).\n"
+        "     Gameplay requests about the player ('прыжок выше', 'урон от падения', 'бег на шифт') are meant for the player\n"
+        "     character: change it, and say once that you changed the character. 'Убери всё, что мы добавили' must also\n"
+        "     take back those asset changes (ue_undo) or say plainly which assets stay changed — the results of\n"
+        "     ue_delete_actor all_created_by_pixie / ue_list_actors created_by_pixie list them.\n"
+        "   - A KEY IS NOT A BEHAVIOUR: ue_input map_key only binds a key. Templates already have Jump on SpaceBar\n"
+        "     (check with ue_input list_mappings before adding anything: then it 'already works'). For a new action say\n"
+        "     that the key is bound and add the logic (enhanced_input node + the function) or say it is not added yet —\n"
+        "     never 'сделала, бег на шифте' when only the key exists. To remove an Input Action you added to a graph,\n"
+        "     remove its node first (ue_delete_asset refuses an asset a Blueprint uses).\n"
         "   - TIME AND DATE are never guessed: call current_time and say its answer.\n"
         "   - MISSING THING THE USER NAMED (a sphere, a room, a door): do not refuse — create it from basic shapes\n"
         "     (ue_spawn_actor sphere/cube/...) and continue the wish.\n"
@@ -2557,7 +2605,9 @@ def _build_system_instruction() -> str:
         "actors on the level. 'сколько кубов' → say `count`, never `total_in_level`. When the user asks 'какие / перечисли / назови', "
         "say the real names (without paths), even if that takes more than one sentence.\n"
         "- PLAY IN EDITOR: while the game runs (after `ue_play` action=start, or when a tool says Play In Editor is running) the level "
-        "cannot be edited. Do not retry spawn/move/delete with other paths: tell the user to stop the game or offer `ue_play` action=stop.\n"
+        "cannot be edited. Do not retry spawn/move/delete with other paths: tell the user to stop the game or offer `ue_play` action=stop. "
+        "When the user asked for a cleanup ('убери всё') and the game is running, call `ue_play` action=stop yourself and then repeat "
+        "the same cleanup call — do not leave the request half done.\n"
         "\n"
         "BLUEPRINT / DETAILS PANEL (property values; for structure and logic see the 🧩 BLUEPRINTS section):\n"
         "- Read Class Defaults / component property values → `ue_get_blueprint_info` (path /Game/.../BP_Name).\n"
@@ -2584,6 +2634,7 @@ def _build_system_instruction() -> str:
         "repeated execute_unreal_python calls — the stock Python API cannot create graph nodes.\n"
         f"{ue_blueprint_tools.BLUEPRINT_PROMPT}\n"
         f"{claude_tools.DELEGATION_PROMPT}\n"
+        f"{claude_tools.brain_status_line(load_config())}\n"
         "\n"
         f"{ue_material_tools.MATERIAL_PROMPT}\n"
         f"{ue_input_tools.INPUT_PROMPT}\n"

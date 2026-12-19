@@ -280,6 +280,11 @@ class ToolRouter:
         if entry is not None or (owner == PIXIE and self.journal is not None):
             self.journal.finish(entry, result)
         if owner == PIXIE:
+            try:
+                import asset_ledger
+                asset_ledger.note(name, args, result, getattr(entry, "id", None))
+            except Exception:
+                pass
             notes = []
             if self.journal is not None:
                 notes += self.journal.take_notes()

@@ -1012,6 +1012,14 @@ try:
     _ar.scan_paths_synchronous(sorted(set(_pkg(p).rsplit("/", 1)[0] for p in _paths if _pkg(p).startswith("/Game/"))), True)
 except Exception:
     pass
+# The USERS of an asset usually live in other folders: the template character in /Game/ThirdPerson/Blueprints used
+# the Input Action /Game/Input/Actions/IA_Run that Pixie had just added to its graph (and saved), the registry still
+# had the old dependency list, IA_Run was deleted and the character stopped compiling ("EnhancedInputAction None"),
+# UE 5.6 stress run D1/D2, reproduced on 5.8. A forced rescan of the whole project brings the saved packages in.
+try:
+    _ar.scan_paths_synchronous(["/Game"], True)
+except Exception:
+    pass
 # Unsaved assets are invisible to the registry: their references cannot be checked at all.
 _dirty = []
 try:
@@ -1085,8 +1093,10 @@ for raw in _paths:
     unsaved = [d for d in _dirty if d != pkg and not d.startswith("/Temp") and d not in _paths]
     if (refs or users) and not _force:
         _blocked.append({"path": pkg, "reason": "other assets or actors of the level use it; deleting would break "
-                         "them. Pass force=true only if the user agrees", "used_by": refs[:15],
-                         "actors_on_level": users})
+                         "them (a Blueprint would stop compiling). If YOU added those uses in this conversation (a "
+                         "node in a Blueprint graph, a material on a mesh), remove them first (ue_bp_graph_edit "
+                         "remove_node, or ue_undo) and delete again; pass force=true only if the user agrees to break "
+                         "them", "used_by": refs[:15], "actors_on_level": users})
         continue
     if unsaved and not _force:
         _blocked.append({"path": pkg, "reason": "there are UNSAVED assets, and Unreal cannot tell whether they use it. "
@@ -1710,16 +1720,51 @@ else:
         _output({"error": res.get("error", "brush_add failed"), "hints": res.get("hints", [])})
     else:
         res.pop("ok", None)
+        _brush = None
         for _key in ("name", "actor", "label"):
             _brush = _find_actor(str(res.get(_key) or "")) if res.get(_key) else None
             if _brush is not None:
                 _pixie_mark_created(_brush)
                 break
         if str(brush_type or "").strip().lower() == "subtractive":
-            res["warning"] = ("A subtractive BSP brush only cuts other BSP/Geometry brushes. Walls and floors made with "
-                              "ue_spawn_actor (StaticMeshActors) are NOT cut: there will be no opening in them. To make a "
-                              "window/door in a mesh wall, build the wall from parts (two columns + a lintel above the "
-                              "opening) or use a mesh with a hole.")
+            # Say what it really cuts (UE 5.6 run B2.2: the generic warning was given for a correct cut of a BSP wall,
+            # so neither the model nor the user knew whether the opening existed).
+            _cuts, _meshes = [], []
+            try:
+                _o, _e = _brush.get_actor_bounds(False)
+                for _a in _eas().get_all_level_actors():
+                    if _a == _brush:
+                        continue
+                    try:
+                        _ao, _ae = _a.get_actor_bounds(False)
+                    except Exception:
+                        continue
+                    if not (abs(_ao.x - _o.x) <= _ae.x + _e.x and abs(_ao.y - _o.y) <= _ae.y + _e.y
+                            and abs(_ao.z - _o.z) <= _ae.z + _e.z) or max(_ae.x, _ae.y, _ae.z) <= 0:
+                        continue
+                    if isinstance(_a, unreal.Brush) and not isinstance(_a, unreal.Volume):
+                        try:
+                            if _a.get_editor_property("brush_type") == unreal.BrushType.BRUSH_ADD:
+                                _cuts.append(_safe_label(_a) or _a.get_name())
+                        except Exception:
+                            pass
+                    elif isinstance(_a, unreal.StaticMeshActor):
+                        _meshes.append(_safe_label(_a) or _a.get_name())
+            except Exception:
+                _cuts, _meshes = None, None
+            if _cuts:
+                res["cuts"] = _cuts[:6]
+                res["note"] = ("It cuts the BSP brush(es) " + ", ".join(_cuts[:6]) + ": the opening exists in them.")
+                if _meshes:
+                    res["warning"] = ("It does NOT cut the mesh actor(s) " + ", ".join(_meshes[:6]) + " that overlap it "
+                                      "(a subtractive brush cuts only BSP brushes).")
+            elif _meshes:
+                res["warning"] = ("A subtractive BSP brush only cuts BSP brushes: the overlapping mesh actor(s) "
+                                  + ", ".join(_meshes[:6]) + " are NOT cut, there is no opening in them. Build the wall "
+                                  "from parts (two columns + a lintel) or as a BSP brush (ue_add_brush additive), then cut it.")
+            else:
+                res["warning"] = ("A subtractive BSP brush only cuts BSP brushes, and no BSP brush overlaps it here: it "
+                                  "cuts nothing yet. Move it into a BSP wall (ue_add_brush additive) to make the opening.")
         _output(res)
 """
 
