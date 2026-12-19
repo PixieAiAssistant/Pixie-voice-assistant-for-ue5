@@ -2,7 +2,9 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
-## 1.8.3
+## 1.8.4
+
+1.8.2 and 1.8.3 were never published: their release builds stopped at a unit test that needs a Desktop folder, which the GitHub runner does not have. 1.8.4 contains everything from both.
 
 * **Typed chat with Pixie.** A keyboard button on the floating panel opens a small translucent chat window. It shows the voice conversation too, and what you type goes to Pixie as if you said it. Esc closes it; it never covers the actions island.
 * **New project tools (Pro, every UE 5.x):** `ue_output_log` (errors and warnings from the editor log, also after a crash), `ue_project_files` (engine version, modules, plugins, config files), `ue_viewport` (viewport camera, «look at X», screenshots), `ue_asset_manage` (rename, move, duplicate, make folder, save, find references).

@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "1.8.3"
+APP_VERSION = "1.8.4"
 
 
 # =========================================================================
@@ -1411,10 +1411,11 @@ def manage_file(action: str, path: str, content: str = "", new_path: str = "") -
             if not target:
                 return "❌ Give new_path for action=rename: the new name or path of the file/folder."
             if not is_path_safe(target): return "❌ Security: access to system folders is denied."
-            if not os.path.exists(resolved): return f"❌ No such file or folder: {resolved}"
+            # Protected folders are refused before the existence check: a missing Desktop must not read as «no such file».
             reason = win_apps.protected_folder_reason(resolved)
             if reason:
                 return f"❌ Refused to rename {resolved}: {reason}."
+            if not os.path.exists(resolved): return f"❌ No such file or folder: {resolved}"
             if os.path.abspath(target) == os.path.abspath(resolved):
                 return f"❌ The new path is the same as the old one: {resolved}"
             if os.path.exists(target):
@@ -1425,12 +1426,13 @@ def manage_file(action: str, path: str, content: str = "", new_path: str = "") -
             os.rename(resolved, target)
             return f"✅ Renamed: {resolved} -> {target}"
         elif action == "delete":
-            if not os.path.exists(resolved):
-                return f"❌ No such file or folder: {resolved}"
             # Was shutil.rmtree / os.remove: permanent, and 'Desktop' or '.' resolved to the whole Desktop/profile.
+            # Checked before the existence test, like rename.
             reason = win_apps.protected_folder_reason(resolved)
             if reason:
                 return f"❌ Refused to delete {resolved}: {reason}. Name the exact file or subfolder inside it."
+            if not os.path.exists(resolved):
+                return f"❌ No such file or folder: {resolved}"
             kind = "Folder" if os.path.isdir(resolved) else "File"
             ok, why = win_apps.send_to_recycle_bin(resolved)
             if not ok:

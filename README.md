@@ -139,8 +139,11 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Claude to write a C++ health component for the hero." *(needs the second brain connected: Claude Code with your Claude subscription, or OpenRouter with an API key; runs in the background while you keep talking to Pixie)*
 > "Ask DeepSeek (via OpenRouter) to refactor the inventory component."
 
-## What's new in 1.8.3
+## What's new in 1.8.4
 
+* **Typed chat:** a keyboard button on the floating panel opens a small chat with Pixie; it shows the voice conversation too.
+* **New project tools:** read the editor log, project files and plugins; move the viewport camera and take screenshots; rename, move and duplicate assets.
+* **One look for every window,** and the app says clearly that the Google AI Studio key is free.
 * **Undo is reliable:** it works after you clicked objects in the viewport (selection clicks no longer block it), and one «отмени» undoes exactly one command — a second undo needs you to ask again.
 * **Collision and components by name:** «сделай коллизию триггером», «без коллизии», presets and Query/Physics modes work on any actor or Blueprint; component names are matched loosely and the real ones are listed when unsure; Two Sided is explained as a material setting.
 * **«Выделенный» means your selection:** delete, copy or change what you selected; copy many at once with a step and a rotation; «поставь такой же» makes a real copy.
