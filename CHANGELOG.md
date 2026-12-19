@@ -4,6 +4,15 @@ Every release with its installer is on the [Releases](https://github.com/PixieAi
 
 ## 1.8.3
 
+* **Typed chat with Pixie.** A keyboard button on the floating panel opens a small translucent chat window. It shows the voice conversation too, and what you type goes to Pixie as if you said it. Esc closes it; it never covers the actions island.
+* **New project tools (Pro, every UE 5.x):** `ue_output_log` (errors and warnings from the editor log, also after a crash), `ue_project_files` (engine version, modules, plugins, config files), `ue_viewport` (viewport camera, «look at X», screenshots), `ue_asset_manage` (rename, move, duplicate, make folder, save, find references).
+* **One look for every window.** Settings and the first-run wizard now have the home window's size and style: dark title bar, rounded corners, a thin border; long texts wrap in every language.
+* **The Google AI Studio key is free, and the app now says so** in the wizard and in settings; the model picker marks Gemini models as free.
+* The dashboard minimizes once Pixie has started.
+* Second brain: the stop button sits next to send in the input box.
+* Settings scroll faster with the wheel, and dragging the scrollbar no longer leaves stripes.
+* The on/off button voice mode is removed; a saved one switches to free mode.
+
 * **UE 5.8 live test (run on the installed 1.7.4) and the UE 5.7 stress run of 1.8.2 — root causes fixed in the shared code, every engine 5.0 – 5.9.**
   * **Undo works after the user clicked in the viewport.** Every selection click is an editor transaction («Щелчок по элементам» / «Clicking on Elements»), so Pixie's undo stopped at it with «there was another edit». `ue_undo` now steps over selection-only transactions that lie on top of Pixie's own step (329 localized selection titles from the engine's locres, `ue_selection_titles.py`); any real user edit still blocks the undo and is named.
   * **One undo per request, for real.** The 1.8.2 guard counted the server's `turn_complete` / `interrupted`, which Gemini Live also sends between tool cycles of ONE reply — so «отмени последнее» was still answered with 2–3 undos (5.7 run C1.7, C2.8, D2.3, F2.5, G2.8). New `turn_state.py` recognises a new request from the user (microphone voice + the server's input transcription, typed text, or a long gap): a second undo needs the user to speak again; the action journal starts a new undo group the same way, so «undo the last command» undoes the whole last command.
