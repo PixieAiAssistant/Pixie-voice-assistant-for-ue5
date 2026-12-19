@@ -222,6 +222,17 @@ def send_image(d: int, active: bool, bg: str):
     return _flatten(layer, bg, (d, d))
 
 
+def stop_image(d: int, hover: bool, bg: str):
+    """The stop button next to send while the model works: a light circle with a dark rounded square."""
+    from PIL import ImageDraw  # noqa: F401  (Pillow is required for _layer)
+    layer, dr = _layer(d)
+    S = d * SS
+    dr.ellipse((0, 0, S - 1, S - 1), fill=_rgb("#ffffff" if hover else TEXT) + (255,))
+    q = S * 0.33
+    dr.rounded_rectangle((q, q, S - q, S - q), radius=S * 0.06, fill=_rgb(BG) + (255,))
+    return _flatten(layer, bg, (d, d))
+
+
 def box_image(w: int, h: int, r: int, fill: str, outline: str, bg: str, line: int = 1):
     """A rounded box with a hairline edge (the composer), smooth corners."""
     from PIL import Image, ImageDraw
@@ -500,7 +511,8 @@ class BrainConsole:
         self.title_lbl.pack(side="left", padx=(px(24), px(10)))
         self.chip = tk.Canvas(top, height=px(24), width=px(110), bg=BG, highlightthickness=0)
         self.chip.pack(side="left")
-        self.stop_btn = self._pill_button(top, "■  " + _t("brain_stop"), self._stop)
+        # Stop lives in the composer now, next to the send arrow (where chat apps keep it), see _draw_composer.
+        self.stop_hover = False
         self.meta_lbl = tk.Label(top, text="", bg=BG, fg=TEXT_FAINT, font=self.f_small)
         self.meta_lbl.pack(side="right", padx=(0, px(20)))
         tk.Frame(main, bg=BORDER, height=max(1, px(1))).pack(fill="x")
@@ -525,6 +537,9 @@ class BrainConsole:
         self.composer.tag_bind("send", "<Button-1>", lambda _e: self._send())
         self.composer.tag_bind("send", "<Enter>", lambda _e: self.composer.configure(cursor="hand2"))
         self.composer.tag_bind("send", "<Leave>", lambda _e: self.composer.configure(cursor=""))
+        self.composer.tag_bind("stop", "<Button-1>", lambda _e: self._stop())
+        self.composer.tag_bind("stop", "<Enter>", lambda _e: self._stop_hover(True))
+        self.composer.tag_bind("stop", "<Leave>", lambda _e: self._stop_hover(False))
         self.input.bind("<Return>", self._on_return)
         self.input.bind("<KeyPress>", lambda _e: self.input.after_idle(self._update_placeholder), "+")
         self.input.bind("<<Modified>>", self._on_modified)
@@ -665,14 +680,6 @@ class BrainConsole:
         lbl.bind("<Button-1>", lambda _e: command())
         return lbl
 
-    def _pill_button(self, master, text, command):
-        lbl = tk.Label(master, text=text, bg=SURFACE_HI, fg=TEXT, font=self.f_small, padx=self.px(12),
-                       pady=self.px(4), cursor="hand2")
-        lbl.bind("<Enter>", lambda _e: lbl.configure(bg=BORDER_HI))
-        lbl.bind("<Leave>", lambda _e: lbl.configure(bg=SURFACE_HI))
-        lbl.bind("<Button-1>", lambda _e: command())
-        return lbl
-
     def _build_empty(self):
         px = self.px
         box = tk.Frame(self.empty, bg=BG)
@@ -760,6 +767,7 @@ class BrainConsole:
         px = self.px
         c.delete("bg")
         c.delete("send")
+        c.delete("stop")
         width = max(px(200), c.winfo_width())
         side = max(px(28), (width - px(COLUMN)) // 2)
         x0, x1, y0, y1 = side - px(8), width - side + px(8), px(10), px(104)
@@ -777,7 +785,9 @@ class BrainConsole:
         c.tag_lower("bg")
         tx, ty = x0 + px(16), y0 + px(12)
         c.coords(self.input_win, tx, ty)
-        c.itemconfigure(self.input_win, width=bw - px(72), height=bh - px(44))
+        # The field stops short of the buttons (it is a real window: drawn over the canvas, it would cover them).
+        busy = self._job_active()
+        c.itemconfigure(self.input_win, width=bw - px(72) - (px(38) if busy else 0), height=bh - px(44))
         # Right of the caret (padx + caret width + a gap): the caret stays visible over an empty field.
         c.coords(self.placeholder_win, tx + px(2) + max(2, px(2)) + px(4), ty + px(2))
         # send button
@@ -791,10 +801,32 @@ class BrainConsole:
             r = d / 2
             c.create_oval(bx - r, by - r, bx + r, by + r, fill=ACCENT if active else SURFACE_HI, outline="",
                           tags="send")
-        # under the input: which brain answers, and the Enter hint — cut to the space left of the button
+        # stop: left of the send arrow while the selected session is working (typing still talks to the model)
+        left_edge = bx - d // 2
+        if busy:
+            sx = bx - d - px(8)
+            stop = self._photo(("stop", d, self.stop_hover), lambda: stop_image(d, self.stop_hover, SURFACE))
+            if stop is not None:
+                c.create_image(sx, by, image=stop, anchor="center", tags="stop")
+            else:
+                r = d / 2
+                c.create_oval(sx - r, by - r, sx + r, by + r, fill=TEXT, outline="", tags="stop")
+                c.create_rectangle(sx - d * 0.17, by - d * 0.17, sx + d * 0.17, by + d * 0.17, fill=BG, outline="",
+                                   tags="stop")
+            left_edge = sx - d // 2
+        # under the input: which brain answers, and the Enter hint — cut to the space left of the buttons
         cap_x = x0 + px(18)
-        caption = self._fit(self._composer_caption(), self.f_small, max(px(40), bx - d // 2 - px(14) - cap_x))
+        caption = self._fit(self._composer_caption(), self.f_small, max(px(40), left_edge - px(14) - cap_x))
         c.create_text(cap_x, y1 - px(22), text=caption, anchor="w", fill=TEXT_FAINT, font=self.f_small, tags="bg")
+
+    def _job_active(self) -> bool:
+        job = self._job()
+        return bool(job is not None and job.active)
+
+    def _stop_hover(self, value: bool):
+        self.stop_hover = value
+        self.composer.configure(cursor="hand2" if value else "")
+        self._draw_composer()
 
     def _composer_caption(self) -> str:
         job = self._job()
@@ -867,7 +899,6 @@ class BrainConsole:
         if job is None:
             self.title_lbl.configure(text=_t("brain_new_chat"))
             self.chip.delete("all")
-            self.stop_btn.pack_forget()
             self.meta_lbl.configure(text="")
             self.empty.place(relx=0, rely=0, relwidth=1, relheight=1)
             self.empty_sub.configure(text=_t("brain_empty_sub_ready" if status.ready else "brain_empty_sub_off",
@@ -875,15 +906,10 @@ class BrainConsole:
         else:
             self.empty.place_forget()
             self._draw_chip(job.state)
-            if job.active:
-                self.stop_btn.pack(side="right", padx=(0, self.px(16)))
-            else:
-                self.stop_btn.pack_forget()
-            # The header shares one row: the title gets what the chip, Stop and the meta leave (pack squeezed
-            # the Stop button to "Stop…" under a long title). On a narrow window the model name goes first.
+            # The header shares one row: the title gets what the chip and the meta leave. On a narrow window the
+            # model name goes first.
             px = self.px
-            reserve = px(24 + 10 + 20 + 12) + int(self.chip.cget("width")) + (
-                self.stop_btn.winfo_reqwidth() + px(16) if job.active else 0)
+            reserve = px(24 + 10 + 20 + 12) + int(self.chip.cget("width"))
             meta = self._meta_text(job)
             if self.main.winfo_width() - reserve - self._measure(meta, self.f_small) < px(220):
                 meta = self._meta_text(job, with_model=False)

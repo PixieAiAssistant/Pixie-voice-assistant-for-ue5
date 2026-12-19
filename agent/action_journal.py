@@ -54,11 +54,12 @@ NOT_UNDOABLE_TOOLS: dict[str, str] = {
     "ue_load_level": "act_load",
     "ue_compile_blueprint": "act_compile",
     "ue_delete_asset": "act_delete_asset",
+    "ue_asset_manage": "act_asset_file",
 }
 
 # Actions that only read (for tools with an action parameter).
 READ_ONLY_ACTIONS = {"list", "list_interfaces", "plugin_status", "open", "read", "find", "describe", "status",
-                     "list_mappings", "find_nodes"}
+                     "list_mappings", "find_nodes", "references"}
 
 # Actions that create new assets (files): the editor's Undo does not remove them.
 CREATES_FILES_ACTIONS = {"create_action", "create_context", "duplicate"}

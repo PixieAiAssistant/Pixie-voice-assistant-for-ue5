@@ -32,7 +32,7 @@ DEDUP_TOOLS = {
     "open_app", "open_url", "type_text", "execute_terminal_command", "manage_file", "window_control",
     "ue_spawn_actor", "ue_add_brush", "ue_duplicate_actor", "ue_delete_actor", "ue_set_property",
     "ue_teleport_actor", "ue_attach_actor", "ue_bp_graph_edit", "ue_material_edit", "ue_input", "ue_bp_template",
-    "claude_delegate", "ue_load_level", "ue_play", "ue_save_level", "ue_delete_asset",
+    "claude_delegate", "ue_load_level", "ue_play", "ue_save_level", "ue_delete_asset", "ue_asset_manage",
 }
 # The background-task owners (resource_locks owners are "kind:id") and how Pixie names them.
 _AGENT_LABELS = {"claude": "Claude", "openrouter": "OpenRouter"}

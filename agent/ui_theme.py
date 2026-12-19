@@ -141,6 +141,7 @@ def apply_theme(theme: str) -> None:
     """theme: 'system' | 'light' | 'dark'. Switches the CTk mode on the fly."""
     ctk.set_appearance_mode(resolve_theme(theme))
     _install_ctk_theme()
+    _restyle_frames()
 
 
 def effective_theme() -> str:
@@ -211,6 +212,75 @@ def center_window(win, width: int, height: int) -> None:
     x = left + max(0, (avail_w - phys_w) // 2)
     y = top + max(0, (avail_h - phys_h) // 2)
     win.geometry(f"{max(1, round(phys_w / scale))}x{max(1, round(phys_h / scale))}+{x}+{y}")
+
+
+# ---------------------------------------------------------------------------
+# One window shape for the whole app: home, settings and the first-run wizard open at the same portrait size,
+# with the same frame (the title bar takes the window's background colour, rounded corners, a hairline edge).
+# ---------------------------------------------------------------------------
+APP_W, APP_H = 468, 760          # logical px: the home screen's size, now shared by settings and the wizard
+APP_MIN_W, APP_MIN_H = 420, 560
+APP_PAD_X = 22                   # the column's side margins in all three windows
+_STYLED: list = []               # windows whose frame follows live theme switches
+
+
+def _hwnd_of(win) -> int:
+    try:
+        import ctypes
+        win.update_idletasks()
+        return ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+    except Exception:
+        return 0
+
+
+def _colorref(hex_color: str):
+    import ctypes
+    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+    return ctypes.c_int(r | (g << 8) | (b << 16))
+
+
+def _style_frame_now(win) -> None:
+    """Windows 11: the caption bar in the window's own background colour (no black strip above the content),
+    dim caption text, a hairline edge and rounded corners. Windows 10 gets the dark/light caption only."""
+    try:
+        import ctypes
+        hwnd = _hwnd_of(win)
+        if not hwnd:
+            return
+        dwm = ctypes.windll.dwmapi
+        dark = ctypes.c_int(1 if effective_theme() == "dark" else 0)
+        for attr in (20, 19):                                   # DWMWA_USE_IMMERSIVE_DARK_MODE (new / old id)
+            if dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(dark), ctypes.sizeof(dark)) == 0:
+                break
+        pref = ctypes.c_int(2)                                  # DWMWCP_ROUND
+        dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+        for attr, pair in ((34, COLOR_BORDER_STRONG), (35, COLOR_BG), (36, COLOR_TEXT_DIM)):
+            color = _colorref(current_color(pair))              # border, caption, caption text
+            dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(color), ctypes.sizeof(color))
+    except Exception:
+        pass
+
+
+def style_frame(win) -> None:
+    """Applies the shared frame to a top-level window now and again on every theme switch."""
+    if win not in _STYLED:
+        _STYLED.append(win)
+    _style_frame_now(win)
+    try:
+        win.after(60, lambda: _style_frame_now(win))           # once CTk has finished its own first paint
+    except Exception:
+        pass
+
+
+def _restyle_frames() -> None:
+    for win in list(_STYLED):
+        try:
+            if not win.winfo_exists():
+                raise RuntimeError
+        except Exception:
+            _STYLED.remove(win)
+            continue
+        _style_frame_now(win)
 
 
 def bind_shortcut(win, sequence: str, handler) -> None:
@@ -657,12 +727,80 @@ class ScrollArea(ctk.CTkScrollableFrame):
     whole window edge looked like a stray line next to the cards).
     """
 
+    WHEEL_STEP = 72          # logical px per wheel notch (CTk's own was 20 px: the settings crawled)
+
     def __init__(self, master, scrollbar: bool = True, **kwargs):
         self._show_scrollbar = scrollbar
+        self._drag_to = None
+        self._drag_job = None
         kwargs.setdefault("fg_color", "transparent")
         kwargs.setdefault("scrollbar_button_color", COLOR_BG)
         kwargs.setdefault("scrollbar_button_hover_color", COLOR_CONTROL_HOVER)
         super().__init__(master, **kwargs)
+        try:
+            # Every move of the scrollbar used to scroll the canvas at once, faster than the cards could repaint:
+            # dragging the bar left stripes of half-drawn cards ("ghosting"). Moves are now coalesced and each one
+            # is painted completely before the next.
+            self._scrollbar.configure(command=self._on_scrollbar)
+        except Exception:
+            pass
+
+    def _step_px(self) -> int:
+        try:
+            scale = float(self._get_widget_scaling() or 1.0)
+        except Exception:
+            scale = 1.0
+        return max(1, round(self.WHEEL_STEP * scale))
+
+    def _scroll_by(self, pixels: float) -> None:
+        canvas = self._parent_canvas
+        if canvas.yview() == (0.0, 1.0):
+            return
+        # yscrollincrement is 1 px on Windows (CTk), so units are pixels.
+        canvas.yview_scroll(int(round(pixels)), "units")
+        try:
+            canvas.update_idletasks()
+        except Exception:
+            pass
+
+    def _mouse_wheel_all(self, event):
+        try:
+            if self._orientation == "vertical" and not self._shift_pressed and self._check_if_valid_scroll(event.widget):
+                self._scroll_by(-event.delta / 120.0 * self._step_px())
+                return
+        except Exception:
+            pass
+        super()._mouse_wheel_all(event)
+
+    def _on_scrollbar(self, *args):
+        canvas = self._parent_canvas
+        if not args:
+            return
+        if args[0] == "moveto":
+            self._drag_to = float(args[1])
+            if self._drag_job is None:
+                self._drag_job = self.after(10, self._apply_drag)
+        elif args[0] == "scroll":
+            # The wheel over the bar itself: CTk sends delta/40 units (3 px a notch).
+            try:
+                notches = float(args[1]) / 3.0
+            except Exception:
+                notches = 1.0
+            self._scroll_by(notches * self._step_px())
+        else:
+            canvas.yview(*args)
+
+    def _apply_drag(self):
+        self._drag_job = None
+        if self._drag_to is None:
+            return
+        target, self._drag_to = self._drag_to, None
+        canvas = self._parent_canvas
+        try:
+            canvas.yview_moveto(target)
+            canvas.update_idletasks()        # paint this position fully before the next move is taken
+        except Exception:
+            pass
 
     def _create_grid(self):
         super()._create_grid()

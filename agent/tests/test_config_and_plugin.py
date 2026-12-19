@@ -61,11 +61,13 @@ class ConfigTest(unittest.TestCase):
 
     def test_picker_marks_the_recommended_model(self):
         import localization
-        self.assertEqual(localization.live_model_choice("gemini-live-1", "ru"), "gemini-live-1  ★ рекомендуется")
+        self.assertEqual(localization.live_model_choice("gemini-live-1", "ru"),
+                         "gemini-live-1  ★ рекомендуется · бесплатно")
         self.assertIn("предыдущая", localization.live_model_choice("gemini-4-live", "ru"))
         for lang in ("en", "ru", "uk", "es", "zh", "hi", "fr", "de"):
             label = localization.live_model_choice("gemini-live-1", lang)
             self.assertIn("★", label, lang)
+            self.assertIn(localization._("live_model_free", lang), label, lang)   # the Gemini key costs nothing
             self.assertEqual(cl.resolve_live_model(label), "gemini-live-1", lang)
             self.assertIn("gemini-live-1", localization._("live_model_hint", lang), lang)
 

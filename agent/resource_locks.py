@@ -269,11 +269,12 @@ _ASSET_TOOLS = {
     "ue_material_create": ("material_path", "asset_path"),
     "ue_material_edit": ("material_path",),
     "ue_input": ("action_path", "context_path", "blueprint_path", "asset_path"),
+    "ue_asset_manage": ("asset_path", "new_path"),
 }
 # The whole editor: free-form code and undo can touch anything.
 _EDITOR_TOOLS = {"execute_unreal_python", "ue_undo"}
 _READ_ACTIONS = {"list", "list_interfaces", "plugin_status", "open", "read", "find", "describe", "status",
-                 "list_mappings", "find_nodes", "history", "list_templates"}
+                 "list_mappings", "find_nodes", "history", "list_templates", "references"}
 _BUILD_RE = re.compile(r"(unrealbuildtool|\bubt\b|build\.bat|runuat|msbuild|\bdevenv\b|livecoding|generateprojectfiles)",
                        re.IGNORECASE)
 

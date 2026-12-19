@@ -3406,5 +3406,67 @@ def live_model_choice(model: str, lang: str = "en") -> str:
     config_loader.resolve_live_model reads the id back from it (its first word)."""
     from config_loader import RECOMMENDED_LIVE_MODEL
     if model == RECOMMENDED_LIVE_MODEL:
-        return f"{model}  {_('live_model_recommended', lang)}"
-    return f"{model}  · {_('live_model_previous', lang)}"
+        return f"{model}  {_('live_model_recommended', lang)} · {_('live_model_free', lang)}"
+    return f"{model}  · {_('live_model_previous', lang)} · {_('live_model_free', lang)}"
+
+
+# The Gemini key costs nothing: said plainly next to the key field (wizard + settings) and in the model picker.
+_FREE_KEY: dict[str, dict[str, str]] = {
+    "en": {"free_badge": "FREE", "live_model_free": "free",
+           "free_key_note": "You don't pay for the Gemini API: a free Google AI Studio key is enough, no card needed."},
+    "ru": {"free_badge": "БЕСПЛАТНО", "live_model_free": "бесплатно",
+           "free_key_note": "Платить за Gemini API не нужно: хватит бесплатного ключа Google AI Studio, карта не нужна."},
+    "uk": {"free_badge": "БЕЗКОШТОВНО", "live_model_free": "безкоштовно",
+           "free_key_note": "Платити за Gemini API не потрібно: вистачить безкоштовного ключа Google AI Studio, картка не потрібна."},
+    "es": {"free_badge": "GRATIS", "live_model_free": "gratis",
+           "free_key_note": "No pagas por la API de Gemini: basta una clave gratuita de Google AI Studio, sin tarjeta."},
+    "zh": {"free_badge": "免费", "live_model_free": "免费",
+           "free_key_note": "Gemini API 无需付费：一个免费的 Google AI Studio 密钥就够了，无需绑卡。"},
+    "hi": {"free_badge": "मुफ़्त", "live_model_free": "मुफ़्त",
+           "free_key_note": "Gemini API के लिए भुगतान नहीं करना है: मुफ़्त Google AI Studio key काफ़ी है, कार्ड की ज़रूरत नहीं।"},
+    "fr": {"free_badge": "GRATUIT", "live_model_free": "gratuit",
+           "free_key_note": "L'API Gemini ne vous coûte rien : une clé Google AI Studio gratuite suffit, sans carte."},
+    "de": {"free_badge": "KOSTENLOS", "live_model_free": "kostenlos",
+           "free_key_note": "Für die Gemini-API zahlst du nichts: ein kostenloser Google-AI-Studio-Schlüssel reicht, keine Karte nötig."},
+}
+for _lang_code, _texts in _FREE_KEY.items():
+    UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
+
+
+# The small chat window with Pixie (pixie_chat.py), opened by the keyboard button on the floating panel.
+_PIXIE_CHAT: dict[str, dict[str, str]] = {
+    "en": {"chat_placeholder": "Message Pixie…", "chat_you": "You",
+           "chat_empty": "Type to Pixie or just talk — the whole conversation shows up here.",
+           "pill_chat_open": "Chat with Pixie"},
+    "ru": {"chat_placeholder": "Напишите Pixie…", "chat_you": "Вы",
+           "chat_empty": "Напишите Pixie или просто говорите — весь диалог появится здесь.",
+           "pill_chat_open": "Чат с Pixie"},
+    "uk": {"chat_placeholder": "Напишіть Pixie…", "chat_you": "Ви",
+           "chat_empty": "Напишіть Pixie або просто говоріть — увесь діалог з'явиться тут.",
+           "pill_chat_open": "Чат із Pixie"},
+    "es": {"chat_placeholder": "Escribe a Pixie…", "chat_you": "Tú",
+           "chat_empty": "Escribe a Pixie o simplemente habla: toda la conversación aparece aquí.",
+           "pill_chat_open": "Chat con Pixie"},
+    "zh": {"chat_placeholder": "给 Pixie 发消息…", "chat_you": "你",
+           "chat_empty": "给 Pixie 打字或直接说话——完整的对话都会显示在这里。",
+           "pill_chat_open": "与 Pixie 聊天"},
+    "hi": {"chat_placeholder": "Pixie को लिखें…", "chat_you": "आप",
+           "chat_empty": "Pixie को लिखें या बस बोलें — पूरी बातचीत यहाँ दिखेगी।",
+           "pill_chat_open": "Pixie से चैट"},
+    "fr": {"chat_placeholder": "Écrire à Pixie…", "chat_you": "Vous",
+           "chat_empty": "Écrivez à Pixie ou parlez simplement : toute la conversation s'affiche ici.",
+           "pill_chat_open": "Discuter avec Pixie"},
+    "de": {"chat_placeholder": "Nachricht an Pixie…", "chat_you": "Du",
+           "chat_empty": "Schreib Pixie oder sprich einfach – das ganze Gespräch erscheint hier.",
+           "pill_chat_open": "Chat mit Pixie"},
+}
+for _lang_code, _texts in _PIXIE_CHAT.items():
+    UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
+del _lang_code, _texts
+
+
+# The action journal's label for Content Browser housekeeping (ue_asset_manage: rename / move / copy / folder).
+for _lang_code, _label in {"en": "Asset file", "ru": "Файл ассета", "uk": "Файл асета", "es": "Archivo de asset",
+                           "zh": "资源文件", "hi": "एसेट फ़ाइल", "fr": "Fichier d'asset", "de": "Asset-Datei"}.items():
+    UI_LOCALIZATION.setdefault(_lang_code, {})["act_asset_file"] = _label
+del _lang_code, _label

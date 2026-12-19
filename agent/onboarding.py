@@ -49,8 +49,10 @@ from presets import (
 )
 from localization import _ as _loc, live_model_choice, personality_desc, personality_label, project_label, translate_reason
 
-WINDOW_W, WINDOW_H = 800, 620
-SETTINGS_W, SETTINGS_H = 640, 720
+# One window shape for the whole app (ui_theme.APP_W x APP_H, the home screen's): the wizard and the settings
+# used to open landscape (800x620) and wide (640x720) next to the portrait home window.
+WINDOW_W, WINDOW_H = theme.APP_W, theme.APP_H
+SETTINGS_W, SETTINGS_H = theme.APP_W, theme.APP_H
 WINDOW_SIZE = f"{WINDOW_W}x{WINDOW_H}"
 SETTINGS_WINDOW_SIZE = f"{SETTINGS_W}x{SETTINGS_H}"
 
@@ -67,6 +69,23 @@ def _paste_entry(master, **kwargs) -> ctk.CTkEntry:
     entry = ctk.CTkEntry(master, **kwargs)
     theme.enable_paste(entry)
     return entry
+
+
+FREE_GREEN = ("#1f9d45", "#30d158")
+FREE_SOFT = ("#e6f6eb", "#15291c")
+FREE_EDGE = ("#bfe6cb", "#24452f")
+
+
+def free_key_note(master, lang: str) -> ctk.CTkFrame:
+    """A short, noticeable line next to the Gemini key: the key and the model cost nothing.
+    A green "FREE" capsule + one sentence, on a soft green strip (wizard and settings)."""
+    box = ctk.CTkFrame(master, fg_color=FREE_SOFT, corner_radius=12, border_width=1, border_color=FREE_EDGE)
+    ctk.CTkLabel(box, text=_loc("free_badge", lang), font=theme.FONT_CAPS, text_color="#ffffff",
+                 fg_color=FREE_GREEN, corner_radius=9, height=20).pack(anchor="w", padx=12, pady=(10, 4), ipadx=8)
+    theme.autowrap(ctk.CTkLabel(box, text=_loc("free_key_note", lang), font=theme.FONT_BODY,
+                                text_color=theme.COLOR_TEXT, justify="left", anchor="w"),
+                   pad=28).pack(anchor="w", fill="x", padx=12, pady=(0, 10))
+    return box
 
 
 def _language_labels() -> dict[str, str]:
@@ -139,13 +158,15 @@ class _StepFrame(ctk.CTkFrame):
 
     def __init__(self, master, title: str, subtitle: str = ""):
         super().__init__(master, fg_color="transparent")
-        ctk.CTkLabel(self, text=theme.clean_label(title), font=theme.FONT_HERO, text_color=theme.COLOR_TEXT,
-                     anchor="w").pack(anchor="w", pady=(0, 6))
+        # The title wraps too: the window is narrow now and "Verbinde Unreal Engine" must not run off its edge.
+        theme.autowrap(ctk.CTkLabel(self, text=theme.clean_label(title), font=theme.FONT_TITLE,
+                                    text_color=theme.COLOR_TEXT, anchor="w", justify="left"),
+                       pad=8).pack(anchor="w", fill="x", pady=(0, 6))
         if subtitle:
             theme.autowrap(ctk.CTkLabel(
-                self, text=subtitle, font=theme.FONT_SUBTITLE, text_color=theme.COLOR_TEXT_DIM,
+                self, text=subtitle, font=theme.FONT_BODY, text_color=theme.COLOR_TEXT_DIM,
                 justify="left", anchor="w",
-            ), pad=40).pack(fill="x", anchor="w", pady=(0, 24))
+            ), pad=8).pack(fill="x", anchor="w", pady=(0, 20))
         self.body = ctk.CTkFrame(self, fg_color="transparent")
         self.body.pack(fill="both", expand=True)
 
@@ -175,7 +196,7 @@ class LanguageStep(_StepFrame):
         self.lang_var = ctk.StringVar(value=_language_label(lang))
         theme.option_menu(
             self.body, values=self._labels, variable=self.lang_var, width=320, command=self._picked,
-        ).pack(anchor="w", pady=(4, 18))
+        ).pack(anchor="w", fill="x", pady=(4, 18))
 
     def _picked(self, label: str) -> None:
         if self._on_language_change:
@@ -189,18 +210,16 @@ class WelcomeStep(_StepFrame):
     def __init__(self, master, data: dict):
         lang = _lang_of(data)
         super().__init__(master, _loc("welcome_title", lang), _loc("welcome_subtitle", lang))
-        row = ctk.CTkFrame(self.body, fg_color="transparent")
-        row.pack(anchor="w", pady=10)
         ctk.CTkLabel(
-            row, text=_loc("theme_picker_label", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
-        ).pack(side="left", padx=(0, 16))
+            self.body, text=_loc("theme_picker_label", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
+        ).pack(anchor="w")
         self.theme_var = ctk.StringVar(value=_saved_theme(data))
         self._theme_labels = _theme_labels(lang)
         self.theme_switch = theme.segmented(
-            row, values=list(self._theme_labels.values()), width=320,
+            self.body, values=list(self._theme_labels.values()), width=320,
             command=lambda label: self._pick(next(k for k, v in self._theme_labels.items() if v == label)),
         )
-        self.theme_switch.pack(side="left")
+        self.theme_switch.pack(anchor="w", fill="x", pady=(4, 10))
         self._refresh_buttons()
 
     def _pick(self, val: str):
@@ -221,12 +240,12 @@ class ApiKeyStep(_StepFrame):
         lang = _lang_of(data)
         self._lang = lang
         super().__init__(master, _loc("api_step_title", lang), _loc("api_step_subtitle", lang))
-        provider_row = ctk.CTkFrame(self.body, fg_color="transparent")
-        provider_row.pack(anchor="w", fill="x", pady=(0, 18))
-        provider_col = ctk.CTkFrame(provider_row, fg_color="transparent")
-        provider_col.pack(side="left", padx=(0, 24))
-        model_col = ctk.CTkFrame(provider_row, fg_color="transparent")
-        model_col.pack(side="left")
+        # One column (the window is portrait now): free note, provider, model, key, where to get it.
+        free_key_note(self.body, lang).pack(anchor="w", fill="x", pady=(0, 16))
+        provider_col = ctk.CTkFrame(self.body, fg_color="transparent")
+        provider_col.pack(anchor="w", fill="x", pady=(0, 14))
+        model_col = ctk.CTkFrame(self.body, fg_color="transparent")
+        model_col.pack(anchor="w", fill="x", pady=(0, 14))
 
         ctk.CTkLabel(
             provider_col, text=_loc("api_provider_label", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
@@ -237,7 +256,7 @@ class ApiKeyStep(_StepFrame):
             current_provider = DEFAULT_PROVIDER
         self.provider_var = ctk.StringVar(value=_provider_label(current_provider, lang))
         menu = theme.option_menu(provider_col, values=list(self._provider_map), variable=self.provider_var, width=260)
-        menu.pack(anchor="w", pady=(4, 0))
+        menu.pack(anchor="w", fill="x", pady=(4, 0))
 
         ctk.CTkLabel(
             model_col, text=_loc("live_model_label", lang),
@@ -248,21 +267,21 @@ class ApiKeyStep(_StepFrame):
         theme.option_menu(
             model_col, values=[live_model_choice(m, lang) for m in LIVE_MODELS], variable=self.live_model_var,
             width=260,
-        ).pack(anchor="w", pady=(4, 0))
-        ctk.CTkLabel(
+        ).pack(anchor="w", fill="x", pady=(4, 0))
+        theme.autowrap(ctk.CTkLabel(
             model_col, text=_loc("live_model_hint", lang), font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
-            wraplength=260, justify="left",
-        ).pack(anchor="w", pady=(4, 0))
+            justify="left", anchor="w",
+        ), pad=4).pack(anchor="w", fill="x", pady=(4, 0))
 
         ctk.CTkLabel(
             self.body, text=_loc("api_key_label_onboard", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
         ).pack(anchor="w")
         # show="•" by default, but pasting (Ctrl+V/right-click) always works: see ui_theme.enable_paste.
         self.key_entry = _paste_entry(
-            self.body, width=460, show="•", placeholder_text=_loc("api_key_placeholder", lang),
+            self.body, width=260, show="•", placeholder_text=_loc("api_key_placeholder", lang),
             corner_radius=theme.RADIUS,
         )
-        self.key_entry.pack(anchor="w", pady=(4, 6))
+        self.key_entry.pack(anchor="w", fill="x", pady=(4, 6))
         if data.get("gemini_api_key"):
             self.key_entry.insert(0, data["gemini_api_key"])
 
@@ -308,20 +327,21 @@ class IdentityStep(_StepFrame):
         self._lang = lang
         super().__init__(master, _loc("identity_title", lang), _loc("identity_subtitle", lang))
         left = ctk.CTkFrame(self.body, fg_color="transparent")
-        left.pack(side="left", fill="both", expand=True, padx=(0, 24))
+        left.pack(fill="x")
         right = ctk.CTkFrame(self.body, fg_color="transparent")
-        right.pack(side="left", fill="both", expand=True)
+        right.pack(fill="x")
 
         ctk.CTkLabel(left, text=_loc("name_label", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT).pack(anchor="w")
         self.name_entry = _paste_entry(
             left, width=280, corner_radius=theme.RADIUS, placeholder_text=_loc("name_placeholder", lang),
         )
-        self.name_entry.pack(anchor="w", pady=(4, 16))
+        self.name_entry.pack(anchor="w", fill="x", pady=(4, 16))
         self.name_entry.insert(0, data.get("assistant_name", "Pixie"))
 
         ctk.CTkLabel(left, text=_loc("voice_label_onboard", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT).pack(anchor="w")
         self.voice_var = ctk.StringVar(value=data.get("voice_name", GEMINI_VOICES[0]))
-        theme.option_menu(left, values=GEMINI_VOICES, variable=self.voice_var, width=280).pack(anchor="w", pady=(4, 16))
+        theme.option_menu(left, values=GEMINI_VOICES, variable=self.voice_var, width=280).pack(
+            anchor="w", fill="x", pady=(4, 16))
 
         ctk.CTkLabel(
             left, text=_loc("personality_label_onboard", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
@@ -332,12 +352,12 @@ class IdentityStep(_StepFrame):
             current_personality = DEFAULT_PERSONALITY
         self.personality_var = ctk.StringVar(value=personality_label(current_personality, lang))
         theme.option_menu(left, values=list(self._personality_map), variable=self.personality_var, width=280).pack(
-            anchor="w", pady=(4, 4)
+            anchor="w", fill="x", pady=(4, 4)
         )
-        self.personality_desc = ctk.CTkLabel(
-            left, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, wraplength=280, justify="left"
-        )
-        self.personality_desc.pack(anchor="w", pady=(0, 16))
+        self.personality_desc = theme.autowrap(ctk.CTkLabel(
+            left, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w"
+        ), pad=4)
+        self.personality_desc.pack(anchor="w", fill="x", pady=(0, 16))
 
         def _update_desc(*_):
             key = self._personality_map.get(self.personality_var.get())
@@ -406,17 +426,17 @@ class UnrealSetupStep(_StepFrame):
         ).pack(anchor="w")
         gdd_row = ctk.CTkFrame(self.body, fg_color="transparent")
         gdd_row.pack(anchor="w", fill="x", pady=(4, 4))
-        self.gdd_label = ctk.CTkLabel(
-            gdd_row, text=_gdd_display(data.get("gdd_path", ""), lang), font=theme.FONT_BODY,
-            text_color=theme.COLOR_TEXT_DIM,
-        )
-        self.gdd_label.pack(side="left")
         ctk.CTkButton(
             gdd_row, text=_loc("gdd_upload_btn", lang), width=90, corner_radius=theme.PILL,
             fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER,
             text_color=theme.COLOR_TEXT,
             command=self._browse_gdd,
-        ).pack(side="left", padx=(12, 0))
+        ).pack(side="right", padx=(12, 0))
+        self.gdd_label = theme.autowrap(ctk.CTkLabel(
+            gdd_row, text=_gdd_display(data.get("gdd_path", ""), lang), font=theme.FONT_BODY,
+            text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
+        ), pad=110, minimum=80)
+        self.gdd_label.pack(side="left", fill="x", expand=True)
 
         self._gdd_path_value = data.get("gdd_path", "")
 
@@ -493,12 +513,12 @@ class SummaryStep(_StepFrame):
         ]
         for label, value in rows:
             row = ctk.CTkFrame(card, fg_color="transparent")
-            row.pack(fill="x", padx=20, pady=6)
-            ctk.CTkLabel(row, text=label, font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT_DIM, width=200,
-                         anchor="w", justify="left").pack(side="left", anchor="n")
+            row.pack(fill="x", padx=16, pady=6)
+            ctk.CTkLabel(row, text=label, font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT_DIM, width=130,
+                         wraplength=126, anchor="w", justify="left").pack(side="left", anchor="n")
             # A long project path wrapped nowhere and ran past the card: it wraps at the card's width now.
             theme.autowrap(ctk.CTkLabel(row, text=str(value), font=theme.FONT_BODY, text_color=theme.COLOR_TEXT,
-                                        anchor="w", justify="left"), pad=210).pack(side="left", fill="x", expand=True)
+                                        anchor="w", justify="left"), pad=150).pack(side="left", fill="x", expand=True)
 
 
 class OnboardingWizard(ctk.CTk):
@@ -510,20 +530,21 @@ class OnboardingWizard(ctk.CTk):
         super().__init__()
         self.data = load_config()
         self.title(_loc("wizard_title", _lang_of(self.data)))
-        self.minsize(720, 540)
+        self.minsize(theme.APP_MIN_W, theme.APP_MIN_H)
         self.resizable(True, True)
         theme.center_window(self, WINDOW_W, WINDOW_H)
         theme.set_window_icon(self)
 
         theme.apply_theme(_saved_theme(self.data))
         self.configure(fg_color=theme.COLOR_BG)
+        theme.style_frame(self)
 
         self.step_classes = [LanguageStep, WelcomeStep, ApiKeyStep, IdentityStep, UnrealSetupStep, SummaryStep]
         self.step_index = 0
         self.current_step: _StepFrame | None = None
 
         outer = ctk.CTkFrame(self, fg_color="transparent")
-        outer.pack(fill="both", expand=True, padx=48, pady=(26, 24))
+        outer.pack(fill="both", expand=True, padx=theme.APP_PAD_X, pady=(18, 16))
 
         # Top: the panel's status dot + the name, a thin progress line and "2 / 6".
         top = ctk.CTkFrame(outer, fg_color="transparent")
@@ -535,7 +556,7 @@ class OnboardingWizard(ctk.CTk):
         self.step_counter = ctk.CTkLabel(top, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_FAINT)
         self.step_counter.pack(side="right")
         self.progress = ctk.CTkProgressBar(outer, height=3, corner_radius=2)
-        self.progress.pack(fill="x", pady=(12, 30))
+        self.progress.pack(fill="x", pady=(12, 22))
 
         # The navigation is packed (side=bottom) before the content: with a long translation or a small
         # screen the step scrolls, and Back/Next always stay visible instead of being pushed off the window.
@@ -547,10 +568,12 @@ class OnboardingWizard(ctk.CTk):
         self.content_area = theme.ScrollArea(outer)
         self.content_area.pack(fill="both", expand=True)
 
+        # The error goes on its own line above the buttons: next to them it had no room in the narrow window.
+        self.error_label = theme.autowrap(ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL,
+                                                       text_color=theme.COLOR_DANGER, justify="left", anchor="w"))
+        self.error_label.pack(side="top", fill="x")
         self.back_btn = theme.button(nav, "", "ghost", width=110, command=self._go_back)
         self.back_btn.pack(side="left")
-        self.error_label = ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_DANGER)
-        self.error_label.pack(side="left", padx=16)
         self.next_btn = theme.button(nav, "", "primary", width=150, command=self._go_next)
         self.next_btn.pack(side="right")
 
@@ -650,22 +673,29 @@ class QuickSettingsWindow(ctk.CTk):
         self.configure(fg_color=theme.COLOR_BG)
 
         self.title(L("settings_window_title"))
-        self.minsize(520, 480)
+        self.minsize(theme.APP_MIN_W, theme.APP_MIN_H)
         theme.center_window(self, SETTINGS_W, SETTINGS_H)
         theme.set_window_icon(self)
+        theme.style_frame(self)
         self.saved = False
         self.reopen = False  # True → the window is recreated in the new language (see run_onboarding)
 
         outer = ctk.CTkFrame(self, fg_color="transparent")
-        outer.pack(fill="both", expand=True, padx=28, pady=24)
+        outer.pack(fill="both", expand=True, padx=theme.APP_PAD_X, pady=(18, 14))
 
-        ctk.CTkLabel(outer, text=L("settings_title"), font=theme.FONT_HERO, text_color=theme.COLOR_TEXT).pack(
-            anchor="w", pady=(0, 2)
-        )
+        # Top bar like the home screen: the status dot + the title on the left.
+        head = ctk.CTkFrame(outer, fg_color="transparent")
+        head.pack(fill="x", pady=(0, 2))
+        orb = theme.StatusOrb(head, size=22, bg_pair=theme.COLOR_BG)
+        orb.pack(side="left")
+        orb.set_state("ready")
+        theme.autowrap(ctk.CTkLabel(head, text=L("settings_title"), font=theme.FONT_TITLE,
+                                    text_color=theme.COLOR_TEXT, anchor="w", justify="left"),
+                       pad=40).pack(side="left", fill="x", expand=True, padx=(8, 0))
         theme.autowrap(ctk.CTkLabel(
             outer, text=L("settings_subtitle"),
             font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
-        )).pack(anchor="w", fill="x", pady=(0, 16))
+        )).pack(anchor="w", fill="x", pady=(6, 14))
 
         # Save/Close are packed (side=bottom) before the list so they never leave a short window.
         nav = ctk.CTkFrame(outer, fg_color="transparent")
@@ -696,10 +726,11 @@ class QuickSettingsWindow(ctk.CTk):
         self._build_field_audio(self._island(scroll))
         self._build_field_voice_input(self._island(scroll))
 
+        self.status_label = theme.autowrap(ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL,
+                                                        text_color=theme.COLOR_SUCCESS, justify="left", anchor="w"))
+        self.status_label.pack(side="top", fill="x")
         theme.button(nav, L("close_btn"), "ghost", width=110, command=self._on_close).pack(side="left")
         theme.button(nav, L("save_btn"), "primary", width=140, command=self._save).pack(side="right")
-        self.status_label = ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_SUCCESS)
-        self.status_label.pack(side="left", padx=16)
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         # Ctrl+S saves (by the physical key: works in the Cyrillic layout too), Esc closes.
@@ -748,7 +779,7 @@ class QuickSettingsWindow(ctk.CTk):
     def _island(self, master) -> ctk.CTkFrame:
         """Island card for a settings group; returns the padded inner area."""
         card = theme.card(master)
-        card.pack(fill="x", pady=(0, 12), padx=(0, 6))
+        card.pack(fill="x", pady=(0, 12), padx=(0, 4))
         inner = ctk.CTkFrame(card, fg_color="transparent")
         inner.pack(fill="x", padx=16, pady=(4, 14))
         return inner
@@ -762,7 +793,7 @@ class QuickSettingsWindow(ctk.CTk):
         """Pixie Pro activation section: a card at the top with the status + key field."""
         L = self._t
         card = theme.card(master)
-        card.pack(fill="x", pady=(0, 12), padx=(0, 6))
+        card.pack(fill="x", pady=(0, 12), padx=(0, 4))
         inner = ctk.CTkFrame(card, fg_color="transparent")
         inner.pack(fill="x", padx=16, pady=14)
         self._section_label(inner, L("license_section"), first=True)
@@ -878,19 +909,18 @@ class QuickSettingsWindow(ctk.CTk):
         self._section_label(master, self._t("language_label"))
         self._lang_label_to_key = _language_labels()
         self.lang_var = ctk.StringVar(value=_language_label(self._lang))
-        theme.option_menu(master, values=list(self._lang_label_to_key), variable=self.lang_var, width=320).pack(anchor="w")
+        theme.option_menu(master, values=list(self._lang_label_to_key), variable=self.lang_var, width=320).pack(
+            anchor="w", fill="x")
 
     def _build_field_theme(self, master):
         self._section_label(master, self._t("theme_label"))
-        row = ctk.CTkFrame(master, fg_color="transparent")
-        row.pack(anchor="w")
         self.theme_var = ctk.StringVar(value=_saved_theme(self.data))
         self._theme_labels = _theme_labels(self._lang)
         self.theme_switch = theme.segmented(
-            row, values=list(self._theme_labels.values()), width=320,
+            master, values=list(self._theme_labels.values()), width=320,
             command=lambda label: self._pick_theme(next(k for k, v in self._theme_labels.items() if v == label)),
         )
-        self.theme_switch.pack(side="left")
+        self.theme_switch.pack(anchor="w", fill="x")
         self._refresh_theme_buttons()
 
     def _pick_theme(self, val: str):
@@ -911,17 +941,17 @@ class QuickSettingsWindow(ctk.CTk):
         self.provider_var = ctk.StringVar(value=_provider_label(current_provider, self._lang))
         theme.option_menu(
             master, values=list(self._provider_label_to_key), variable=self.provider_var, width=320,
-        ).pack(anchor="w")
+        ).pack(anchor="w", fill="x")
 
         self._section_label(master, L("live_model_label"))
         self._initial_model = resolve_live_model(self.data.get("live_model"))
         self.live_model_var = ctk.StringVar(value=live_model_choice(self._initial_model, self._lang))
         theme.option_menu(master, values=[live_model_choice(m, self._lang) for m in LIVE_MODELS],
-                          variable=self.live_model_var, width=320).pack(anchor="w")
-        ctk.CTkLabel(
+                          variable=self.live_model_var, width=320).pack(anchor="w", fill="x")
+        theme.autowrap(ctk.CTkLabel(
             master, text=L("live_model_hint"), font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
-            wraplength=320, justify="left",
-        ).pack(anchor="w", pady=(4, 0))
+            justify="left", anchor="w",
+        ), pad=4).pack(anchor="w", fill="x", pady=(4, 0))
 
         self._section_label(master, L("api_key_label"))
         key_row = ctk.CTkFrame(master, fg_color="transparent")
@@ -935,17 +965,18 @@ class QuickSettingsWindow(ctk.CTk):
         self.key_entry.pack(side="left", fill="x", expand=True)
         if self.data.get("gemini_api_key"):
             self.key_entry.insert(0, self.data["gemini_api_key"])
+        free_key_note(master, self._lang).pack(anchor="w", fill="x", pady=(12, 0))
 
     def _build_field_identity(self, master):
         L = self._t
         self._section_label(master, L("assistant_name_label"))
         self.name_entry = _paste_entry(master, width=320, corner_radius=theme.RADIUS)
-        self.name_entry.pack(anchor="w")
+        self.name_entry.pack(anchor="w", fill="x")
         self.name_entry.insert(0, self.data.get("assistant_name", "Pixie"))
 
         self._section_label(master, L("voice_label"))
         self.voice_var = ctk.StringVar(value=self.data.get("voice_name", GEMINI_VOICES[0]))
-        theme.option_menu(master, values=GEMINI_VOICES, variable=self.voice_var, width=320).pack(anchor="w")
+        theme.option_menu(master, values=GEMINI_VOICES, variable=self.voice_var, width=320).pack(anchor="w", fill="x")
 
         self._section_label(master, L("personality_label"))
         self._personality_label_to_key = _personality_options(self._lang)
@@ -996,17 +1027,17 @@ class QuickSettingsWindow(ctk.CTk):
         row = ctk.CTkFrame(master, fg_color="transparent")
         row.pack(anchor="w", fill="x")
         self._gdd_path_value = self.data.get("gdd_path", "")
-        self.gdd_label = ctk.CTkLabel(
-            row, text=_gdd_display(self._gdd_path_value, self._lang), font=theme.FONT_BODY,
-            text_color=theme.COLOR_TEXT_DIM,
-        )
-        self.gdd_label.pack(side="left")
         ctk.CTkButton(
             row, text=self._t("gdd_upload_btn"), width=90, corner_radius=theme.PILL,
             fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER,
             text_color=theme.COLOR_TEXT,
             command=self._browse_gdd,
-        ).pack(side="left", padx=(12, 0))
+        ).pack(side="right", padx=(12, 0))
+        self.gdd_label = theme.autowrap(ctk.CTkLabel(
+            row, text=_gdd_display(self._gdd_path_value, self._lang), font=theme.FONT_BODY,
+            text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
+        ), pad=110, minimum=80)
+        self.gdd_label.pack(side="left", fill="x", expand=True)
 
     def _browse_gdd(self):
         file_path = filedialog.askopenfilename(
@@ -1167,22 +1198,24 @@ class QuickSettingsWindow(ctk.CTk):
         widget.after(60, on_resize)
 
     def _build_field_voice_input(self, master):
-        """One card: how the microphone is activated (free talk / on-off button / push-to-talk) + its hotkey."""
+        """One card: how the microphone is activated (free talk / push-to-talk) + the push-to-talk hotkey.
+        The "mic on/off" mode is no longer offered here (the mic button and its hotkey mute in free talk anyway);
+        a config that still has it is shown and saved as free talk."""
         from audio_control import DEFAULT_MIC_MODE, DEFAULT_PTT_HOTKEY, MIC_MODES, normalize_mic_mode
 
         L = self._t
         self._section_label(master, L("voice_input_section"), first=True)
-        order = ("free", "toggle", "ptt")
+        order = ("free", "ptt")
         self._voice_mode_labels = {mode: L("voice_mode_" + mode) for mode in order}
         self._voice_mode_descs = {mode: L("voice_mode_" + mode + "_hint") for mode in order}
         self._voice_mode = normalize_mic_mode(self.data.get("mic_mode", DEFAULT_MIC_MODE))
-        if self._voice_mode not in MIC_MODES:
-            self._voice_mode = DEFAULT_MIC_MODE
+        if self._voice_mode not in order:
+            self._voice_mode = "free" if "free" in MIC_MODES else DEFAULT_MIC_MODE
         self.voice_mode_switch = theme.segmented(
             master, values=[self._voice_mode_labels[mode] for mode in order],
             command=self._pick_voice_mode,
         )
-        self.voice_mode_switch.pack(anchor="w")
+        self.voice_mode_switch.pack(anchor="w", fill="x")
         self._fit_control_width(self.voice_mode_switch, master)
         self.voice_mode_hint = theme.autowrap(ctk.CTkLabel(
             master, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",

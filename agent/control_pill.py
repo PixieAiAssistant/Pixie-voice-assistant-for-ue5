@@ -1,6 +1,6 @@
 """control_pill.py: Pixie's compact floating panel (a "pill" on top of all windows).
 
-    ( ● )  ( 🎤 ) ( ✦• )  🔈 ━━━━━━●──────  80%
+    ( ● )  ( 🎤 ) ( ✦• ) ( ⌨ )  🔈 ━━━━━━●──────  80%
 
   * the dot on the left is the state: green pulsing with the voice (listening), purple (speaking),
     red (microphone off), gray (connecting). The panel is dragged by it and by empty areas;
@@ -10,6 +10,8 @@
   * the sparkle button opens the second-brain window (brain_console.py, also Ctrl+Alt+B); its small lamp is
     the heavy model's state: grey (not connected), green (ready), violet pulsing (working), amber (queued),
     red (the last task failed);
+  * the keyboard button opens the chat with Pixie (pixie_chat.py): a small translucent window next to the panel
+    with an input line and the whole conversation, typed and spoken;
   * the speaker quickly mutes/restores Pixie's voice; the slider and the mouse wheel set the volume;
   * right click opens a menu: undo Pixie's last action, history, hotkeys, hide the panel
     (bring it back with Ctrl+Alt+P), reset the position;
@@ -42,13 +44,14 @@ from config_loader import load_config, update_config
 logger = logging.getLogger("pixie")
 
 # ---- geometry (logical pixels, multiplied by the DPI scale) ----
-PW, PH = 312, 52
+PW, PH = 352, 52
 ORB = (28, 26)
 MIC = (70, 26, 17)          # x, y, button radius
 BRAIN = (110, 26, 17)       # the second-brain button
-SPK = (152, 26)
-SL_X0, SL_X1, SL_Y = 170, 250, 26
-PCT_RIGHT = 294
+KEYS = (150, 26, 17)        # the chat with Pixie (keyboard)
+SPK = (192, 26)
+SL_X0, SL_X1, SL_Y = 210, 290, 26
+PCT_RIGHT = 334
 SS = 3                      # supersampling
 
 # ---- palette (dark macOS-style HUD) ----
@@ -154,6 +157,7 @@ class Pill:
         self.press_xy = (0, 0)
         self.island = Island(self)
         self.console = None         # brain_console.BrainConsole, created on first use
+        self.chat = None            # pixie_chat.ChatPanel, created on first use
         self.lamp = "off"
 
         lbl = self.label
@@ -223,12 +227,16 @@ class Pill:
             elif not want and self.shown:
                 self.root.withdraw()
                 self.shown = False
+                if self.chat is not None:
+                    self.chat.hide()
             if self.shown:
                 now = time.monotonic()
                 if now - self.last_topmost > 2.0:   # UE in fullscreen likes to cover it
                     self.root.attributes("-topmost", True)
                     self.last_topmost = now
                 self._redraw(st, now)
+            if self.chat is not None:
+                self.chat.follow()
             self.island.update(self.shown)
             for _request in self._brain_requests():
                 self.toggle_console()
@@ -273,6 +281,20 @@ class Pill:
         except Exception as exc:
             logger.warning("Second brain window: %s", exc)
 
+    def toggle_chat(self):
+        """Shows/hides the chat with Pixie (the keyboard button, the menu)."""
+        try:
+            if self.chat is None:
+                import pixie_chat
+                self.chat = pixie_chat.ChatPanel(self, _LANG)
+            self.chat.toggle()
+            self.last_key = None
+        except Exception as exc:
+            logger.warning("Chat window: %s", exc)
+
+    def _chat_open(self) -> bool:
+        return self.chat is not None and self.chat.visible()
+
     def _lamp_state(self) -> str:
         try:
             import brain_console
@@ -300,7 +322,7 @@ class Pill:
         self.lamp = self._lamp_state()
         lamp_anim = int(now * 8) % 16 if self.lamp == "working" else 0
         key = (mode, anim, st["volume"], st["output_muted"], self.hover, self.press, self.drag_frac,
-               self.lamp, lamp_anim)
+               self.lamp, lamp_anim, self._chat_open())
         if key == self.last_key:
             return
         self.last_key = key
@@ -374,6 +396,23 @@ class Pill:
         circle(lx, ly, 5.2, BG)
         circle(lx, ly, 3.6, lamp)
 
+        # --- chat with Pixie: a keyboard button, tinted violet while the chat is open ---
+        kx_, ky_, kr_ = KEYS
+        fill = BTN_HOVER if self.hover == "keys" else BTN
+        if self._chat_open():
+            fill = _mix(fill, VIOLET, 0.38)
+        if self.press == "keys":
+            fill = _mix(fill, (0, 0, 0), 0.15)
+        circle(kx_, ky_, kr_, fill)
+        bw_, bh_ = 8.6, 6.0
+        d.rounded_rectangle([u(kx_ - bw_), u(ky_ - bh_), u(kx_ + bw_), u(ky_ + bh_)], radius=u(2.2),
+                            outline=ICON, width=max(1, int(round(u(1.5)))))
+        for row, y_ in enumerate((ky_ - 2.4, ky_ + 0.4)):
+            for col in range(4 if row == 0 else 3):
+                x_ = kx_ - 4.5 + col * 3.0 + (1.5 if row else 0)
+                d.rectangle([u(x_ - 0.75), u(y_ - 0.75), u(x_ + 0.75), u(y_ + 0.75)], fill=ICON)
+        line(kx_ - 3.4, ky_ + 3.2, kx_ + 3.4, ky_ + 3.2, 1.4, ICON)
+
         # --- speaker ---
         sx, sy = SPK
         out_muted = st["output_muted"] or st["volume"] == 0
@@ -423,6 +462,9 @@ class Pill:
         bx, by, br = BRAIN
         if (lx - bx) ** 2 + (ly - by) ** 2 <= (br + 2) ** 2:
             return "brain"
+        kx, ky, kr = KEYS
+        if (lx - kx) ** 2 + (ly - ky) ** 2 <= (kr + 2) ** 2:
+            return "keys"
         if abs(lx - SPK[0] + 2) <= 12 and abs(ly - SPK[1]) <= 14:
             return "spk"
         if SL_X0 - 8 <= lx <= SL_X1 + 8 and abs(ly - SL_Y) <= 14:
@@ -457,7 +499,7 @@ class Pill:
         if what == "slider":
             self.press = "slider"
             self._slider_to(e.x)
-        elif what in ("mic", "spk", "brain"):
+        elif what in ("mic", "spk", "brain", "keys"):
             self.press = what
         else:
             # Status dot: a click opens the history, movement drags the panel.
@@ -488,6 +530,8 @@ class Pill:
                 audio_control.toggle_mic()
             elif what == "brain":
                 self.toggle_console()
+            elif what == "keys":
+                self.toggle_chat()
             elif what == "spk":
                 if audio_control.volume() == 0:
                     audio_control.set_volume(50)
@@ -518,6 +562,7 @@ class Pill:
         m.add_command(label=_t("pill_history"), command=self.island.toggle_history)
         m.add_command(label=_t("pill_brain_open", hotkey=hotkeys.pretty(keys.get("brain", "ctrl+alt+b"))),
                       command=self.toggle_console)
+        m.add_command(label=_t("pill_chat_open"), command=self.toggle_chat)
         m.add_separator()
         m.add_command(label=_t("pill_hotkey_mute", hotkey=hotkeys.pretty(keys["mute"])),
                       command=lambda: self._capture_hotkey("mic_mute_hotkey"))
@@ -775,8 +820,14 @@ class Island:
         w, h = self.size
         gap = int(8 * self.scale)
         screen_h = root.winfo_screenheight()
-        # Panel at the bottom of the screen: island above it; at the top: below it.
-        y = py - h - gap if py + self.pill.h / 2 > screen_h / 2 else py + self.pill.h + gap
+        # Panel at the bottom of the screen: island above it; at the top: below it. The chat window opens on the
+        # same side, right next to the panel: then the island stacks beyond the chat so the two never overlap.
+        chat = self.pill.chat
+        step = chat.occupied() if chat is not None else 0
+        if py + self.pill.h / 2 > screen_h / 2:
+            y = py - h - gap - step
+        else:
+            y = py + self.pill.h + gap + step
         self.win.geometry(f"{w}x{h}+{px}+{max(0, y)}")
 
     # ---------------------------------------------------------------- drawing

@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Pixie — AI Voice Assistant for Unreal Engine 5 & Windows</title>
-<meta name="description" content="Pixie is a voice-controlled AI assistant for Windows and Unreal Engine 5 (5.0 – 5.8). Control your PC and your UE 5 project hands-free over Gemini Live: actors, Blueprint graphs, materials, Enhanced Input and undoable changes.">
+<title>Pixie — the all-in-one AI copilot for Unreal Engine 5, by voice</title>
+<meta name="description" content="Pixie is the all-in-one AI copilot for Unreal Engine 5 (5.0 – 5.9): talk to it, and it builds in the open editor (actors, Blueprints, materials, input), sends C++ to a second brain (Claude Code or OpenRouter) and makes every change one undo. From $0, Pro $10/month.">
 <meta property="og:title" content="Pixie — AI Voice Assistant for Unreal Engine 5 & Windows">
 <meta property="og:description" content="Talk to Unreal Engine 5 and Windows. Actors, Blueprints, materials, Enhanced Input, camera — every change undoable. A second brain (Claude Code or OpenRouter) for the heavy C++ work.">
 <meta property="og:image" content="https://pixie-ai.pro/pixie-og.png">
@@ -20,8 +20,10 @@
   <div class="wrap">
     <a class="brand" href="#"><span class="dot"></span>Pixie</a>
     <nav>
+      <a href="#why">Why Pixie</a>
       <a href="#features">Features</a>
-      <a href="#second-brain">Second brain</a>
+      <a href="#second-brain">Two brains</a>
+      <a href="#tools">Tools</a>
       <a href="#pricing">Pricing</a>
       <a href="#faq">FAQ</a>
     </nav>
@@ -35,14 +37,14 @@
 <!-- HERO -->
 <section class="first hero" id="home">
   <div class="wrap">
-    <div class="eyebrow rv"><span class="dot"></span>Voice assistant for Unreal Engine 5 &amp; Windows</div>
-    <h1 class="rv">Talk to Unreal Engine.<br><span>It talks back, and does the work.</span></h1>
-    <p class="lead rv" style="margin-left:auto;margin-right:auto">Pixie hears you, answers out loud and works inside the open editor: actors, Blueprints, materials, input, levels. Every change is one undo step.</p>
+    <div class="eyebrow rv"><span class="dot"></span>The all-in-one AI copilot for Unreal Engine 5</div>
+    <h1 class="rv"><span class="rot" id="rot" aria-live="polite">Vibe-develop Unreal Engine with your voice.</span></h1>
+    <p class="lead rv" style="margin-left:auto;margin-right:auto">Voice, a real Unreal toolset, a heavy coding model and your whole PC, in one app. You talk. Pixie builds in the open editor, sends the hard C++ to a second brain herself, and makes every change one undo.</p>
     <div class="cta rv">
       <a class="btn btn-light" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">Download for Windows</a>
-      <a class="btn btn-ghost" href="#pricing">See Pixie Pro</a>
+      <a class="btn btn-ghost" href="#why">Why Pixie</a>
     </div>
-    <p class="note rv">Free for Windows control · Windows 10/11 · your own free Gemini API key</p>
+    <p class="note rv">Free to start · Pro $10 / month · the voice model runs on a free Google key, no card needed</p>
 
     <div class="stage rv" aria-hidden="true">
       <div class="grid"></div>
@@ -53,46 +55,98 @@
           <span class="orb"><i></i></span>
           <span class="b"><svg viewBox="0 0 16 16"><rect x="5.5" y="1" width="5" height="9" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0" fill="none" stroke="#ebebf0" stroke-width="1.5"/><rect x="7.25" y="12" width="1.5" height="2.5"/></svg></span>
           <span class="b"><svg viewBox="0 0 16 16"><path d="M8 0.8 9.6 6.4 15.2 8 9.6 9.6 8 15.2 6.4 9.6 0.8 8 6.4 6.4Z"/></svg><span class="lamp ready" id="lamp"></span></span>
+          <span class="b"><svg viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8.5" rx="2" fill="none" stroke="#ebebf0" stroke-width="1.3"/><path d="M4 6.6h1M6.5 6.6h1M9 6.6h1M11.5 6.6h1M5.2 8.6h1M7.7 8.6h1M10.2 8.6h1M5.5 10.6h5" stroke="#ebebf0" stroke-width="1.2" stroke-linecap="round"/></svg></span>
           <svg class="spk" viewBox="0 0 18 18"><path d="M2 6.5h3.5L10 2.5v13l-4.5-4H2z"/><path d="M12.5 6a4 4 0 0 1 0 6" fill="none" stroke="#bebec4" stroke-width="1.5" stroke-linecap="round"/></svg>
           <span class="track"></span>
           <span class="pct">72%</span>
         </div>
       </div>
     </div>
-    <div class="facts rv"><span>8 languages</span><span>Gemini Live voice</span><span>Undo for every action</span><span>Never steals focus from UE</span></div>
+    <div class="facts rv"><span>Unreal Engine 5.0 – 5.9</span><span>60+ native tools</span><span>Two brains</span><span>Undo for every action</span><span>8 languages</span></div>
   </div>
 </section>
 
-<!-- FEATURES -->
+<!-- WHY PIXIE -->
+<section id="why">
+  <div class="wrap">
+    <div class="eyebrow rv">Why Pixie</div>
+    <h2 class="rv">Other tools give you a piece. Pixie gives you the whole studio.</h2>
+    <p class="lead rv">Most Unreal AI tools are a chat box with a plugin. Pixie is voice, hands in the editor, a heavy coder and a desktop assistant that work as one, for less than any of them alone.</p>
+    <div class="why rv">
+      <div class="why-card">
+        <div class="big">All in one</div>
+        <p>Voice conversation, 60+ Unreal tools, a second brain for C++ (Claude Code or any OpenRouter model), Windows control, a chat window and undo, in one app. No tabs to juggle, no copy-paste between tools.</p>
+      </div>
+      <div class="why-card">
+        <div class="big">Cheaper. Really.</div>
+        <p>Pro is <b>$10 a month</b>. The voice model runs on Google's free Gemini tier, so the talking costs you $0. The expensive model only gets the hard parts, so your Claude or OpenRouter budget lasts longer.</p>
+      </div>
+      <div class="why-card">
+        <div class="big">Built for comfort</div>
+        <p>Talk instead of clicking through menus. Pixie never steals focus from the editor, shows what she does on a small floating panel, and lets you undo anything with one word.</p>
+      </div>
+    </div>
+
+    <div class="compare rv" role="table" aria-label="Pixie compared with other approaches">
+      <div class="row head" role="row"><span role="columnheader"></span><span role="columnheader" class="me">Pixie</span><span role="columnheader">Chat + MCP in an IDE</span><span role="columnheader">Typical copilot plugin</span></div>
+      <div class="row" role="row"><span role="cell">Talk to it by voice, interrupt any time</span><span class="y" role="cell">✓</span><span class="n" role="cell">—</span><span class="n" role="cell">—</span></div>
+      <div class="row" role="row"><span role="cell">Works inside the open editor</span><span class="y" role="cell">✓</span><span class="p" role="cell">through MCP</span><span class="y" role="cell">✓</span></div>
+      <div class="row" role="row"><span role="cell">A separate heavy model for C++, prompted by the assistant itself</span><span class="y" role="cell">✓</span><span class="n" role="cell">—</span><span class="n" role="cell">—</span></div>
+      <div class="row" role="row"><span role="cell">Keeps editing while the heavy model codes</span><span class="y" role="cell">✓</span><span class="n" role="cell">—</span><span class="n" role="cell">—</span></div>
+      <div class="row" role="row"><span role="cell">Routine work on a free model, tokens saved for the hard parts</span><span class="y" role="cell">✓</span><span class="n" role="cell">—</span><span class="p" role="cell">rarely</span></div>
+      <div class="row" role="row"><span role="cell">Every editor change is one undo step, by voice</span><span class="y" role="cell">✓</span><span class="n" role="cell">—</span><span class="p" role="cell">partly</span></div>
+      <div class="row" role="row"><span role="cell">Also runs your PC: apps, windows, files</span><span class="y" role="cell">✓</span><span class="n" role="cell">—</span><span class="n" role="cell">—</span></div>
+      <div class="row" role="row"><span role="cell">Price</span><span class="y" role="cell">$0 · $10 / mo</span><span class="p" role="cell">IDE + model plan</span><span class="p" role="cell">license + tokens</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- WHAT PIXIE DOES -->
 <section id="features">
   <div class="wrap">
     <div class="eyebrow rv">What Pixie does</div>
-    <h2 class="rv">One assistant. Your PC and your engine.</h2>
-    <p class="lead rv">Free covers Windows control, the floating panel and 8 languages. Pro unlocks the Unreal Engine 5 toolset (5.0 – 5.8).</p>
-    <div class="cells rv">
-      <div class="cell">
-        <div class="k"><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><h3>Real voice conversation</h3><span class="tag">Free</span></div>
-        <p>Real-time conversation over Gemini Live with your own free key. Interrupt any time; name, voice and personality are yours.</p>
+    <h2 class="rv">Say it. See it happen.</h2>
+    <p class="lead rv">Free covers voice, Windows control, the chat window and 8 languages. Pro unlocks the full Unreal Engine 5 toolset (5.0 – 5.9).</p>
+    <div class="tiles rv">
+      <div class="tile">
+        <div class="viz v-voice" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <h3>Talk like to a teammate <span class="tag">Free</span></h3>
+        <p>Real-time voice over Gemini Live. Interrupt mid-sentence, switch language, give her a name and a personality.</p>
       </div>
-      <div class="cell">
-        <div class="k"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><h3>Windows helper</h3><span class="tag">Free</span></div>
-        <p>Opens apps and sites, switches windows, types into the right window, presses shortcuts, manages files, runs safe commands.</p>
+      <div class="tile">
+        <div class="viz v-spawn" aria-hidden="true"><b></b><b></b><b></b></div>
+        <h3>Levels build themselves <span class="tag pro">Pro</span></h3>
+        <p>"Put a light above the table." Actors spawn, move, line up and snap to the floor. Cameras, levels, Play In Editor.</p>
       </div>
-      <div class="cell">
-        <div class="k"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg><h3>Knows your game</h3><span class="tag">Free</span></div>
-        <p>Attach your design document (PDF, TXT or Markdown). Pixie reads it and searches it when a question needs it.</p>
+      <div class="tile">
+        <div class="viz v-graph" aria-hidden="true"><span class="n1"></span><span class="n2"></span><span class="n3"></span><svg viewBox="0 0 200 90"><path class="w1" d="M58 30 C 90 30, 90 60, 122 60"/><path class="w2" d="M58 66 C 90 66, 100 34, 140 22"/></svg></div>
+        <h3>Blueprints wired for you <span class="tag pro">Pro</span></h3>
+        <p>Nodes, pins, variables, functions and components, through the bundled PixieBridge plugin. It compiles and checks itself.</p>
       </div>
-      <div class="cell">
-        <div class="k"><svg viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/></svg><h3>Actors, levels, camera</h3><span class="tag pro">Pro</span></div>
-        <p>Find, spawn, move and inspect actors, place objects relative to each other, build camera rigs, load levels, Play In Editor.</p>
+      <div class="tile">
+        <div class="viz v-mat" aria-hidden="true"><span></span></div>
+        <h3>Materials in one sentence <span class="tag pro">Pro</span></h3>
+        <p>"Make it rusty metal." Material graphs, parameters and instances, applied to the right actor.</p>
       </div>
-      <div class="cell">
-        <div class="k"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h3a3 3 0 0 1 3 3V14"/></svg><h3>Blueprints, materials, input</h3><span class="tag pro">Pro</span></div>
-        <p>Nodes, wires, variables and functions through the bundled PixieBridge plugin. Material graphs and instances, Enhanced Input.</p>
+      <div class="tile">
+        <div class="viz v-keys" aria-hidden="true"><kbd>Shift</kbd><kbd class="wide">Space</kbd><kbd>E</kbd></div>
+        <h3>Controls bound by voice <span class="tag pro">Pro</span></h3>
+        <p>Enhanced Input actions and key mappings, plus the event in the character Blueprint that uses them.</p>
       </div>
-      <div class="cell">
-        <div class="k"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg><h3>Undo for everything</h3><span class="tag pro">Pro</span></div>
-        <p>Each change is one step in the editor's own history. Undo it by voice, from the panel, or with Ctrl+Z. Guard rails check names first.</p>
+      <div class="tile">
+        <div class="viz v-undo" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M18 12 8 22l10 10"/><path d="M8 22h20a10 10 0 0 1 0 20h-6"/></svg></div>
+        <h3>Undo anything <span class="tag pro">Pro</span></h3>
+        <p>Every change is one step in the editor's own history. "Undo that" by voice, a click on the panel, or Ctrl+Z.</p>
+      </div>
+      <div class="tile">
+        <div class="viz v-log" aria-hidden="true"><span>LogBlueprint: Error: Accessed None…</span><span>LogTemp: Warning: …</span><span class="hl">Pixie: found it, fixing BP_Door</span></div>
+        <h3>Reads the log, finds the bug <span class="tag pro">Pro</span></h3>
+        <p>"Why doesn't it work?" Pixie reads the editor log and project files herself, even right after a crash.</p>
+      </div>
+      <div class="tile">
+        <div class="viz v-win" aria-hidden="true"><span></span><span></span><span></span></div>
+        <h3>Your whole PC, too <span class="tag">Free</span></h3>
+        <p>Opens apps and sites, switches windows, types into the right one, manages files. Reads your design doc when asked.</p>
       </div>
     </div>
   </div>
@@ -102,37 +156,70 @@
 <section id="second-brain">
   <div class="wrap split">
     <div>
-      <div class="eyebrow rv">Second brain · new in 1.4</div>
-      <h2 class="rv">Heavy work goes to a heavy model. You watch it live.</h2>
-      <p class="lead rv">Connect Claude Code (your Claude Pro/Max subscription) or OpenRouter (one key: DeepSeek, Qwen, Claude, GPT and more). Pixie hands it C++, debugging, refactoring and builds, and keeps talking with you meanwhile.</p>
+      <div class="eyebrow rv">Pixie has two brains</div>
+      <h2 class="rv">You talk to one. It runs the other.</h2>
+      <p class="lead rv">Pixie is fast and talks with you. For C++, debugging and builds she writes the prompt herself and hands it to a heavy model: Claude Code on your Claude subscription, or any OpenRouter model. Both work at the same time.</p>
       <ul class="points rv">
-        <li><span><b>Its own window.</b> The sparkle button on the panel (or Ctrl+Alt+B) opens every session with its thinking, tool calls and results.</span></li>
-        <li><span><b>Steer it mid-task.</b> Type a correction while it works; it reads it at the next step. Continue any finished task as a chat.</span></li>
-        <li><span><b>Same hands as Pixie.</b> Both brains use Pixie's own Unreal tools, editor Python, the files and the shell, inside a locked zone.</span></li>
-        <li><span><b>A lamp on the panel.</b> Violet while it works, green when it is ready, red if the last task failed.</span></li>
+        <li><span><b>No prompt engineering.</b> You say "give the hero fall damage". Pixie turns it into a precise task with your project's context and sends it to the coder.</span></li>
+        <li><span><b>Two at once.</b> While the heavy model writes C++, Pixie keeps placing actors and wiring Blueprints with you. Locks keep them from editing the same thing.</span></li>
+        <li><span><b>Fewer tokens burned.</b> Routine work stays on the free voice model. The paid one only gets the hard parts, with a cost limit per task on OpenRouter.</span></li>
+        <li><span><b>Steer it live.</b> Watch every step in its own window, type a correction mid-task, stop it with one click.</span></li>
       </ul>
     </div>
     <div class="window rv" aria-hidden="true">
       <div class="side">
         <div class="h"><i></i>Second brain</div>
-        <div class="sub">OpenRouter · deepseek-chat</div>
+        <div class="sub">OpenRouter · deepseek</div>
         <div class="new">+ New chat</div>
-        <div class="s sel"><i style="background:var(--violet)"></i><span>Fix the build<small>#2 · working</small></span></div>
-        <div class="s"><i style="background:var(--green)"></i><span>Fall damage<small>#1 · 4 min ago</small></span></div>
+        <div class="s sel"><i style="background:var(--violet)"></i><span>Fall damage<small>#2 · from Pixie · working</small></span></div>
+        <div class="s"><i style="background:var(--green)"></i><span>Fix the build<small>#1 · 4 min ago</small></span></div>
       </div>
       <div class="main">
-        <div class="bar">Fix the build <span class="st">working</span></div>
+        <div class="bar">Fall damage <span class="st">working</span></div>
         <div class="log">
-          <div class="you">Find why the project stopped building after the engine update</div>
-          <div class="tool"><b>find_files</b> **/*.Build.cs</div>
-          <div class="out">⎿ Source/Shooter/Shooter.Build.cs</div>
-          <div class="tool err"><b>run_command</b> Build.bat ShooterEditor Win64</div>
-          <div class="out err">⎿ error: module 'EnhancedInput' not found</div>
-          <div class="say">The module was renamed. I'm updating <code>Shooter.Build.cs</code> and rebuilding.</div>
-          <div class="tool"><b>edit_file</b> Source/Shooter/Shooter.Build.cs</div>
+          <div class="you"><small class="from">Task from Pixie</small>Add fall damage to AHeroCharacter: damage above 500 cm/s landing speed, scale linearly, hook into the existing Health component. Project: Shooter, UE 5.6.</div>
+          <div class="tool"><b>read_file</b> Source/Shooter/HeroCharacter.h</div>
+          <div class="out">⎿ 184 lines</div>
+          <div class="say">I'll override <code>Landed()</code> and reuse <code>UHealthComponent::ApplyDamage</code>.</div>
+          <div class="tool"><b>edit_file</b> Source/Shooter/HeroCharacter.cpp</div>
+          <div class="pixie-meanwhile"><i></i>Meanwhile Pixie: "Done, three crates are by the door. Anything else?"</div>
         </div>
-        <div class="compose"><span>Add a correction…</span><i>↑</i></div>
+        <div class="compose"><span>Add a correction…</span><i class="stop"></i><i>↑</i></div>
       </div>
+    </div>
+  </div>
+</section>
+
+<!-- WHAT YOU SAVE -->
+<section id="save">
+  <div class="wrap center">
+    <div class="eyebrow rv">What you get</div>
+    <h2 class="rv">Saves your time. Saves your money.</h2>
+    <div class="save rv">
+      <div class="s-card"><div class="num">1 app</div><p>instead of a voice assistant, an Unreal copilot, a coding agent and a desktop macro tool</p></div>
+      <div class="s-card"><div class="num">$0</div><p>for the voice model: your own free Google AI Studio key, no card</p></div>
+      <div class="s-card"><div class="num">$10</div><p>a month for every Unreal tool, or $100 a year</p></div>
+      <div class="s-card"><div class="num">1 word</div><p>to undo any change Pixie made: "undo"</p></div>
+    </div>
+    <p class="slogans rv"><span>For everyone: comfort, speed, savings.</span><span>Used something else? This is better.</span><span>All in one. Pixie.</span></p>
+  </div>
+</section>
+
+<!-- TOOLS -->
+<section id="tools">
+  <div class="wrap">
+    <div class="eyebrow rv">The toolset</div>
+    <h2 class="rv">60+ native tools. Every UE 5 version.</h2>
+    <p class="lead rv">Pixie follows your project's engine version and reads notes for it before touching the editor. The same tools work from 5.0 to 5.9, for Pixie and for the second brain.</p>
+    <div class="groups rv">
+      <div class="grp"><h3>Level &amp; actors</h3><p>find, spawn, move, align, duplicate, attach, label, delete, properties, components, brushes</p></div>
+      <div class="grp"><h3>Blueprints</h3><p>create, components, variables, functions, graph read &amp; edit, find nodes, templates, compile</p></div>
+      <div class="grp"><h3>Materials</h3><p>create, read and edit graphs, find nodes, apply to actors, instances</p></div>
+      <div class="grp"><h3>Input</h3><p>Enhanced Input actions, mapping contexts, key bindings</p></div>
+      <div class="grp"><h3>Project &amp; debugging</h3><p>editor log reader, project summary, plugins, config files, project context, API lookup</p></div>
+      <div class="grp"><h3>Assets &amp; viewport</h3><p>list, search, rename, move, duplicate, references, save; viewport camera and screenshots</p></div>
+      <div class="grp"><h3>Editor</h3><p>levels, Play In Editor, console commands, save, undo / redo, editor Python with a safety guard</p></div>
+      <div class="grp"><h3>Windows</h3><p>apps, sites, windows, typing, shortcuts, files, terminal, processes, screen, clipboard</p></div>
     </div>
   </div>
 </section>
@@ -141,15 +228,15 @@
 <section id="pricing">
   <div class="wrap center">
     <div class="eyebrow rv">Pricing</div>
-    <h2 class="rv">Free to talk. Pro to build.</h2>
-    <p class="lead rv">No automatic trial, no hidden charges. Payments are processed by Lava.top; your key is shown right after payment and emailed as a backup.</p>
+    <h2 class="rv">Cheapest Unreal copilot. Already the best.</h2>
+    <p class="lead rv">Free to talk, Pro to build. No automatic trial, no hidden charges. Payments are processed by Lava.top; your key is shown right after payment and emailed as a backup.</p>
     <div class="plans rv" style="text-align:left">
       <div class="plan">
         <div class="name">Free</div>
         <div class="price">$0</div>
         <ul>
           <li>Voice conversation in 8 languages</li>
-          <li>Windows control and the floating panel</li>
+          <li>Windows control, the floating panel and the chat window</li>
           <li>Design document search</li>
           <li>Second brain (your own subscription or key)</li>
         </ul>
@@ -160,7 +247,7 @@
         <div class="price">$10<small> / month</small></div>
         <ul>
           <li>Everything in Free</li>
-          <li>All Unreal Engine 5.0 – 5.8 tools</li>
+          <li>All Unreal Engine 5.0 – 5.9 tools</li>
           <li>Undo for every editor change</li>
           <li>Email support</li>
         </ul>
@@ -171,7 +258,7 @@
         <div class="price">$100<small> / year</small></div>
         <ul>
           <li>Everything in Free</li>
-          <li>All Unreal Engine 5.0 – 5.8 tools</li>
+          <li>All Unreal Engine 5.0 – 5.9 tools</li>
           <li>Undo for every editor change</li>
           <li>Email support</li>
           <li>Best value for full-time devs</li>
@@ -191,9 +278,9 @@
     <div class="two rv">
       <div class="box">
         <h3>Download Pixie</h3>
-        <p>The free tier is included. Activate Pro any time with your licence key. You need your own free Google Gemini API key.</p>
+        <p>The free tier is included. Activate Pro any time with your licence key. You need your own Google Gemini API key: it is free, you do not pay for the API.</p>
         <a class="btn btn-light" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">Download for Windows</a>
-        <p class="meta">Pixie 1.5.3 · Windows 10/11 · ~27 MB installer · <a class="link" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest" target="_blank" rel="noopener">all builds</a></p>
+        <p class="meta">Pixie 1.8 · Windows 10/11 · ~27 MB installer · <a class="link" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest" target="_blank" rel="noopener">all builds</a></p>
         <p class="meta">"Windows protected your PC"? Pixie is not code-signed yet: click <b>More info → Run anyway</b>. "Error 4551" is Smart App Control: see the <a class="link" href="#faq">FAQ</a>.</p>
       </div>
       <div class="box" id="lost-key">
@@ -215,12 +302,12 @@
     <div class="eyebrow rv">FAQ</div>
     <h2 class="rv">Questions</h2>
     <div class="faq rv" style="text-align:left">
-      <details><summary>Does Pixie work without Unreal Engine?</summary><p>Yes. Both tiers need Windows 10 or 11 (64-bit), a microphone and speakers, an internet connection and your own free Google Gemini API key. The Free tier works as a Windows voice assistant on its own; the Unreal Engine tools need Unreal Engine 5.0 – 5.8 and Pixie Pro.</p></details>
-      <details><summary>Do I need a Gemini API key or an account?</summary><p>No account registration is needed. You do need your own Google Gemini API key (free to create in Google AI Studio) — Pixie does not include or resell API access. After payment, your licence key is shown on this site and also emailed to you.</p></details>
+      <details><summary>Does Pixie work without Unreal Engine?</summary><p>Yes. Both tiers need Windows 10 or 11 (64-bit), a microphone and speakers, an internet connection and your own free Google Gemini API key. The Free tier works as a Windows voice assistant on its own; the Unreal Engine tools need Unreal Engine 5.0 – 5.9 and Pixie Pro.</p></details>
+      <details><summary>Do I need a Gemini API key or an account?</summary><p>No account registration is needed. You do need your own Google Gemini API key. It is free to create in Google AI Studio and you do not pay for it: Pixie works on the free tier, no card needed. Pixie does not include or resell API access. After payment, your licence key is shown on this site and also emailed to you.</p></details>
       <details><summary>What is the second brain, and what does it cost?</summary><p>An optional heavy coding model for C++, debugging, refactoring and builds. Claude Code runs on your own Claude Pro/Max subscription; OpenRouter is pay-per-use from your OpenRouter balance with a per-task cost limit you set. Pixie decides what to hand over, and you can watch and steer every task in the second-brain window (Ctrl+Alt+B).</p></details>
       <details><summary>Is there a free trial for Pro?</summary><p>There is no automatic free trial. The Free tier is fully functional for Windows control; Pro is a paid upgrade for the Unreal Engine tools. From time to time we also give away a limited number of one-month Pro keys on the <a class="link" href="promo.html">promo page</a>.</p></details>
       <details><summary>Can I use my licence on multiple machines?</summary><p>Each licence is bound to one machine (via a hardware ID). If you switch PCs, contact support via email to reset your device.</p></details>
-      <details><summary>Which Unreal Engine version is supported?</summary><p>Every Unreal Engine 5 version, 5.0 to 5.8. Pixie follows your project's engine and reads notes for that version before writing editor code. Blueprint graph editing needs the PixieBridge editor plugin, which Pixie installs into your project automatically: for 5.8 it ships prebuilt; for 5.0 – 5.7 Pixie compiles it once on your PC with your engine (about 5–10 minutes, needs Visual Studio with “Game development with C++”). Everything else works without it. Unreal Engine 4 is not supported.</p></details>
+      <details><summary>Which Unreal Engine version is supported?</summary><p>Every Unreal Engine 5 version, 5.0 to 5.9. Pixie follows your project's engine and reads notes for that version before writing editor code. Blueprint graph editing uses the PixieBridge editor plugin, which ships prebuilt for every version and is installed into your project automatically. Unreal Engine 4 is not supported.</p></details>
       <details><summary>I paid but didn't receive my key — what do I do?</summary><p>Use the "Lost your key?" box: enter the email you paid with and we will resend the key to that email. The reply is the same whether or not a key exists for the address, so check your spam folder too.</p></details>
       <details><summary>The installer fails with "Error 4551" / "blocked by an Application Control policy"</summary><p>This is Windows 11 <b>Smart App Control</b>. It blocks every app that is not code-signed, and Pixie does not have a code-signing certificate yet (we are working on it). Smart App Control has no "Run anyway" button. You can either install Pixie on another PC, or turn it off: Start → <i>Windows Security</i> → <i>App &amp; browser control</i> → <i>Smart App Control settings</i> → <i>Off</i>. On many Windows versions it cannot be turned back on without reinstalling Windows, so decide for yourself. The more common blue "Windows protected your PC" screen is different — just click <i>More info → Run anyway</i>.</p></details>
     </div>
@@ -277,12 +364,38 @@ const io = new IntersectionObserver((entries) => {
 }, { rootMargin: "0px 0px -8% 0px" });
 document.querySelectorAll(".rv").forEach((el) => io.observe(el));
 
+// --- The rotating headline: every line is about Unreal; it fades out and the next one rises in ---
+(function () {
+  const el = document.getElementById("rot");
+  const lines = [
+    "Vibe-develop Unreal Engine with your voice.",
+    "Unreal Engine has a copilot with two brains.",
+    "Everything for Unreal Engine, in one app.",
+    "The cheapest Unreal copilot. Already the best.",
+    "Used another Unreal copilot? This is better.",
+    "Pixie saves your Unreal time. And your money.",
+  ];
+  if (!el || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  let i = 0;
+  setInterval(() => {
+    el.classList.add("out");
+    setTimeout(() => {
+      i = (i + 1) % lines.length;
+      el.textContent = lines[i];
+      el.classList.remove("out");
+      el.classList.add("in-start");
+      requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove("in-start")));
+    }, 520);
+  }, 3600);
+})();
+
 // --- The floating panel demo: what you say → what Pixie does → Undo ---
 (function () {
   const script = [
     { said: "Put a point light above the table and make it warmer", run: "Spawning PointLight above Table", done: "Light · PointLight_2 · 3200 K" },
     { said: "Give the hero fall damage", run: "Second brain: AHeroCharacter::Landed", done: "Second brain #4 · done", brain: true },
     { said: "Add a jump action on the space bar", run: "Creating IA_Jump", done: "Input · IA_Jump → Space" },
+    { said: "Why does the door not open?", run: "Reading the editor log", done: "BP_Door: Accessed None · fixed" },
   ];
   const said = document.getElementById("said"), island = document.getElementById("island");
   const icon = document.getElementById("islandIcon"), text = document.getElementById("islandText");

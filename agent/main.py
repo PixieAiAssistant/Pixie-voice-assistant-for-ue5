@@ -652,9 +652,11 @@ def _note_transcripts(content, log: "_TranscriptLog") -> None:
         if heard is not None and getattr(heard, "text", None):
             REPLY.transcript(heard.text)
             log.add("user", heard.text)
+            pixie_chat.note_user(heard.text)        # the chat window shows the voice conversation too
         said = getattr(content, "output_transcription", None)
         if said is not None and getattr(said, "text", None):
             log.add("pixie", said.text)
+            pixie_chat.note_pixie(said.text)
     except Exception as exc:  # transcription is a diagnostic aid: never break the session over it
         logger.debug("transcription not read: %s", exc)
 
@@ -1067,6 +1069,7 @@ from tool_router import ToolRouter
 from pixie_mcp_http import McpServer, declaration_to_tool
 import ue_material_tools
 import ue_input_tools
+import ue_project_tools
 import ue_versions
 import ue_undo
 import asset_ledger
@@ -1076,6 +1079,7 @@ import gdd
 from action_journal import journal
 from ue_bridge import UNDO_TITLE
 import audio_control
+import pixie_chat
 from ue_script_library import (
     build_index,
     build_index_in_background,
@@ -2090,6 +2094,7 @@ tools_list = [
         *ue_blueprint_tools.build_declarations(types),
         *ue_material_tools.build_declarations(types),
         *ue_input_tools.build_declarations(types),
+        *ue_project_tools.build_declarations(types),
         *claude_tools.build_declarations(types),
     ])
 ]
@@ -2257,6 +2262,8 @@ def _build_router() -> ToolRouter:
         r.register(_name, lambda a, n=_name: ue_material_tools.run_tool(n, a))
     for _name in ue_input_tools.HANDLERS:
         r.register(_name, lambda a, n=_name: ue_input_tools.run_tool(n, a))
+    for _name in ue_project_tools.HANDLERS:
+        r.register(_name, lambda a, n=_name: ue_project_tools.run_tool(n, a))
     # Claude and background tasks
     r.register("claude_delegate", lambda a: claude_tools.delegate(a, config=load_config(), jobs=jobs,
                                                                   context=_claude_context, mcp=_MCP))
@@ -2328,6 +2335,29 @@ async def background_notifier(session, stop_event):
                 jobs.requeue_announcements(items)
                 logger.warning("Could not send a background announcement: %s", exc)
                 await asyncio.sleep(2.0)
+    except asyncio.CancelledError:
+        pass
+
+
+async def typed_chat_sender(session, stop_event):
+    """Messages typed in the chat window (pixie_chat.py, the keyboard button on the panel) go to the Live session
+    as user turns; Pixie answers by voice and her answer appears in the chat through the output transcription.
+    Unsent messages survive a reconnect."""
+    try:
+        while not stop_event.is_set():
+            await asyncio.sleep(0.15)
+            items = pixie_chat.take_outgoing()
+            for i, text in enumerate(items):
+                try:
+                    REPLY.typed()               # a typed message is a new request (undo group, action guard)
+                    await session.send_client_content(
+                        turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
+                    logger.info("Typed chat message sent: %s", text[:300])
+                except Exception as exc:
+                    pixie_chat.requeue(items[i:])
+                    logger.warning("Could not send a typed chat message: %s", exc)
+                    await asyncio.sleep(1.0)
+                    break
     except asyncio.CancelledError:
         pass
 
@@ -2638,6 +2668,7 @@ def _build_system_instruction() -> str:
         "\n"
         f"{ue_material_tools.MATERIAL_PROMPT}\n"
         f"{ue_input_tools.INPUT_PROMPT}\n"
+        f"{ue_project_tools.PROJECT_TOOLS_PROMPT}\n"
         "↩️ UNDO: every change you make in Unreal is ONE undo step named 'Pixie #N' (the user also sees it on the Pixie panel).\n"
         "'отмени', 'верни как было', 'undo that' → `ue_undo` action=undo (reverts your whole last command); 'верни обратно' / 'redo' → action=redo.\n"
         "'отмени ещё раз' after an undo is a NEW step back: call ue_undo again. 'отмени два/три последних' → ONE call with steps=2/3.\n"
@@ -3081,6 +3112,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         # one reply. The undo group changes when the user speaks again (REPLY.tool_starts).
                         REPLY.turn_complete()
                         transcript_log.flush()
+                        pixie_chat.end_turn()
 
                     if response.server_content and response.server_content.model_turn:
                         _PLAYBACK_STATE["generating"] = not getattr(response.server_content, "turn_complete", False)
@@ -3504,6 +3536,7 @@ async def main():
                         vision_input_loop(session, stop_event),
                         audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state, AUDIO_OUTPUT_DEVICE),
                         background_notifier(session, stop_event),
+                        typed_chat_sender(session, stop_event),
                     )
             except Exception as e:
                 error_str = str(e)

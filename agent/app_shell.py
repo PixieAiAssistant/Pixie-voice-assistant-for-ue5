@@ -30,9 +30,9 @@ from config_loader import BASE_DIR, load_config, update_config
 from localization import _ as _loc, personality_label, project_label
 
 PRICING_URL = licensing.PRO_PURCHASE_URL  # single purchase URL: the website's pricing section
-WINDOW_W, WINDOW_H = 468, 760
+WINDOW_W, WINDOW_H = theme.APP_W, theme.APP_H   # the same window shape as settings and the wizard
 WINDOW_SIZE = f"{WINDOW_W}x{WINDOW_H}"
-HOME_PAD = {"padx": 22, "pady": (18, 14)}   # the home column's margins (the same after a setup page closes)
+HOME_PAD = {"padx": theme.APP_PAD_X, "pady": (18, 14)}   # the home column's margins (the same after a setup page closes)
 HERO_NAME_MAX = 18                          # a longer assistant name is shortened with "…" in the hero
 PLUGIN_RETRY_MS = 5000      # plugin files locked by a running editor: try again by itself
 PLUGIN_BUILD_POLL_MS = 4000  # PixieBridge being built on this PC for the selected version: check again
@@ -166,10 +166,11 @@ class Dashboard(ctk.CTk):
         self._loading_wall_start = 0.0
 
         self.title(_loc("window_title", self._lang, name=self.data.get("assistant_name", "Pixie")))
-        self.minsize(420, 560)
+        self.minsize(theme.APP_MIN_W, theme.APP_MIN_H)
         theme.center_window(self, WINDOW_W, WINDOW_H)
         theme.set_window_icon(self)
         self.configure(fg_color=theme.COLOR_BG)
+        theme.style_frame(self)             # the title bar in the window's colour, rounded corners, hairline edge
         self.protocol("WM_DELETE_WINDOW", self._on_exit)
         # Esc leaves a connection page (Claude / OpenRouter) back to the home screen.
         theme.bind_shortcut(self, "<Escape>", self._on_escape)
@@ -226,7 +227,10 @@ class Dashboard(ctk.CTk):
             _left, top, _right, bottom = theme._work_area(self)
             room = (bottom - max(top, self.winfo_rooty())) / scale - 16
             height = int(max(560, min(WINDOW_H, content + pad, room)))
-            width = int(round(self.winfo_width() / scale)) if self.winfo_width() > 1 else WINDOW_W
+            # Only the height follows the content; the width is always the shared app width (until the user
+            # resizes by hand, see _user_resized). Reading winfo_width here could catch a window that was not
+            # mapped yet and shrink it to the 420 px minimum — narrower than settings and the wizard.
+            width = WINDOW_W
             if self._fit_size is not None and abs(round(height * scale) - self._fit_size[1]) <= 2:
                 return
             self._fit_size = (round(width * scale), round(height * scale))
@@ -1142,7 +1146,10 @@ class Dashboard(ctk.CTk):
         self._loading_hid_home = True
         self.withdraw()
 
-    def _hide_loading(self):
+    def _hide_loading(self, minimize: bool = False):
+        """Closes the loading card and brings the home window back. minimize=True (Pixie is up and running):
+        the window comes back minimized to the taskbar, out of the way of Unreal; the floating panel is Pixie's
+        control from here on, and the taskbar button opens the home screen again."""
         if self._loading is not None:
             pop, self._loading = self._loading, None
             try:
@@ -1168,9 +1175,12 @@ class Dashboard(ctk.CTk):
         if getattr(self, "_loading_hid_home", False):
             self._loading_hid_home = False
             try:
-                self.deiconify()
-                self.lift()
-                self.focus_force()
+                if minimize:
+                    self.iconify()
+                else:
+                    self.deiconify()
+                    self.lift()
+                    self.focus_force()
             except Exception:
                 pass
 
@@ -1194,7 +1204,7 @@ class Dashboard(ctk.CTk):
             self.orb.set_state("error")
             return
         if self._agent_is_ready():
-            self._hide_loading()
+            self._hide_loading(minimize=True)      # Pixie is running: the app gets out of the way
             self._refresh_agent_state()
             self._poll_agent()
             return
