@@ -220,6 +220,16 @@ class FileSafetyTest(unittest.TestCase):
         self.assertTrue(win_apps.protected_folder_reason(os.path.dirname(os.path.abspath(win_apps.__file__))),
                         "Pixie's own folder")
 
+    def test_system_folders_are_protected(self):
+        env = {"SystemRoot": "C:\\Windows", "ProgramFiles": "C:\\Program Files",
+               "ProgramFiles(x86)": "C:\\Program Files (x86)", "ProgramData": "C:\\ProgramData"}
+        with mock.patch.dict(os.environ, env):
+            for path in ("C:\\Windows", "c:\\windows\\System32", "C:\\Windows\\notepad.exe", "C:\\Program Files",
+                         "C:\\Program Files (x86)", "C:\\ProgramData"):
+                self.assertTrue(win_apps.protected_folder_reason(path), path)
+            for path in ("C:\\Program Files\\SomeApp", "C:\\WindowsApps_backup", "D:\\Games\\Windows"):
+                self.assertEqual(win_apps.protected_folder_reason(path), "", path)
+
     def test_recycle_bin_refuses_drives_without_one(self):
         with mock.patch.object(win_apps.kernel32, "GetDriveTypeW", return_value=2):   # removable
             ok, why = win_apps.send_to_recycle_bin("E:\\stick\\a.txt")

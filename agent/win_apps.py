@@ -1258,6 +1258,16 @@ def protected_folder_reason(path: str) -> str:
     here = os.path.normcase(os.path.abspath(os.path.dirname(__file__)))
     if here == full or here.startswith(full + os.sep):
         return "Pixie itself lives in it"
+    # System folders (found by the Windows check: C:\Windows was not protected). Nothing inside Windows may be
+    # deleted or renamed; Program Files / ProgramData only not as a whole (an app folder inside is the user's call).
+    windir = os.path.normcase(os.path.abspath(os.environ.get("SystemRoot") or os.environ.get("windir")
+                                              or (drive + "\\Windows"))).rstrip("\\/")
+    if full == windir or full.startswith(windir + os.sep):
+        return "it is the Windows system folder (or inside it)"
+    for var in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"):
+        value = os.environ.get(var)
+        if value and full == os.path.normcase(os.path.abspath(value)).rstrip("\\/"):
+            return f"it is the system folder «{value}»"
     return ""
 
 
