@@ -161,6 +161,11 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 * **UE 5.9 sets itself up:** pick a 5.9 project and Pixie turns on the engine's MCP server; every second brain can then use UMG, Niagara, Sequencer, PCG and the other engine toolsets.
 * **Unreal Engine 5.5 – 5.9:** 5.0 – 5.4 are no longer supported.
 
+## What's new in 1.9.1
+
+* **Codex CLI and Gemini CLI install and sign in inside the app** — just like Claude Code and OpenRouter: the home-screen button opens a setup page in the Pixie window, Pixie installs the CLI through npm (and portable Node.js by itself if it is missing) with live stages and a progress bar, then handles the ChatGPT / Google sign-in right there — no console, no download page.
+* **Same style, all 8 languages:** the setup page fits the window without scrolling and every text is localized.
+
 ## What's new in 1.8.6
 
 * **Pixie closes only what it opened:** a program that was already running and was only brought to the front (like your Unreal Editor) stays open on «закрой всё, что мы открывали».

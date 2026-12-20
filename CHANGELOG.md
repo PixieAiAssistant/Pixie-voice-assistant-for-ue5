@@ -2,6 +2,15 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.9.1
+
+Codex CLI and Gemini CLI now install and sign in right inside the Pixie window, the same way as Claude Code and OpenRouter.
+
+* **Install from the app — no console, no download page.** The "Install" button on the second-brain card opens a setup page inside the Pixie window. Pixie installs the official npm package in a hidden process and shows every stage; when Node.js is missing, the portable Node.js is downloaded into the user's folder by itself (no administrator rights needed) with a progress bar.
+* **Sign in inside the app.** Codex opens the ChatGPT sign-in page in the browser and the page picks up the completed sign-in automatically; Gemini CLI gives the Google sign-in link, the code field and its checks right in the Pixie window. Nothing opens in a console anymore.
+* **The same look and all 8 languages.** The setup page uses the app's cards and capsules, fits the app window without scrolling, keeps every text inside its bounds and is fully localized (English, Русский, Українська, Español, 中文, हिन्दी, Français, Deutsch).
+* **Tests:** new `test_cli_setup.py` (hidden install, automatic Node.js setup, Codex and Gemini sign-in sessions, localization and no-scroll/page-key checks).
+
 ## 1.9.0
 
 The second brain makes game content, two new second brains, the UE 5.9 Unreal MCP set up by itself, and support narrowed to UE 5.5 – 5.9.

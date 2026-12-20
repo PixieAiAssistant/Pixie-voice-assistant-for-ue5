@@ -21,6 +21,7 @@ import customtkinter as ctk
 import claude_agent
 import claude_setup
 import cli_brains
+import cli_setup
 import licensing
 import openrouter_agent
 import openrouter_setup
@@ -789,7 +790,6 @@ class Dashboard(ctk.CTk):
         self._claude_state = None
         self._openrouter_state = None
         self._cli_states: dict = {}
-        self._cli_note: dict = {}
         self._refresh_heavy(use_cache=True)
 
     def _on_open_brain_window(self):
@@ -941,46 +941,32 @@ class Dashboard(ctk.CTk):
             return
         name = cli_brains.LABELS[provider]
         sub = _loc(f"sub_{provider}", self._lang)
-        code = self._cli_note.get(provider) or status.code
         key = {"disabled": "cli_status_disabled", "not_installed": "cli_status_not_installed",
                "not_logged_in": "cli_status_not_logged_in", "ready": "cli_status_ready",
-               "api_billing": "cli_status_api_billing", "no_node": "cli_status_no_node",
-               "installing": "cli_status_not_installed", "signing_in": "cli_status_not_logged_in"}.get(code, "cli_status_not_installed")
+               "api_billing": "cli_status_api_billing"}.get(status.code, "cli_status_not_installed")
         ready = status.ready
         self.heavy_lamp.set_state("online" if ready else "offline")
         self.heavy_status_label.configure(text=theme.clean_label(_loc(key, self._lang, name=name, sub=sub)),
                                           text_color=theme.COLOR_TEXT if ready else theme.COLOR_TEXT_DIM)
-        if code in ("installing", "signing_in", "no_node"):
-            action = ("cli_recheck_btn", lambda: self._cli_recheck(provider))
-        else:
-            action = {"not_installed": ("cli_install_btn", self._on_cli_action),
-                      "not_logged_in": ("cli_login_btn", self._on_cli_action),
-                      "ready": ("cli_open_window_btn", self._on_cli_action),
-                      "api_billing": ("cli_open_window_btn", self._on_cli_action)}.get(status.code)
+        action = {"not_installed": ("cli_install_btn", self._on_cli_action),
+                  "not_logged_in": ("cli_login_btn", self._on_cli_action),
+                  "ready": ("cli_open_window_btn", self._on_cli_open_window),
+                  "api_billing": ("cli_open_window_btn", self._on_cli_open_window)}.get(status.code)
         self._layout_heavy_actions((_loc(action[0], self._lang, name=name), action[1]) if action else None)
 
-    def _cli_recheck(self, provider: str):
-        self._cli_note.pop(provider, None)
-        cli_brains.forget_status()
-        self._refresh_heavy(use_cache=False)
-
     def _on_cli_action(self):
+        """Opens the "Connect Codex / Gemini CLI" page in this window: install and sign-in live there."""
+        self._open_cli_setup(self._heavy_provider())
+
+    def _on_cli_open_window(self):
+        """Opens the interactive Codex / Gemini console (the user works with it directly there)."""
         provider = self._heavy_provider()
-        status = self._cli_states.get(provider)
-        code = status.code if status is not None else "not_installed"
-        if code == "not_installed":
-            problem = cli_brains.install(provider)
-            self._cli_note[provider] = "no_node" if problem == "no_node" else "installing"
-            if problem == "no_node":
-                webbrowser.open("https://nodejs.org/en/download")
-        elif code == "not_logged_in":
-            cli_brains.login(provider, self.data)
-            self._cli_note[provider] = "signing_in"
-        else:
-            cli_brains.open_window(provider, self.data)
+        if cli_brains.open_window(provider, self.data):
             return
-        if status is not None:
-            self._show_cli(status)
+        self.heavy_status_label.configure(
+            text=theme.clean_label(_loc("cli_setup_open_window_failed", self._lang,
+                                        name=cli_brains.LABELS[provider])),
+            text_color=theme.COLOR_DANGER)
 
     def _on_claude_action(self):
         """Opens the "Connect Claude" page in this window: install and sign-in are explained there."""
@@ -1012,6 +998,13 @@ class Dashboard(ctk.CTk):
             self, lang=self._lang, config=dict(self.data), status=self._openrouter_state,
             on_back=self._close_setup, on_changed=self._on_openrouter_changed))
 
+    def _open_cli_setup(self, provider: str):
+        """Opens the "Connect Codex / Gemini CLI" page for the selected provider."""
+        self._open_setup(lambda: cli_setup.CliSetupPage(
+            self, provider=provider, lang=self._lang, config=dict(self.data),
+            status=self._cli_states.get(provider), on_back=self._close_setup,
+            on_changed=lambda status, p=provider: self._on_cli_changed(p, status)))
+
     def _on_claude_changed(self, status):
         """The setup page reports a new Claude state: keep the home card in sync."""
         self._claude_state = status
@@ -1023,6 +1016,12 @@ class Dashboard(ctk.CTk):
         self._openrouter_state = status
         if self._heavy_provider() == "openrouter":
             self._show_openrouter(status)
+
+    def _on_cli_changed(self, provider: str, status):
+        """The setup page reports a new Codex / Gemini state: keep the home card in sync."""
+        self._cli_states[provider] = status
+        if self._heavy_provider() == provider:
+            self._show_cli(status)
 
     def _close_setup_page(self):
         """Closes the connection page (if open) and stops what it was running."""

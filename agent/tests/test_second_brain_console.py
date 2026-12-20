@@ -486,7 +486,7 @@ class BrainTextsTest(unittest.TestCase):
         import py_compile
         here = Path(__file__).resolve().parent.parent
         for name in ("brain_console.py", "control_pill.py", "app_shell.py", "ui_theme.py", "onboarding.py",
-                     "claude_setup.py", "openrouter_setup.py", "hotkeys.py"):
+                     "claude_setup.py", "openrouter_setup.py", "cli_setup.py", "hotkeys.py"):
             py_compile.compile(str(here / name), doraise=True, cfile=str(_boot.tmpdir("pyc") / (name + "c")))
 
 

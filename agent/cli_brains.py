@@ -15,11 +15,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -35,6 +39,15 @@ DOCS = {"codex": "https://developers.openai.com/codex/cli", "gemini": "https://g
 _API_KEYS = {"codex": ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"),
              "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT")}
 
+# In-app setup (cli_setup.py): the install and the sign-in run hidden, the page shows every stage.
+INSTALL_TIMEOUT_SEC = 20 * 60      # Node.js (~30 MB) + npm install
+NODE_TIMEOUT_SEC = 10 * 60
+LOGIN_TIMEOUT_SEC = 15 * 60
+PROGRESS_STEP_SEC = 0.15           # how often the Node.js download reports its size
+LOGIN_POLL_SEC = 2.0               # how often an active sign-in is confirmed from the CLI state
+NODE_INDEX_URL = "https://nodejs.org/dist/index.json"
+NODE_DIST_URL = "https://nodejs.org/dist"
+
 
 # ================================================================================================ finding the CLI
 def _home() -> Path:
@@ -45,8 +58,10 @@ def _candidates(provider: str) -> list[Path]:
     home = _home()
     appdata = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
     local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+    node_dir = local / "Programs" / "nodejs"          # the portable Node.js' own global bin folder
     name = provider
     return [appdata / "npm" / f"{name}.cmd", appdata / "npm" / f"{name}.exe",
+            node_dir / f"{name}.cmd", node_dir / f"{name}.exe",
             local / "Microsoft" / "WinGet" / "Links" / f"{name}.exe", home / ".local" / "bin" / f"{name}.exe",
             local / "Programs" / name / f"{name}.exe", home / "scoop" / "shims" / f"{name}.exe"]
 
@@ -59,15 +74,34 @@ def find_cli(provider: str, config: dict | None = None) -> str | None:
     if found:
         return found
     for path in _candidates(provider):
-        if path.is_file():
-            return str(path)
+        try:
+            if path.is_file():
+                return str(path)
+        except OSError:
+            pass
     return None
+
+
+def _npm_in_dir(folder: Path) -> str:
+    """npm.cmd / npm.exe inside an unpacked Node.js folder ('' when there is none)."""
+    for name in ("npm.cmd", "npm.exe"):
+        try:
+            path = folder / name
+            if path.is_file():
+                return str(path)
+        except OSError:
+            pass
+    return ""
 
 
 def find_npm() -> str | None:
     found = shutil.which("npm")
     if found:
         return found
+    local = Path(os.environ.get("LOCALAPPDATA") or _home() / "AppData" / "Local")
+    portable = _npm_in_dir(local / "Programs" / "nodejs")
+    if portable:
+        return portable
     for root in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", "")):
         if root and (Path(root) / "nodejs" / "npm.cmd").is_file():
             return str(Path(root) / "nodejs" / "npm.cmd")
@@ -226,6 +260,526 @@ def open_window(provider: str, config: dict | None = None, cwd: str | None = Non
         return False
     folder = cwd or claude_agent.project_dir(config) or os.path.expanduser("~")
     return open_console(["cmd.exe", "/k", f'"{cli}"'], cwd=folder, env=child_env(provider, config), popen=popen)
+
+
+# ================================================================================================ in-app install (no console)
+@dataclass
+class CliInstallState:
+    ok: bool = False
+    cli: str = ""
+    code: str = ""            # "" | network | install | node | timeout | cancelled | start | notfound
+    detail: str = ""
+
+
+class _InstallError(Exception):
+    """A failed stage with a short code the page translates in the UI language."""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(detail or code)
+        self.code = code
+        self.detail = detail
+
+
+class _InstallCancelled(Exception):
+    pass
+
+
+def node_install_dir() -> Path:
+    """The user's own Node.js folder (no administrator rights needed: nothing goes to Program Files)."""
+    local = Path(os.environ.get("LOCALAPPDATA") or _home() / "AppData" / "Local")
+    return local / "Programs" / "nodejs"
+
+
+def node_arch() -> str:
+    return "arm64" if str(os.environ.get("PROCESSOR_ARCHITECTURE") or "").lower() == "arm64" else "x64"
+
+
+def node_lts(timeout: float = 30.0) -> str:
+    """The newest Node.js LTS version from the official dist index."""
+    req = urllib.request.Request(NODE_INDEX_URL, headers={"User-Agent": "Pixie"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as exc:
+        raise _InstallError("network", str(exc)[:200]) from exc
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict) and item.get("lts"):
+                return str(item.get("version") or "").lstrip("v")
+        if data and isinstance(data[0], dict):
+            return str(data[0].get("version") or "").lstrip("v")
+    return ""
+
+
+def download_to_file(url: str, dest: str, on_progress: Callable[[int, int], None],
+                     cancel: threading.Event | None = None, deadline: float | None = None) -> None:
+    """Downloads url into dest, reporting (done, total) bytes; raises _InstallCancelled / _InstallError."""
+    req = urllib.request.Request(url, headers={"User-Agent": "Pixie"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp, open(dest, "wb") as out:
+            total = int(resp.headers.get("Content-Length") or 0)
+            done, last = 0, 0.0
+            while True:
+                if cancel is not None and cancel.is_set():
+                    raise _InstallCancelled()
+                if deadline is not None and time.monotonic() > deadline:
+                    raise _InstallError("timeout", "download timed out")
+                chunk = resp.read(262144)
+                if not chunk:
+                    break
+                out.write(chunk)
+                done += len(chunk)
+                now = time.monotonic()
+                if now - last >= PROGRESS_STEP_SEC:
+                    last = now
+                    on_progress(done, total)
+            on_progress(done, total)
+    except (_InstallCancelled, _InstallError):
+        raise
+    except Exception as exc:
+        raise _InstallError("network", str(exc)[:200]) from exc
+
+
+def install_node(on_event: Callable[[str, str], None] | None = None, cancel: threading.Event | None = None,
+                 deadline: float | None = None) -> str:
+    """Downloads the official portable Node.js zip into the user's folder and returns its npm path."""
+    emit = on_event or (lambda _stage, _detail="": None)
+    version = node_lts()
+    if not version:
+        raise _InstallError("network", "no Node.js release found")
+    name = f"node-v{version}-win-{node_arch()}.zip"
+    url = f"{NODE_DIST_URL}/v{version}/{name}"
+    emit("downloading_node", version)
+    tmp = tempfile.mkdtemp(prefix="pixie_node_")
+    try:
+        archive = os.path.join(tmp, name)
+        download_to_file(url, archive, lambda done, total: emit("node_progress", f"{done}|{total}"),
+                         cancel=cancel, deadline=deadline)
+        if cancel is not None and cancel.is_set():
+            raise _InstallCancelled()
+        emit("extracting_node")
+        try:
+            with zipfile.ZipFile(archive) as zf:
+                zf.extractall(tmp)
+            roots = [p for p in Path(tmp).iterdir() if p.is_dir()]
+            src = roots[0] if len(roots) == 1 else Path(tmp)
+            dest = node_install_dir()
+            dest.mkdir(parents=True, exist_ok=True)
+            for item in list(src.iterdir()):
+                target = dest / item.name
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
+                elif target.exists():
+                    target.unlink()
+                shutil.move(str(item), str(target))
+        except Exception as exc:
+            raise _InstallError("node", str(exc)[:200]) from exc
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    npm = _npm_in_dir(node_install_dir())
+    if not npm:
+        raise _InstallError("node", "npm.cmd not found after unpacking Node.js")
+    emit("node_done", npm)
+    return npm
+
+
+def _looks_network_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(w in low for w in ("enotfound", "eai_again", "etimedout", "econnrefused", "econnreset",
+                                  "network", "fetch failed", "getaddrinfo", "certificate", "proxy"))
+
+
+def install_cli(provider: str, config: dict | None = None, on_event: Callable[[str, str], None] | None = None,
+                cancel: threading.Event | None = None, timeout: float = INSTALL_TIMEOUT_SEC,
+                popen=subprocess.Popen) -> CliInstallState:
+    """Installs Codex / Gemini CLI in a hidden process and reports every stage to the setup page.
+
+    on_event(stage, detail): checking | downloading_node (version) | node_progress ("done|total") |
+    extracting_node | installing (package) | done (cli path) | error (code).
+    When npm is missing the official portable Node.js is downloaded into the user's folder first:
+    no download page opens and no administrator rights are needed.
+    """
+    def emit(stage: str, detail: str = "") -> None:
+        if on_event:
+            try:
+                on_event(stage, detail)
+            except Exception:
+                pass
+
+    deadline = time.monotonic() + max(1.0, timeout)
+    emit("checking")
+    existing = find_cli(provider, config)
+    if existing:
+        forget_status()
+        emit("done", existing)
+        return CliInstallState(True, existing)
+    npm = find_npm()
+    if not npm:
+        try:
+            npm = install_node(emit, cancel, deadline)
+        except _InstallCancelled:
+            return CliInstallState(code="cancelled")
+        except _InstallError as exc:
+            emit("error", exc.code)
+            return CliInstallState(code=exc.code, detail=exc.detail)
+    if cancel is not None and cancel.is_set():
+        return CliInstallState(code="cancelled")
+    emit("installing", NPM_PACKAGES[provider])
+    env = claude_agent.scrub_env()
+    node_dir = str(Path(npm).parent)
+    env["PATH"] = node_dir + os.pathsep + str(env.get("PATH") or os.environ.get("PATH") or "")
+    try:
+        proc = popen([npm, "install", "-g", NPM_PACKAGES[provider], "--no-audit", "--no-fund"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                     encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW, env=env)
+    except OSError as exc:
+        emit("error", "start")
+        return CliInstallState(code="start", detail=str(exc)[:200])
+    flags = {"timeout": False, "cancel": False}
+    finished = threading.Event()
+
+    def stop(flag: str = "") -> None:
+        if flag:
+            flags[flag] = True
+        claude_agent._kill(proc)
+
+    timer = threading.Timer(max(1.0, deadline - time.monotonic()), stop, kwargs={"flag": "timeout"})
+    timer.daemon = True
+    timer.start()
+    if cancel is not None:
+        def watch() -> None:
+            while not finished.is_set() and not cancel.is_set():
+                time.sleep(0.2)
+            if cancel.is_set() and not finished.is_set():
+                stop("cancel")
+        threading.Thread(target=watch, daemon=True).start()
+    logs: list[str] = []
+    try:
+        for line in proc.stdout:
+            text = line.strip()
+            if text:
+                logs.append(text[:200])
+                del logs[:-5]
+        proc.wait()
+    finally:
+        finished.set()
+        timer.cancel()
+        try:
+            proc.stdout.close()
+        except (OSError, ValueError, AttributeError):
+            pass
+    if flags["cancel"]:
+        return CliInstallState(code="cancelled")
+    if flags["timeout"]:
+        emit("error", "timeout")
+        return CliInstallState(code="timeout")
+    cli = find_cli(provider, config)
+    if proc.returncode != 0 or not cli:
+        tail = " ".join(logs[-3:])[:300]
+        if proc.returncode == 0:
+            code = "notfound"
+        else:
+            code = "network" if _looks_network_error(tail) else "install"
+        emit("error", code)
+        return CliInstallState(code=code, detail=tail)
+    forget_status()
+    emit("done", cli)
+    return CliInstallState(True, cli)
+
+
+# ================================================================================================ in-app sign-in (no console)
+def prepare_gemini_login_settings() -> None:
+    """Selects 'Sign in with Google' in ~/.gemini/settings.json so the CLI goes straight to the browser flow."""
+    gdir = _home() / ".gemini"
+    try:
+        gdir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    path = gdir / "settings.json"
+    data: dict[str, Any] = {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data = loaded
+    except (OSError, ValueError):
+        pass
+    sec = data.get("security") if isinstance(data.get("security"), dict) else {}
+    auth = sec.get("auth") if isinstance(sec.get("auth"), dict) else {}
+    if auth.get("selectedType") == "oauth-personal" and data:
+        return
+    auth["selectedType"] = "oauth-personal"
+    sec["auth"] = auth
+    data["security"] = sec
+    try:
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+class CliLoginSession:
+    """`codex login` / `gemini` driven from the Pixie window instead of a console.
+
+    on_event(kind, text) is called from a worker thread with:
+      kind "link"        — the sign-in URL to show (the browser opens it too)
+      kind "code"        — Gemini is waiting for the code from the browser page (the window shows the field)
+      kind "code_failed" — Gemini did not accept the code (it retries with a new link)
+      kind "done"        — the sign-in is confirmed by the CLI state; text is its code
+      kind "failed"      — the sign-in did not succeed ("timeout" / "start" / the CLI's message)
+      kind "closed"      — the session was cancelled from the window
+    """
+
+    LINK_RE = re.compile(r"https?://[^\s\"'<>]+")
+    ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)")
+
+    def __init__(self, provider: str, cli: str, config: dict | None = None,
+                 on_event: Callable[[str, str], None] | None = None, popen=subprocess.Popen,
+                 verify: Callable[[], CliStatus] | None = None, timeout: float = LOGIN_TIMEOUT_SEC,
+                 poll_interval: float = LOGIN_POLL_SEC) -> None:
+        self.provider = provider if provider in CLI_PROVIDERS else "codex"
+        self.cli = cli
+        self.config = config or {}
+        self.on_event = on_event
+        self.verify = verify or (lambda: check_status(self.provider, self.config, use_cache=False))
+        self._popen = popen
+        self._timeout = timeout
+        self._poll_interval = poll_interval
+        self._proc = None
+        self._timer: threading.Timer | None = None
+        self._finished = False
+        self._cancelled = False
+        self._expired = False
+        self._prompted = False
+        self._confirming = False
+        self._lines: list[str] = []
+        self._stop = threading.Event()
+        self.link = ""
+
+    @property
+    def running(self) -> bool:
+        try:
+            return self._proc is not None and self._proc.poll() is None
+        except Exception:
+            return False
+
+    def start(self) -> bool:
+        if self._proc is not None:
+            return True
+        env_extra = {"COLUMNS": "1000"}
+        if self.provider == "gemini":
+            prepare_gemini_login_settings()
+            env_extra["NO_BROWSER"] = "true"      # the CLI prints the link and asks for the code (no console needed)
+            cmd = [self.cli]
+            stdin = subprocess.PIPE
+        else:
+            cmd = [self.cli, "login"]
+            stdin = subprocess.DEVNULL
+        env = child_env(self.provider, self.config, env_extra)
+        try:
+            self._proc = self._popen(cmd, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                     encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW, env=env)
+        except OSError:
+            self._emit("failed", "start")
+            return False
+        threading.Thread(target=self._reader, daemon=True).start()
+        threading.Thread(target=self._poller, daemon=True).start()
+        self._timer = threading.Timer(self._timeout, self._expire)
+        self._timer.daemon = True
+        self._timer.start()
+        return True
+
+    def submit_code(self, code: str) -> bool:
+        """Sends the code from the browser page to Gemini that is waiting at its prompt."""
+        text = "".join((code or "").split())
+        if self.provider != "gemini" or not text or not self.running or self._proc.stdin is None:
+            return False
+        try:
+            self._proc.stdin.write(text + "\n")
+            self._proc.stdin.flush()
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+        if self._timer:
+            self._timer.cancel()
+        self._stop.set()
+        self._kill_proc()
+
+    def _expire(self) -> None:
+        if not self.running:
+            return
+        self._expired = True
+        self._kill_proc()
+
+    def _kill_proc(self) -> None:
+        claude_agent._kill(self._proc)
+
+    def _emit(self, kind: str, text: str = "") -> None:
+        if self.on_event:
+            try:
+                self.on_event(kind, text)
+            except Exception:
+                pass
+
+
+    def _finish_done(self, code: str) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        self._stop.set()
+        if self._timer:
+            self._timer.cancel()
+        self._emit("done", code or "ready")
+        self._kill_proc()
+
+    def _poller(self) -> None:
+        """Confirms the sign-in from the CLI's own state (Codex credential cache / Gemini oauth_creds.json)."""
+        while not self._finished:
+            if self._stop.wait(self._poll_interval):
+                return
+            if self._finished or self._cancelled or self._expired:
+                return
+            try:
+                status = self.verify()
+            except Exception:
+                status = None
+            if status is not None and status.ready:
+                self._finish_done(status.code)
+                return
+
+    def _confirm_done(self) -> None:
+        """Gemini prints 'Authentication succeeded' before the credentials file lands: verify, then finish."""
+        if self._confirming or self._finished:
+            return
+        self._confirming = True
+
+        def work() -> None:
+            for _ in range(20):
+                if self._finished or self._cancelled:
+                    return
+                try:
+                    status = self.verify()
+                except Exception:
+                    status = None
+                if status is not None and status.ready:
+                    self._finish_done(status.code)
+                    return
+                time.sleep(0.4)
+            self._finish_done("ready")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _clean(self, text: str) -> str:
+        return self.ANSI_RE.sub("", text).replace("\r", "")
+
+    def _find_link(self, text: str) -> None:
+        """A complete line is scanned: a growing partial buffer would emit every prefix of the URL."""
+        for match in self.LINK_RE.finditer(text):
+            url = match.group(0).rstrip(".,);]")
+            if not url or "localhost" in url.lower() or "127.0.0.1" in url:
+                continue
+            if url != self.link:
+                self.link = url
+                self._emit("link", url)
+            return
+
+    def _scan(self, cleaned: str) -> None:
+        """Partial-buffer scan: Gemini's code prompt has no line break after it."""
+        if self._finished or self.provider != "gemini":
+            return
+        low = cleaned.lower()
+        if "authorization code" in low and not self._prompted:
+            self._prompted = True
+            self._emit("code")
+        if "authentication succeeded" in low:
+            self._confirm_done()
+
+    def _handle_line(self, cleaned: str) -> None:
+        self._find_link(cleaned)
+        text = cleaned.strip()
+        if not text:
+            return
+        low = text.lower()
+        if self.provider == "gemini" and "failed to authenticate with authorization code" in low:
+            self._prompted = False
+            self.link = ""
+            self._emit("code_failed", text[:200])
+        elif self.provider == "gemini" and "failed to authenticate with user code" in low:
+            self._emit("failed", text[:200])
+        self._lines.append(text)
+        del self._lines[:-10]
+
+    def _reader(self) -> None:
+        proc = self._proc
+        buf = ""
+        try:
+            while True:
+                char = proc.stdout.read(1)      # char by char: the Gemini code prompt has no line break
+                if not char:
+                    break
+                buf += char
+                cleaned = self._clean(buf)
+                self._scan(cleaned)
+                if char == "\n":
+                    self._handle_line(cleaned)
+                    buf = ""
+        except (OSError, ValueError, AttributeError):
+            pass
+        if buf.strip():
+            cleaned = self._clean(buf)
+            self._scan(cleaned)
+            self._handle_line(cleaned)
+        if self._finished:
+            self._close_streams(proc)
+            return
+        try:
+            rc = proc.wait()
+        except Exception:
+            rc = -1
+        if self._timer:
+            self._timer.cancel()
+        self._stop.set()
+        self._close_streams(proc)
+        if self._cancelled:
+            self._emit("closed")
+            return
+        if self._expired:
+            self._emit("failed", "timeout")
+            return
+        try:
+            status = self.verify()
+        except Exception:
+            status = None
+        if status is not None and status.ready:
+            self._finish_done(status.code)
+            return
+        self._emit("failed", self._lines[-1] if self._lines else f"exit {rc}")
+
+    @staticmethod
+    def _close_streams(proc) -> None:
+        for stream in (getattr(proc, "stdout", None), getattr(proc, "stdin", None)):
+            try:
+                stream.close()
+            except (OSError, ValueError, AttributeError):
+                pass
+
+
+def classify_login_error(text: str) -> str:
+    """A sign-in failure message → a short code the setup page translates."""
+    low = (text or "").lower()
+    if any(w in low for w in ("code wasn't accepted", "code was not accepted", "invalid code", "expired",
+                              "already used", "failed to authenticate with authorization code", "incomplete")):
+        return "bad_code"
+    if any(w in low for w in ("enotfound", "etimedout", "econnrefused", "econnreset", "network",
+                              "fetch failed", "getaddrinfo", "timed out", "timeout")):
+        return "network"
+    return "unknown"
+
+
+def clean_login_message(text: str) -> str:
+    """The CLI's own error text without its prefixes, short enough for the setup page."""
+    return claude_agent.clean_login_message(text)
 
 
 # ================================================================================================ commands
