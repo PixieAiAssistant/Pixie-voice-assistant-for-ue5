@@ -41,6 +41,9 @@ UNDOABLE_TOOLS: dict[str, str] = {
     "ue_bp_graph_edit": "act_blueprint",
     "ue_bp_manage": "act_blueprint",
     "ue_material_edit": "act_material",
+    # Assigning a material is its own undo step: without it «отмени» after «сделай стену стеклянной» undid the material
+    # graph and left the wall with the empty material (UE 5.9 run C2.6, F1.8).
+    "ue_set_material": "act_set_material",
     "ue_input": "act_input",
     "ue_bp_template": "act_blueprint",
 }
@@ -55,7 +58,12 @@ NOT_UNDOABLE_TOOLS: dict[str, str] = {
     "ue_compile_blueprint": "act_compile",
     "ue_delete_asset": "act_delete_asset",
     "ue_asset_manage": "act_asset_file",
+    "generate_texture": "act_new_texture",
 }
+
+# Not-undoable steps that leave NEW asset files behind: ue_undo names them, so «убери всё» does not end with
+# «убрала» while IA_Sprint / T_Wood stay in the project (UE 5.9 run D1.8, D2.5, F2.5).
+CREATES_ASSET_TOOLS = {"ue_bp_create", "ue_material_create", "generate_texture"}
 
 # Actions that only read (for tools with an action parameter).
 READ_ONLY_ACTIONS = {"list", "list_interfaces", "plugin_status", "open", "read", "find", "describe", "status",
@@ -88,6 +96,7 @@ _MODEL_NAMES = {
     "act_actor": "actor change", "act_new_actor": "spawned actor", "act_delete": "deleted actor", "act_delete_asset": "deleted asset",
     "act_copy": "duplicated actor", "act_blueprint": "Blueprint change", "act_new_blueprint": "new Blueprint",
     "act_camera": "camera change", "act_script": "Python script", "act_material": "material graph change",
+    "act_set_material": "material assignment on", "act_new_texture": "generated texture",
     "act_new_material": "new material", "act_input": "Enhanced Input change", "act_save": "saved",
     "act_load": "loaded level", "act_compile": "compiled Blueprint",
 }
@@ -190,6 +199,9 @@ class Journal:
             self._next_id += 1
             category = UNDOABLE_TOOLS.get(tool) or NOT_UNDOABLE_TOOLS.get(tool) or "act_script"
             target = _target(args)
+            if tool == "ue_set_material":
+                # The actor/Blueprint that gets the material, not the material itself.
+                target = _target({"target": (args or {}).get("target") or (args or {}).get("identifier")}) or target
             entry = Entry(entry_id, self._turn, tool, category, target, None)
             if tool in _DELETES_ASSETS and (_DELETES_ASSETS[tool] is None
                                             or str((args or {}).get("action", "")).strip().lower() == _DELETES_ASSETS[tool]):

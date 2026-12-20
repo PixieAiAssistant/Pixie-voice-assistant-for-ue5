@@ -147,6 +147,96 @@ if data.get("ok") and save_after and request.get("blueprint"):
 _pixie_emit(data)
 '''
 
+# A Blueprint variable's default value, set on the class default object INSIDE the caller's undo transaction (the
+# bridge wraps this script), so «отмени» really brings the old value back (see ue_bp_variables).
+SET_VAR_DEFAULT_SCRIPT = r'''
+_bp = _load_blueprint(blueprint_path)
+_val = json.loads(value_json)
+if _bp is None:
+    _output({"error": "Blueprint not found: " + _normalize_game_path(blueprint_path)})
+else:
+    _gen = _bp.generated_class()
+    _cdo = unreal.get_default_object(_gen) if _gen else None
+    _cur = None
+    _err = ""
+    try:
+        _cur = _cdo.get_editor_property(var_name) if _cdo is not None else None
+    except Exception as exc:
+        _err = str(exc)
+    if _cdo is None or _err:
+        _output({"error": "variable '%s' is not on the compiled Blueprint (%s)" % (var_name, _err or "no class")})
+    else:
+        try:
+            if isinstance(_cur, bool):
+                _new = _val if isinstance(_val, bool) else str(_val).strip().lower() in ("1", "true", "yes", "да")
+            elif isinstance(_cur, float):
+                _new = float(_val)
+            elif isinstance(_cur, int):
+                _new = int(float(_val))
+            elif isinstance(_cur, unreal.Name):
+                _new = unreal.Name(str(_val))
+            elif isinstance(_cur, unreal.Text):
+                _new = unreal.Text(str(_val))
+            elif isinstance(_cur, str):
+                _new = str(_val)
+            else:
+                raise TypeError("type %s is set through the plugin" % type(_cur).__name__)
+            _bp.modify()
+            _cdo.modify()
+            _cdo.set_editor_property(var_name, _new)
+            _saved = False
+            try:
+                _saved = _pixie_save(blueprint_path)
+            except Exception:
+                _saved = False
+            _output({"ok": True, "variable": {"name": var_name, "value": str(_cdo.get_editor_property(var_name)),
+                                              "was": str(_cur)}, "undoable": True, "saved": _saved})
+        except Exception as exc:
+            _output({"error": "could not set %s: %s" % (var_name, exc)})
+'''
+
+
+# Properties of engine classes matching the query words. find_nodes lists only functions/events/this Blueprint's own
+# members, so «max walk speed» found nothing and sprint took 28-30 calls of guessing (UE 5.5 run and UE 5.9 run D1.4).
+FIND_MEMBER_PROPS_SCRIPT = r'''
+_words = [w for w in re.split(r"[^a-z0-9]+", query.lower()) if len(w) > 2 and w not in ("set", "get", "the")]
+_classes = [target_class] if target_class else ["CharacterMovementComponent", "Character", "Pawn", "Actor",
+                                                "SpringArmComponent", "CameraComponent", "PointLightComponent",
+                                                "LightComponent", "PrimitiveComponent", "SceneComponent"]
+_found = []
+for _cn in _classes:
+    _cls = getattr(unreal, _cn.replace("U", "", 1) if _cn.startswith("U") and _cn[1:2].isupper() else _cn, None)
+    if _cls is None or not _words:
+        continue
+    try:
+        _cdo = unreal.get_default_object(_cls)
+    except Exception:
+        _cdo = None
+    if _cdo is None:
+        continue
+    for _n in dir(_cls):
+        if _n.startswith("_") or not all(w in _n.replace("_", "") for w in _words):
+            continue
+        try:
+            _v = _cdo.get_editor_property(_n)
+        except Exception:
+            continue
+        if callable(_v):
+            continue
+        _found.append({"name": "".join(p[:1].upper() + p[1:] for p in _n.split("_")), "target_class": _cn,
+                       "type": type(_v).__name__, "default": str(_v)[:40]})
+        if len(_found) >= 12:
+            break
+    if len(_found) >= 12:
+        break
+_output({"member_properties": _found} if _found else {"none": True})
+'''
+
+
+def _failed_text(text: str) -> bool:
+    return str(text or "").lstrip().startswith("❌")
+
+
 PLUGIN_STATUS_SCRIPT = r'''
 lib = _pixie_lib()
 info = {}
@@ -653,6 +743,11 @@ def protect_existing_links(ops: list[dict], nodes_loader) -> tuple[list[dict], l
             new_refs[str(op["ref"]).lower()] = op
     disconnected = {str(op.get("pin") or op.get("from") or "").lower() for op in ops
                     if isinstance(op, dict) and _norm(op.get("op")) in ("disconnect", "unlink", "breaklinks")}
+    # Nodes this same batch removes: an old wire into one of them is not «logic to keep». UE 5.9 run G1.6: replacing
+    # Print String with a new node got a Sequence whose then_0 still pointed at the removed node, and the batch failed.
+    removed = {str(op.get("node") or op.get("id") or op.get("ref") or "").lower() for op in ops
+               if isinstance(op, dict) and _norm(op.get("op")) in ("removenode", "deletenode", "remove", "delete")}
+    removed.discard("")
     candidates = []
     for index, op in enumerate(ops):
         if not isinstance(op, dict) or _norm(op.get("op")) not in ("connect", "link"):
@@ -681,6 +776,9 @@ def protect_existing_links(ops: list[dict], nodes_loader) -> tuple[list[dict], l
         if node is None:
             continue
         wired = _exec_out_links(node, pin_part)
+        if wired and removed:
+            kept = [t for t in wired[1] if str(t).partition(".")[0].lower() not in removed]
+            wired = (wired[0], kept) if kept else None
         if not wired:
             continue
         key = (str(node.get("id")), _norm(pin_part))
@@ -710,6 +808,11 @@ def protect_existing_links(ops: list[dict], nodes_loader) -> tuple[list[dict], l
                      f"(Sequence: then_0 = old, the next outputs = new)")
     for index, pre in sorted(inserts, reverse=True):
         out[index:index] = pre
+    if inserts:
+        first = min(i for i, _ in inserts)
+        added = sum(len(p) for _, p in inserts)
+        notes[-1] += (f"; {added} helper op(s) were inserted before your op #{first}, so an error about «op #N» "
+                      f"with N ≥ {first} means your op #(N-{added}) or an inserted Sequence op")
     return out, notes
 
 
@@ -882,6 +985,22 @@ def ue_bp_variables(args: dict) -> str:
         req["default"] = _json_value(args["default"])
     if action != "list" and not req.get("name"):
         return "❌ Give the variable name."
+    if (action.replace("-", "_") in ("update", "set_default", "setdefault") and "default" in req
+            and isinstance(req["default"], (int, float, bool, str)) and UNDO_TITLE.get()):
+        # PixieBridge writes the new default AFTER closing its undo step, so «верни как было» undid nothing and the
+        # value stayed (UE 5.9 run G1.3, reproduced: update 360 → undo ok → still 360). The value goes in through
+        # Python inside Pixie's own transaction instead; flags/category/etc. still go through the plugin.
+        value = req.pop("default")
+        others = {k for k in req if k not in ("cmd", "blueprint", "action", "name")}
+        if others:
+            flags = _plugin(req, save_after=True)
+            if _failed_text(flags):
+                return flags
+        set_res = _run(SET_VAR_DEFAULT_SCRIPT, blueprint_path=req["blueprint"], var_name=req["name"],
+                       value_json=json.dumps(value, ensure_ascii=False))
+        if not _failed_text(set_res):
+            return set_res
+        req["default"] = value   # the property could not be set from Python: the plugin path as before
     result = _plugin(req, save_after=action != "list")
     if PLUGIN_MISSING[:40] in result:
         return _keep_install_note(result, _run(VARIABLES_FALLBACK_SCRIPT, blueprint_path=req["blueprint"], action=action,
@@ -923,7 +1042,18 @@ def ue_bp_find_nodes(args: dict) -> str:
     for src, dst in (("blueprint_path", "blueprint"), ("kind", "kind"), ("target_class", "target_class")):
         if _s(args, src):
             req[dst] = _s(args, src)
-    return _plugin(req)
+    result = _plugin(req)
+    if _failed_text(result) or PLUGIN_MISSING[:40] in result:
+        return result
+    try:
+        extra = _run(FIND_MEMBER_PROPS_SCRIPT, query=query, target_class=_s(args, "target_class"))
+    except Exception:
+        return result
+    if "member_properties" in str(extra) and not _failed_text(extra):
+        result += ("\nProperties of OTHER classes (add them with {\"op\": \"add_node\", \"kind\": \"variable_set\"|\"variable_get\", "
+                   "\"variable\": <property>, \"target_class\": <class>} and wire the component/actor into the Target "
+                   "pin, e.g. Get CharacterMovement → Set MaxWalkSpeed):\n" + str(extra).split("\n", 1)[-1])
+    return result
 
 
 @licensing.requires_pro("UE Blueprint tools")
@@ -973,6 +1103,14 @@ def normalize_ops(ops: list) -> list:
                     value = op.get(key)
                     if isinstance(value, str) and value.strip():
                         op["action"] = value.strip()
+                        break
+            if _norm(op.get("kind")) in ("variableget", "variableset", "get", "set") and not op.get("variable"):
+                # {"name": "MaxWalkSpeed"} / {"property": ...}: the plugin reads «variable» only and failed with
+                # «variable '' not found» (live check of the sprint recipe on UE 5.9).
+                for key in ("name", "property", "var", "variable_name", "property_name"):
+                    value = op.get(key)
+                    if isinstance(value, str) and value.strip():
+                        op["variable"] = value.strip()
                         break
         out.append(op)
     return out

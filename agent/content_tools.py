@@ -889,13 +889,25 @@ else:
         mel = unreal.MaterialEditingLibrary
         mname = material_name or ("M_" + textures["basecolor"].rsplit("/", 1)[-1].replace("T_", "", 1).replace("_BaseColor", ""))
         mpath = dest + "/" + mname
+        mat = None
         if eal.does_asset_exist(mpath):
             if replace:
-                eal.delete_asset(mpath)
+                # Rebuild the SAME material in place: deleting it emptied every slot that used it — the floor turned
+                # into the grey DefaultMaterial after «помельче и посветлее» (UE 5.9 run C2.2).
+                mat = eal.load_asset(mpath)
+                if isinstance(mat, unreal.Material):
+                    mat.modify()
+                    mel.delete_all_material_expressions(mat)
+                    out["material_rebuilt_in_place"] = True
+                else:
+                    mat = None
+                    mname = mname + "_" + str(len(eal.list_assets(dest, recursive=False)))
+                    mpath = dest + "/" + mname
             else:
                 mname = mname + "_" + str(len(eal.list_assets(dest, recursive=False)))
                 mpath = dest + "/" + mname
-        mat = at.create_asset(mname, dest, unreal.Material, unreal.MaterialFactoryNew())
+        if mat is None:
+            mat = at.create_asset(mname, dest, unreal.Material, unreal.MaterialFactoryNew())
         def _tex(path, x, y, sampler=None):
             node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, x, y)
             node.set_editor_property("texture", eal.load_asset(path))

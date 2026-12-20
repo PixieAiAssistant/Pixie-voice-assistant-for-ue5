@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from ue_bridge import get_bridge, pie_guarded
 import licensing
@@ -772,6 +773,16 @@ else:
                     actor.set_actor_location(_placed, False, True)
                     new_loc = _placed
                     _result["placed"] = f"{placement or 'above'} {_safe_label(_target)} (by its bounds)"
+                    if (placement or "above").strip().lower() not in ("below", "under", "под", "снизу"):
+                        # Beside the target may still be inside ANOTHER solid (the Third Person block).
+                        _b_loc, _b_info = _pixie_snap_to_surface(actor)
+                        if _b_loc is not None and _b_info and _b_info.get("was_inside"):
+                            actor.set_actor_location(_b_loc, False, True)
+                            new_loc = _b_loc
+                            _result["snapped_to_surface"] = _b_info
+                            _result["floor_note"] = (f"that spot was INSIDE the solid «{_b_info['was_inside']}», so the "
+                                                     f"actor was put ON its top at z={_b_info['surface_z']:g}. Tell "
+                                                     "the user; for the open floor pick another side.")
                 else:
                     _result["placement_error"] = "placement must be above, below, left, right, front or behind"
             else:
@@ -784,8 +795,14 @@ else:
                     actor.set_actor_location(_snap_loc, False, True)
                     new_loc = _snap_loc
                     _result["snapped_to_surface"] = _snap_info
-                    _result["floor_note"] = (f"location is the actor CENTRE: it straddled a surface, so it was lifted by "
-                                             f"{_snap_info['lifted_by']:g} cm to stand on z={_snap_info['surface_z']:g}")
+                    if _snap_info.get("was_inside"):
+                        _result["floor_note"] = (f"the given spot was INSIDE the solid «{_snap_info['was_inside']}» (it "
+                                                 "would have been invisible), so the actor was put ON its top at z="
+                                                 f"{_snap_info['surface_z']:g} (lifted {_snap_info['lifted_by']:g} cm). "
+                                                 "Tell the user where it stands; for the open floor pick another spot.")
+                    else:
+                        _result["floor_note"] = (f"location is the actor CENTRE: it straddled a surface, so it was lifted by "
+                                                 f"{_snap_info['lifted_by']:g} cm to stand on z={_snap_info['surface_z']:g}")
                 elif _snap_info:
                     _result["snap_skipped"] = _snap_info
                     _result["warning"] = ("Floor check skipped: " + _snap_info.get("refused", "no surface found") +
@@ -840,6 +857,23 @@ else:
                                                   "— a component without a StaticMesh stays invisible; then spawn again.")
             except Exception:
                 pass
+            try:
+                _has_light = bool(list(actor.get_components_by_class(unreal.LightComponent)))
+            except Exception:
+                _has_light = False
+            if _has_light and "INVISIBLE" in str(_result.get("warning", "")):
+                # A lamp Blueprint is seen by its light, a mesh is optional (UE 5.9 run B1.10: a false «invisible»).
+                _result.pop("warning", None)
+            if _has_light and not _pixie_has_solid_mesh(actor):
+                _lb = _pixie_buried_in(actor)
+                if _lb is not None:
+                    _result["visibility_warning"] = ("this light is INSIDE the solid «%s» (its top is z=%g): it lights "
+                                                     "nothing there. Move it (ue_teleport_actor) to a free spot or above "
+                                                     "that object." % (_lb[0], round(_lb[1], 2)))
+            elif _pixie_has_solid_mesh(actor):
+                _orient = _pixie_orientation(actor)
+                if _orient and rot:
+                    _result["orientation"] = _orient
             _bottom = _pixie_bottom_z(actor)
             _result.update({
                 "mesh": mesh.get_path_name() if mesh is not None else None,
@@ -1413,7 +1447,12 @@ def ue_compile_blueprint(blueprint_path: str) -> str:
 
     if not blueprint_path.strip():
         return "❌ Give blueprint_path."
-    return _run(COMPILE_BLUEPRINT_SCRIPT, blueprint_path=blueprint_path.strip())
+    result = _run(COMPILE_BLUEPRINT_SCRIPT, blueprint_path=blueprint_path.strip())
+    if str(result).lstrip().startswith("✅") and re.search(r'"compiled":\s*false', str(result)):
+        # «✅ UE5: {"compiled": false, "status": "error"}» read as a success (UE 5.9 run B1.6).
+        result = ("❌ The Blueprint does NOT compile (errors below): do not say it works; fix them first.\n"
+                  + str(result).split("\n", 1)[-1])
+    return result
 
 
 @licensing.requires_pro("UE tools")
@@ -1561,6 +1600,19 @@ else:
     actor.modify()
     if actor.root_component:
         actor.root_component.modify()
+    if rot:
+        # Rotation first: lying a log on its side changes its bounds, and the floor check below must see the new shape
+        # (it ran before the rotation, so a log turned after the snap sank half into the floor).
+        new_rot = unreal.Rotator(pitch=rot[0], yaw=rot[1], roll=rot[2])
+        try:
+            actor.set_actor_rotation(new_rot, False)
+            result["rotation"] = [new_rot.pitch, new_rot.yaw, new_rot.roll]
+        except Exception as exc:
+            result["rotation_error"] = str(exc)
+        if not loc and _target is None:
+            # Only turned: keep it standing on what it stood on (and out of any block it now pokes into).
+            _cur0 = actor.get_actor_location()
+            loc = [_cur0.x, _cur0.y, _cur0.z]
     if _target is not None:
         _placed = _pixie_placed_location(actor, _target, placement, float(gap))
         _placed, _z_note = _pixie_explicit_z(_placed, placement, loc)
@@ -1581,8 +1633,13 @@ else:
                 actor.set_actor_location(_snap_loc, False, True)
                 new_loc = _snap_loc
                 result["snapped_to_surface"] = _snap_info
-                result["floor_note"] = (f"location is the actor CENTRE: it straddled a surface, so it was lifted by "
-                                        f"{_snap_info['lifted_by']:g} cm to stand on z={_snap_info['surface_z']:g}")
+                if _snap_info.get("was_inside"):
+                    result["floor_note"] = (f"that spot was INSIDE the solid «{_snap_info['was_inside']}» (invisible "
+                                            f"there), so the actor was put ON its top at z={_snap_info['surface_z']:g}. "
+                                            "Tell the user; for the open floor pick another spot.")
+                else:
+                    result["floor_note"] = (f"location is the actor CENTRE: it straddled a surface, so it was lifted by "
+                                            f"{_snap_info['lifted_by']:g} cm to stand on z={_snap_info['surface_z']:g}")
             elif _snap_info:
                 result["snap_skipped"] = _snap_info
                 result["warning"] = ("Floor check skipped: " + _snap_info.get("refused", "no surface found") +
@@ -1590,13 +1647,10 @@ else:
             result["location"] = [new_loc.x, new_loc.y, new_loc.z]
         except Exception as exc:
             result["location_error"] = str(exc)
-    if rot:
-        new_rot = unreal.Rotator(pitch=rot[0], yaw=rot[1], roll=rot[2])
-        try:
-            actor.set_actor_rotation(new_rot, False)
-            result["rotation"] = [new_rot.pitch, new_rot.yaw, new_rot.roll]
-        except Exception as exc:
-            result["rotation_error"] = str(exc)
+    if rot or "location" in result:
+        _orient = _pixie_orientation(actor)
+        if _orient:
+            result["orientation"] = _orient
     if "location" in result:
         _bottom = _pixie_bottom_z(actor)
         if _bottom is not None:
@@ -1627,18 +1681,48 @@ def ue_load_level(level_path: str, create: bool = False, template: str = "basic"
                 if_unsaved=str(if_unsaved or "stop"))
 
 
+_ON_TOP_WORDS = ("", "above", "on_top", "on", "top", "над", "сверху")
+
+
+def _placement_plan(relative_to: str, placement: str, location: str, verb: str) -> tuple[str, str, str]:
+    """(relative_to, placement, note) after the checks below; note starting with ❌ = refuse.
+    UE 5.9 run F1.1: placement left/right/front/behind WITHOUT relative_to was silently ignored — four columns spawned
+    in one spot. C1.9: relative_to WITHOUT placement but with a location became «above» and the location was dropped —
+    a cube «next to the sphere» landed on top of it."""
+    rel = (relative_to or "").strip()
+    place = (placement or "").strip()
+    has_loc = bool(str(location or "").strip())
+    if place.lower() not in _ON_TOP_WORDS and not rel:
+        if has_loc:
+            return "", "", (f"Note: placement={place!r} needs relative_to (the actor to place it beside), so it was "
+                            "ignored and the given location was used.")
+        return "", "", (f"❌ placement={place!r} needs relative_to: the name of the actor to place it beside (or give "
+                        f"location [x, y, z]). Nothing was {verb}.")
+    if rel and not place and has_loc:
+        return "", "", ("Note: relative_to without placement — the given location was used (to put it beside or on "
+                        "the other actor, pass placement left/right/front/behind/above).")
+    return rel, place or "above", ""
+
+
+def _with_note(result: str, note: str) -> str:
+    return f"{result}\n{note}" if note and str(result).lstrip().startswith(("✅", "⚠️")) else result
+
+
 @licensing.requires_pro("UE actor tools")
 def ue_teleport_actor(identifier: str, location: str = "", rotation: str = "", relative_to: str = "",
-                      placement: str = "above", gap: float | None = None) -> str:
+                      placement: str = "", gap: float | None = None) -> str:
 
     if not identifier.strip():
         return "❌ Give the actor identifier."
+    relative_to, placement, note = _placement_plan(relative_to, placement, location, "moved")
+    if note.startswith("❌"):
+        return note
     if relative_to.strip():
-        return _run(pie_guarded(PLACE_HELPER + TELEPORT_ACTOR_SCRIPT), identifier=identifier.strip(), location="",
+        return _with_note(_run(pie_guarded(PLACE_HELPER + TELEPORT_ACTOR_SCRIPT), identifier=identifier.strip(), location="",
                     rotation=rotation or "", relative_to=relative_to.strip(), placement=placement or "above",
-                    gap=_default_gap(placement, gap))
-    return _run(pie_guarded(PLACE_HELPER + TELEPORT_ACTOR_SCRIPT), identifier=identifier.strip(), location=location or "",
-                rotation=rotation or "", relative_to="", placement="above", gap=0.0)
+                    gap=_default_gap(placement, gap)), note)
+    return _with_note(_run(pie_guarded(PLACE_HELPER + TELEPORT_ACTOR_SCRIPT), identifier=identifier.strip(), location=location or "",
+                rotation=rotation or "", relative_to="", placement="above", gap=0.0), note)
 
 
 def _default_gap(placement: str, gap) -> float:
@@ -1653,10 +1737,13 @@ def _default_gap(placement: str, gap) -> float:
 
 @licensing.requires_pro("UE actor tools")
 def ue_spawn_actor(class_path: str, location: str = "", rotation: str = "", label: str = "",
-                   relative_to: str = "", placement: str = "above", gap: float | None = None) -> str:
+                   relative_to: str = "", placement: str = "", gap: float | None = None) -> str:
     if not class_path.strip():
         return "❌ Give class_path, e.g. StaticMeshActor, PointLight or /Game/Blueprints/BP_Enemy."
-    return _run(
+    relative_to, placement, note = _placement_plan(relative_to, placement, location, "spawned")
+    if note.startswith("❌"):
+        return note
+    return _with_note(_run(
         pie_guarded(PLACE_HELPER + SPAWN_ACTOR_SCRIPT),
         class_path=class_path.strip(),
         location=location or "",
@@ -1665,7 +1752,7 @@ def ue_spawn_actor(class_path: str, location: str = "", rotation: str = "", labe
         relative_to=(relative_to or "").strip(),
         placement=placement or "above",
         gap=_default_gap(placement, gap),
-    )
+    ), note)
 
 
 @licensing.requires_pro("UE actor tools")

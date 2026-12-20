@@ -246,7 +246,74 @@ def own_tab_meta(hwnd) -> dict | None:
     return meta if meta and meta.get("tabbed") and meta.get("shared") else None
 
 
-_VK = {"ctrl": 0x11, "tab": 0x09, "enter": 0x0D, "esc": 0x1B, "w": 0x57, "shift": 0x10}
+_VK = {"ctrl": 0x11, "tab": 0x09, "enter": 0x0D, "esc": 0x1B, "w": 0x57, "shift": 0x10, "n": 0x4E}
+
+# The name Windows 11 Notepad gives a new, empty tab (per UI language).
+_UNTITLED = ("без имени", "безымянный", "untitled", "без назви", "sin título", "sin titulo", "sans titre",
+             "unbenannt", "senza titolo", "无标题", "शीर्षकहीन")
+
+
+def _doc_part(title: str) -> str:
+    """'*Без имени — Блокнот' -> 'без имени' (the tab's document name without the program name)."""
+    text = _tab_key(title)
+    for sep in (" — ", " – ", " - "):
+        if sep in text:
+            return text.rsplit(sep, 1)[0].strip()
+    return text
+
+
+def _is_untitled(title: str) -> bool:
+    return any(_doc_part(title).startswith(word) for word in _UNTITLED)
+
+
+def _ensure_fresh_notepad_tab(hwnd, title: str) -> str:
+    """Title of Pixie's OWN new empty tab in this Notepad window, or '' when none could be made.
+    UE 5.9 run E1.2: Notepad was not running, the new process restored the previous session, and the window was
+    caught while its title was still the bare «Блокнот»; a moment later the restored document «*UE5 not found…» was
+    the active (and only) tab. Pixie reported «a new TAB» that never existed, then could neither type nor close.
+    Wait until the title settles; if the active tab is not a fresh untitled one, make one with Ctrl+N (new tab)."""
+    last, settled = title, time.monotonic()
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        time.sleep(0.15)
+        if not _window_alive(hwnd):
+            return ""
+        now = _title(hwnd)
+        if now != last:
+            last, settled = now, time.monotonic()
+        elif time.monotonic() - settled >= 0.6:
+            break
+    if _is_untitled(last):
+        return last
+    if not force_foreground(hwnd):
+        return ""
+    before = _tab_key(_title(hwnd))
+    _tap("ctrl", "n")
+    if _wait_title(hwnd, lambda t: _tab_key(t) != before and _is_untitled(t), 2.0) and _window_alive(hwnd):
+        return _title(hwnd)
+    return ""
+
+
+def note_own_tab_typed(hwnd) -> None:
+    """After typing into Pixie's untitled Notepad tab, Windows 11 renames it after the first line of the text
+    («*Привет, это проверка Пикси.»): remember the new name, or the tab is «gone» for close_by_name and Pixie says
+    «Блокнот уже закрыт» while it is open (UE 5.9 run E1.14, E2.8, E2.9)."""
+    meta = own_tab_meta(hwnd)
+    if not meta:
+        return
+    old = _tab_key(meta.get("tab"))
+    _wait_title(hwnd, lambda t: _tab_key(t) != old, 1.2)
+    now = _title(hwnd)
+    if now and _tab_key(now) != old and user32.GetForegroundWindow() == int(hwnd):
+        meta.setdefault("aliases", []).append(meta.get("tab") or "")
+        meta["tab"] = now
+
+
+def _own_tab_keys(meta: dict) -> set[str]:
+    keys = {_tab_key(meta.get("tab"))}
+    keys.update(_tab_key(a) for a in meta.get("aliases") or [])
+    keys.discard("")
+    return keys
 
 
 def _tap(*names: str) -> None:
@@ -270,10 +337,10 @@ def _wait_title(hwnd, predicate, timeout: float) -> bool:
 def activate_own_tab(hwnd, meta: dict) -> bool:
     """Make Pixie's tab the active one in a tabbed window (the window must be in front). Ctrl+Tab cycles the tabs;
     stops when the tab is found or the cycle came back to the first title."""
-    want = _tab_key(meta.get("tab"))
-    if not want:
+    wanted = _own_tab_keys(meta)
+    if not wanted:
         return False
-    if _tab_key(_title(hwnd)) == want:
+    if _tab_key(_title(hwnd)) in wanted:
         return True
     first = _tab_key(_title(hwnd))
     for _ in range(30):
@@ -282,7 +349,7 @@ def activate_own_tab(hwnd, meta: dict) -> bool:
         _tap("ctrl", "tab")
         time.sleep(0.15)
         now = _tab_key(_title(hwnd))
-        if now == want:
+        if now in wanted:
             return True
         if now == first:
             return False
@@ -301,7 +368,7 @@ def close_own_tab(hwnd, meta: dict, force: bool = False) -> str:
     if not activate_own_tab(hwnd, meta):
         return (f"❌ Pixie's tab «{shown}» is not in that window any more (it may be closed already or renamed). "
                 "The window's other tabs are the user's documents: nothing was closed.")
-    want = _tab_key(meta.get("tab"))
+    want = _tab_key(_title(hwnd))   # the active tab now IS Pixie's (by its current name or an earlier one)
     _tap("ctrl", "w")
     if _wait_title(hwnd, lambda t: _tab_key(t) != want, 1.5):
         _window_meta.pop(int(hwnd), None)
@@ -1327,9 +1394,18 @@ def _start_and_wait(app: dict, name: str) -> str | None:
         return (f"✅ «{app['name']}» started, but its window has not appeared yet (the program may still be loading "
                 "or went to the tray). Call focus_window before typing.")
     hwnd, title = hit
+    fresh_note = ""
+    if _exe_stem_of(hwnd) == "notepad":
+        fresh = _ensure_fresh_notepad_tab(hwnd, title)
+        if fresh:
+            title = fresh
+        else:
+            fresh_note = (" WARNING: the active tab of this Notepad window is a document Windows restored from an "
+                          "earlier session, and Pixie could not make its own new tab: do NOT type there; tell the "
+                          "user, or try open_app again.")
     _remember_window(app["name"], hwnd, title)
     _remember_window(name, hwnd, title)
-    meta = _note_opened(hwnd, title, app["name"], reused=hwnd in before)
+    meta = _note_opened(hwnd, title if not fresh_note else "", app["name"], reused=hwnd in before)
     # An existing window of a non-tabbed program was only re-activated (the program was already running): it is the
     # user's window, not something Pixie opened. A tabbed one got Pixie's own tab, which close_opened closes alone.
     _note_preexisting(hwnd, hwnd in before and not meta.get("tabbed"))
@@ -1341,6 +1417,12 @@ def _start_and_wait(app: dict, name: str) -> str | None:
     if app.get("browser_app"):
         shared += (" Note: this «app» is a website the user installed from their browser (a web app), so it opens in a "
                    "browser-style window — there is no desktop program of this name. Say so if the user expected one.")
+    if fresh_note:
+        shared = fresh_note
+    if hwnd in before and not meta.get("tabbed") and force_foreground(hwnd):
+        # It was already open (Discord with the user's chat): say so, it is the user's window, not a new one.
+        return (f"✅ «{app['name']}» was already running: its window «{title}» is now in front (nothing new was "
+                "opened; «закрой всё, что открывала» leaves it alone).")
     if force_foreground(hwnd):
         return f"✅ Opened «{app['name']}», active window «{title}»: you can type right away.{shared}"
     return f"✅ Opened «{app['name']}» (window «{title}»), but Windows did not let it become active.{shared}"

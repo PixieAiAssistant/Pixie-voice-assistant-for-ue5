@@ -57,6 +57,7 @@ def _pixie_set_skel_mesh(comp, mesh):
 
 
 import ast
+import math
 import re
 
 def _camel_to_snake(name):
@@ -160,6 +161,28 @@ def _get_active_world():
     game = ues.get_game_world()
     return game if game else ues.get_editor_world()
 
+_PIXIE_MOUNT_CACHE = {}
+
+def _pixie_is_mount_root(root):
+    """True for a content root that is not under /Game: /Engine, /Script, a plugin's /Niagara... UE 5.9 run C2.3/F1.2:
+    «/Engine/BasicShapes/BasicShapeMaterial» became «/Game/Engine/...» and could never be found."""
+    key = (root or "").strip("/").lower()
+    if not key or key == "game":
+        return False
+    if key in ("engine", "script", "temp", "memory", "enginedata"):
+        return True
+    if key in _PIXIE_MOUNT_CACHE:
+        return _PIXIE_MOUNT_CACHE[key]
+    found = False
+    try:
+        eal = unreal.EditorAssetLibrary
+        found = bool(eal.does_directory_exist("/" + root.strip("/"))) and not bool(
+            eal.does_directory_exist("/Game/" + root.strip("/")))
+    except Exception:
+        found = False
+    _PIXIE_MOUNT_CACHE[key] = found
+    return found
+
 def _normalize_game_path(path):
     path = (path or "").strip().replace("\\\\", "/")
     if not path:
@@ -167,6 +190,8 @@ def _normalize_game_path(path):
     if not path.startswith("/Game"):
         if path.startswith("Game/"):
             path = "/" + path
+        elif path.startswith("/") and _pixie_is_mount_root(path.lstrip("/").split("/", 1)[0]):
+            return path
         else:
             path = "/Game/" + path.lstrip("/")
     return path
@@ -548,9 +573,131 @@ def _pixie_surface_candidates(actor=None):
             continue
     return rows
 
+def _pixie_hit_parts(hit):
+    """(blocking, started_inside, impact_point, hit_actor) of a HitResult (BreakHitResult order), or None."""
+    if not hit:
+        return None
+    try:
+        _gs = getattr(unreal, "GameplayStatics", None)
+        t = _gs.break_hit_result(hit) if _gs is not None and hasattr(_gs, "break_hit_result") else hit.to_tuple()
+        return bool(t[0]), bool(t[1]), t[5], t[9]
+    except Exception:
+        return None
+
+def _pixie_trace_world():
+    """The editor world for traces, or None (a stub unreal module, an old API, no level loaded)."""
+    try:
+        return _get_editor_world()
+    except Exception:
+        return None
+
+def _pixie_line_down(actor, x, y, from_z, to_z):
+    _sys = getattr(unreal, "SystemLibrary", None)
+    world = _pixie_trace_world() if _sys is not None else None
+    if _sys is None or world is None:
+        return None
+    try:
+        hit = _sys.line_trace_single(world, unreal.Vector(x, y, from_z), unreal.Vector(x, y, to_z),
+                                     unreal.TraceTypeQuery.TRACE_TYPE_QUERY1, True, [actor] if actor is not None else [],
+                                     unreal.DrawDebugTrace.NONE, True)
+    except Exception:
+        return None
+    return _pixie_hit_parts(hit)
+
+def _pixie_trace_support(actor, x, y, below_z):
+    """Z of the first REAL collision surface straight under (x, y) starting at below_z, or None.
+    The bounds (AABB) of a quarter-cylinder or an L-shaped mesh cover empty air: the AABB rule found a «surface» 1 m up
+    in an empty corner and lifted a wall there (UE 5.9 run B1.2). A trace that starts INSIDE a mesh reports no top
+    (started_inside): None here, and _pixie_buried_in() is the check for that case."""
+    parts = _pixie_line_down(actor, x, y, below_z, below_z - 20000.0)
+    if not parts or not parts[0] or parts[1]:
+        return None
+    return float(parts[2].z)
+
+def _pixie_buried_in(actor, origin=None, extent=None):
+    """(label, top_z) of the solid mesh the actor's lower part is BURIED in, or None.
+    UE 5.9 run A2/C1/F1/G1: the Third Person map has a solid 7x6x2 m block next to PlayerStart; objects spawned «in the
+    middle» stood inside it, invisible, and every tool said «stands on z=0, gap 0» (the floor under the block).
+    Check: the real meshes overlapping the actor's core, then a trace from above each one down to the actor's bottom —
+    a hit on that mesh higher than the bottom means the actor is inside it."""
+    _sys = getattr(unreal, "SystemLibrary", None)
+    world = _pixie_trace_world() if _sys is not None else None
+    if _sys is None or world is None or actor is None:
+        return None
+    try:
+        if origin is None or extent is None:
+            origin, extent = _pixie_actor_bounds(actor)
+    except Exception:
+        return None
+    bottom = origin.z - extent.z
+    ex, ey, ez = max(extent.x * 0.45, 3.0), max(extent.y * 0.45, 3.0), max(extent.z * 0.45, 3.0)
+    try:
+        others = list(_sys.box_overlap_actors(world, origin, unreal.Vector(ex, ey, ez), [], None, [actor]) or [])
+    except Exception:
+        others = []
+    points = [(origin.x, origin.y), (origin.x + ex, origin.y), (origin.x - ex, origin.y),
+              (origin.x, origin.y + ey), (origin.x, origin.y - ey)]
+    best = None
+    for other in others:
+        try:
+            if not _pixie_has_solid_mesh(other):
+                continue
+            oo, oe = _pixie_actor_bounds(other)
+            start_z = oo.z + oe.z + 10.0
+            if start_z <= bottom + 2.0:
+                continue
+            # Buried means the solid reaches down to the actor's bottom and is not smaller than it: a floor is never
+            # «inside» the block standing on it, a cup on a table is not inside the table.
+            if oo.z - oe.z > origin.z:
+                continue   # the solid starts above the actor's centre: it is on top of / over it, not burying it
+            if extent.x * extent.y > oe.x * oe.y * 1.05:
+                continue
+            other_name = other.get_name()
+            tops = []
+            for px, py in points:
+                parts = _pixie_line_down(actor, px, py, start_z, bottom - 1.0)
+                if not parts or not parts[0] or parts[1] or parts[3] is None:
+                    continue
+                try:
+                    if parts[3].get_name() != other_name:
+                        continue
+                except Exception:
+                    continue
+                tops.append(float(parts[2].z))
+            if not tops:
+                continue
+            top = max(tops)
+            # More than half buried. A box at z=0 that straddles the floor (centre on its top) is the ordinary
+            # «lift onto the floor» case, not «inside the solid Floor» (live check on UE 5.9).
+            if top > origin.z + 1.0 and (best is None or top > best[1]):
+                best = (_safe_label(other) or other_name, top)
+        except Exception:
+            continue
+    return best
+
+def _pixie_orientation(actor):
+    """Where the actor's own up axis points, in words: rotation "0,90,0" is YAW (it turns a log around, it stays
+    standing) — the model said «лежат на боку» four times about upright logs (UE 5.9 run A2.2-A2.7)."""
+    try:
+        up = actor.get_actor_up_vector()
+    except Exception:
+        return ""
+    ax, ay, az = abs(up.x), abs(up.y), abs(up.z)
+    if az >= 0.9:
+        return "upright (its own up axis points up)" if up.z > 0 else "upside down (its own up axis points down)"
+    if az <= 0.35:
+        axis = "X" if ax >= ay else "Y"
+        return ("lying on its side: its own up axis points along world " + axis +
+                " (to stand it up again use rotation [0, yaw, 0])")
+    return "tilted (its own up axis is at %d degrees from vertical)" % int(round(math.degrees(math.acos(min(1.0, az)))))
+
 def _pixie_support_surface(actor, x, y, below_z, candidates=None):
-    # Top Z of the highest solid mesh surface under (x, y) at or below below_z (the template floor top is z=0).
+    # Top Z of the highest solid surface under (x, y) at or below below_z (the template floor top is z=0): the real
+    # collision first (a trace), the AABB rule below only when nothing with collision is under the point.
     # candidates: rows from _pixie_surface_candidates(actor); pass the same list to several probes to scan the level once.
+    _traced = _pixie_trace_support(actor, x, y, below_z)
+    if _traced is not None:
+        return _traced
     if candidates is None:
         candidates = _pixie_surface_candidates(actor)
     self_name = ""
@@ -643,6 +790,8 @@ def _get_blueprint_for_actor(actor):
         return None
 
 _PIXIE_MAX_SNAP_LIFT = 250.0
+# Out of a solid block the actor stands in: up to 6 m (the Third Person block is 2 m high, platforms up to ~5 m).
+_PIXIE_MAX_BURIED_LIFT = 600.0
 
 def _pixie_snap_to_surface(actor):
     # An actor whose bounds straddle a solid surface (a cube spawned at z=0 has its bottom 50 cm under the floor)
@@ -660,6 +809,18 @@ def _pixie_snap_to_surface(actor):
         return None, None
     bottom = origin.z - extent.z
     top = origin.z + extent.z
+    buried = _pixie_buried_in(actor, origin, extent)
+    if buried is not None:
+        # Inside a solid block (not just straddling a floor): stand it ON that block, where it can be seen.
+        lift = buried[1] - bottom
+        if lift > _PIXIE_MAX_BURIED_LIFT:
+            return None, {"inside": buried[0], "inside_top_z": round(buried[1], 2), "bottom_before": round(bottom, 2),
+                          "refused": ("the actor is INSIDE the solid «%s» (its top is %g cm higher), too deep to lift "
+                                      "it out automatically: it is NOT visible there — move it to a free spot with "
+                                      "ue_teleport_actor" % (buried[0], round(lift, 1)))}
+        return (unreal.Vector(cur.x, cur.y, cur.z + lift),
+                {"surface_z": round(buried[1], 2), "bottom_before": round(bottom, 2), "lifted_by": round(lift, 2),
+                 "was_inside": buried[0]})
     surface = _pixie_support_surface(actor, origin.x, origin.y, cur.z)
     if surface is None:
         return None, None

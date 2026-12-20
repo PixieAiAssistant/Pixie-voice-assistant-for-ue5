@@ -605,6 +605,14 @@ else:
                     to = str(op["to"])
                     outs = _mel_output_names(src)
                     if out_pin and out_pin not in outs:
+                        # «ScalarParameter.Scalar», «Constant.Value»: a node with ONE output takes any name for it;
+                        # otherwise match the name ignoring case/spaces (UE 5.9 run C2.4: 'Scalar' failed the batch).
+                        same = [o for o in outs if _mnorm(o) == _mnorm(out_pin)]
+                        if same:
+                            out_pin = same[0]
+                        elif len(outs) == 1:
+                            out_pin = outs[0]
+                    if out_pin and out_pin not in outs:
                         raise ValueError("op %d: node %s has no output '%s'. Real outputs: %s" % (i, _node_id(src), out_pin, ", ".join(o or "(default)" for o in outs)))
                     if to.lower().startswith("material."):
                         prop = getattr(unreal.MaterialProperty, _MAT_OUTPUTS[_mnorm(to.split(".", 1)[1])])
@@ -872,7 +880,61 @@ def ue_material_edit(args: dict) -> str:
         ops = [ops]
     if not isinstance(ops, list) or not ops:
         return "❌ ops is a JSON array of operations, for example " + _OPS_EXAMPLE
-    return _mrun(EDIT_SCRIPT, material_path=_s(args, "material_path"), ops_json=json.dumps(ops, ensure_ascii=False))
+    mpath = _s(args, "material_path")
+    ops = _resolve_old_refs(mpath, ops)
+    result = _mrun(EDIT_SCRIPT, material_path=mpath, ops_json=json.dumps(ops, ensure_ascii=False))
+    _remember_refs(mpath, result)
+    return result
+
+
+# ref → real node id of nodes made by earlier ue_material_edit calls, per material. The model names a node «tint» in
+# one call and connects «tint» in the next; the editor only knows MaterialExpressionVectorParameter_3, so the second
+# call failed with «unknown node 'tint'» (UE 5.9 run C2.5, F1.6).
+_REFS: dict[str, dict[str, str]] = {}
+
+
+def _ref_key(path: str) -> str:
+    return str(path or "").strip().split(".", 1)[0].lower()
+
+
+def _resolve_old_refs(path: str, ops: list) -> list:
+    known = _REFS.get(_ref_key(path))
+    if not known:
+        return ops
+    fresh = {str(op.get("ref")) for op in ops if isinstance(op, dict) and op.get("op") == "add_node" and op.get("ref")}
+    out = []
+    for op in ops:
+        if not isinstance(op, dict):
+            out.append(op)
+            continue
+        op = dict(op)
+        for key in ("from", "to", "node"):
+            if key not in op:
+                continue
+            text = str(op[key])
+            base, dot, pin = text.partition(".")
+            if base not in fresh and base in known:
+                op[key] = known[base] + dot + pin
+        out.append(op)
+    return out
+
+
+def _remember_refs(path: str, result: str) -> None:
+    text = str(result or "")
+    if text.lstrip().startswith("❌"):
+        return
+    start = text.find("{")
+    try:
+        data = json.loads(text[start:text.rfind("}") + 1]) if start != -1 else {}
+    except (json.JSONDecodeError, ValueError):
+        return
+    new = data.get("new_nodes") if isinstance(data, dict) else None
+    if not isinstance(new, dict):
+        return
+    table = _REFS.setdefault(_ref_key(path), {})
+    for ref, info in new.items():
+        if isinstance(info, dict) and info.get("id") and str(ref) != str(info["id"]):
+            table[str(ref)] = str(info["id"])
 
 
 @licensing.requires_pro("UE material tools")

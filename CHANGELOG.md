@@ -2,6 +2,30 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.9.3
+
+Fixes from a full live stress test on UE 5.9 (124 replies, half of them by voice): objects no longer vanish inside the map's blocks, «отмени» really takes things back, and Notepad tabs stay Pixie's own.
+
+* **Objects inside solid blocks are seen and fixed.** The Third Person map has solid blocks; something spawned or moved «in the middle» stood inside one, invisible, while every tool said «on the floor». Pixie now checks the real collision (line traces): a spot inside a solid puts the object on the block's top and says so. A spot deeper than 6 m is refused instead. `ue_get_actor_info` reports `inside_solid` with a warning, also for lights. Support under empty corners of quarter-cylinders and L-shapes is found by trace too, not by the bounding box.
+* **Standing or lying is reported.** After a rotation the result says whether the object stands upright, lies on its side or is upside down. Rotating no longer pushes an object into the floor.
+* **Placement arguments are checked.** `placement` without `relative_to` used to spawn every column in one spot. It now asks for the target, or uses the given location. `relative_to` without `placement` keeps the given location.
+* **Undo is honest.**
+  * Assigning a material is its own undo step.
+  * Undoing a changed variable default brings the old value back. Before, PixieBridge wrote the value after closing its undo step.
+  * The undo answer says what the scene is like now («the lamp is back», «gone again»), not just which actions ran.
+  * Undo no longer says «✅ Undid» when the editor refused.
+  * It names the new asset files (Input Actions, Blueprints, textures) that undo never deletes.
+* **Materials.** `/Engine/...` paths (BasicShapeMaterial and the rest) are no longer rewritten to `/Game/Engine/...`. A regenerated texture rebuilds the same material in place instead of deleting it, so floors no longer turn grey. Node refs from an earlier `ue_material_edit` call work in the next one. A single-output node accepts any output name (`Scalar`, `Value`).
+* **Blueprints.**
+  * `ue_bp_find_nodes` lists the properties of engine classes too (`max walk speed` → `MaxWalkSpeed` on `CharacterMovementComponent`), so sprint no longer takes 30 calls of guessing.
+  * `variable_get` / `variable_set` accept `name` as well as `variable`.
+  * A wire into a node removed in the same batch is no longer «protected».
+  * A Blueprint that does not compile is reported with ❌.
+* **Notepad (Windows 11).** When Notepad restores an old session, Pixie makes its own new tab (Ctrl+N) instead of typing into the restored document. After typing, Notepad renames the tab to the first line. Pixie keeps track of it, so «закрой блокнот» closes it instead of saying «already closed». An app that was already running is reported as brought to the front, not as newly opened.
+* **Promises without action.** When a reply promises an action («сейчас добавлю бег») but calls no tool, Pixie gets one reminder to do it or to say it cannot. Generated and imported textures are listed among the assets Pixie created.
+* **Apps opening in the browser:** checked again on 45 app names. Installed programs open as programs. Missing ones get «not installed, open the web version?» before any browser opens.
+* **Tests:** new `test_ue59_stress_run.py` (28 tests), 694 in total. Checked live on UE 5.9.0: burial detection, rotation, material undo, variable-default undo, `/Engine` paths and the sprint recipe.
+
 ## 1.9.2
 
 UE 5.9 no longer answers the first request with «UE5 not found»: Pixie turns Python Remote Execution on in the project by itself.

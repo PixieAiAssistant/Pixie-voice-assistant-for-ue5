@@ -140,7 +140,7 @@ def undo_last(redo: bool = False) -> str:
     if data.get("error"):
         return f"❌ Did not work: {data['error']}"
     done = set(data.get("done") or [])
-    labels = ", ".join(e.model_label for e in group)
+    labels = ", ".join(_result_label(e, redo) for e in group)
     if not done:
         top = data.get("top") or ""
         blocker = data.get("blocker") or top
@@ -157,17 +157,62 @@ def undo_last(redo: bool = False) -> str:
         if top and top not in titles:
             return (f"❌ Not undoing: after Pixie's action there was another edit in the editor («{blocker}»). "
                     "To avoid touching your work, undo by hand with Ctrl+Z or Edit → Undo History.")
-        # Unreal does not keep transactions without changes: so there was nothing to undo.
+        if top and top in titles:
+            # Pixie's own step is on top but the plugin refused to take it back: nothing changed. It used to fall
+            # through to «✅ Undid» (UE 5.9 run review of ue_undo.py).
+            return (f"❌ Undo did not work: the editor refused to take back «{top}», nothing was changed. Tell the user "
+                    "and do not say it is undone; Ctrl+Z in the editor is the manual way.")
+        # Unreal keeps no step for an edit that changed nothing: there was nothing to take back.
+        if redo:
+            journal.mark_redone(group)
+        else:
+            journal.mark_undone(group)
+        return (f"✅ Nothing to {'redo' if redo else 'undo'} in the editor: the last command ({labels}) left no step "
+                "in the edit history (it changed nothing). Say so plainly; do not claim anything was rolled back.")
     if redo:
         journal.mark_redone(group)
     else:
         journal.mark_undone(group)
     verb = "Redid" if redo else "Undid"
-    text = f"✅ {verb}: {labels} ({len(group)} action(s))"
+    text = f"✅ {verb} the last command. Result now: {labels} ({len(group)} action(s))"
     if deleted:
         text += (f". The asset(s) {', '.join(deleted)} deleted by that command are NOT restored (undo cannot bring "
                  "deleted assets back): say so — what referenced them now shows a default/empty slot.")
+    created = [] if redo else _created_in_turn(group[0].turn)
+    if created:
+        text += (f". NOT removed by undo: the new asset file(s) {', '.join(created)} made by that command stay in the "
+                 "project (undo never deletes files) — say so, and delete them with ue_delete_asset if the user wants "
+                 "everything gone.")
     return text
+
+
+def _result_label(entry, redo: bool) -> str:
+    """What the undo LEFT, in plain words: «Undid: spawned actor Table_Lamp, deleted actor BP_SmartLamp» was read
+    as «spawned the lamp and deleted the smart lamp» — the opposite of what happened (UE 5.9 run B1.12)."""
+    name = entry.target or "?"
+    if redo:
+        return f"{entry.model_label} done again"
+    if entry.category in ("act_new_actor", "act_copy"):
+        return f"«{name}» is gone again (its creation was undone)"
+    if entry.category == "act_delete":
+        return f"«{name}» is back (its deletion was undone)"
+    if entry.category == "act_set_material":
+        return f"«{name}» has its previous material again"
+    return f"{entry.model_label} taken back"
+
+
+def _created_in_turn(turn: int) -> list[str]:
+    """Asset files created by the command `turn` (Input Actions, Blueprints, materials, textures) — undo keeps them."""
+    from action_journal import CREATES_ASSET_TOOLS
+    names: list[str] = []
+    for entry in journal.turn_entries(turn):
+        if entry.state not in ("done", "undone"):
+            continue
+        # ue_input entries without an undo title are create_action / create_context (new .uasset files).
+        if entry.tool in CREATES_ASSET_TOOLS or (entry.tool == "ue_input" and entry.title is None):
+            if entry.target and entry.target not in names:
+                names.append(entry.target)
+    return names
 
 
 def _deleted_in_turn(turn: int) -> list[str]:

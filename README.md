@@ -166,6 +166,13 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 * **Codex CLI and Gemini CLI install and sign in inside the app** — just like Claude Code and OpenRouter: the home-screen button opens a setup page in the Pixie window, Pixie installs the CLI through npm (and portable Node.js by itself if it is missing) with live stages and a progress bar, then handles the ChatGPT / Google sign-in right there — no console, no download page.
 * **Same style, all 8 languages:** the setup page fits the window without scrolling and every text is localized.
 
+## What's new in 1.9.3
+
+* **Nothing hides inside the map's blocks:** a spot inside a solid block puts the object on top of it, and Pixie says so. Before, the object stood there invisible while Pixie said «on the floor».
+* **«Отмени» really takes it back:** material assignments and changed variable values are undone too. The answer says what the scene looks like now.
+* **Notepad tabs stay Pixie's own:** Pixie never types into a document Notepad restored, and it can close its tab after typing.
+* **Sprint and other movement settings** are found right away (`MaxWalkSpeed` on the character's movement), and `/Engine` materials work.
+
 ## What's new in 1.9.2
 
 * **No more «UE5 not found» on the first request:** Pixie turns Python Remote Execution (and the Python plugin) on in your project by itself. If the editor was already open, restart it once.

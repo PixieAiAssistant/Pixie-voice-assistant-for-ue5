@@ -10,6 +10,7 @@ say honestly what is still changed, and lets the model ask before it edits someo
 
 from __future__ import annotations
 
+import re
 import threading
 
 # tool -> argument names that hold the asset the tool CHANGES.
@@ -79,6 +80,14 @@ def note(tool: str, args: dict | None, result: str, entry_id: int | None = None)
                 _mark(_pkg(args.get("blueprint_path")), action, entry_id)
             elif action == "delete":
                 _forget(_pkg(args.get("blueprint_path")))
+            return
+        if tool in ("generate_texture", "ue_import", "generate_mesh", "generate_sound", "blender_run"):
+            # Imported files are new assets too: «убери всё» left T_Wood behind because the list did not name it
+            # (UE 5.9 run F2.5/F2.6).
+            for path in re.findall(r'"(?:asset|material)":\s*"(/Game/[^"]+)"', str(result or "")):
+                pkg = _pkg(path)
+                if pkg:
+                    _created.add(pkg)
             return
         if tool == "ue_delete_asset":
             raw = args.get("paths")

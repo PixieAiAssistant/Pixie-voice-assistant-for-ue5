@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "1.9.2"
+APP_VERSION = "1.9.3"
 
 
 # =========================================================================
@@ -651,11 +651,13 @@ def _note_transcripts(content, log: "_TranscriptLog") -> None:
         heard = getattr(content, "input_transcription", None)
         if heard is not None and getattr(heard, "text", None):
             REPLY.transcript(heard.text)
+            PROMISE_WATCH.user_spoke()
             log.add("user", heard.text)
             pixie_chat.note_user(heard.text)        # the chat window shows the voice conversation too
         said = getattr(content, "output_transcription", None)
         if said is not None and getattr(said, "text", None):
             log.add("pixie", said.text)
+            PROMISE_WATCH.pixie_said(said.text)
             pixie_chat.note_pixie(said.text)
     except Exception as exc:  # transcription is a diagnostic aid: never break the session over it
         logger.debug("transcription not read: %s", exc)
@@ -906,6 +908,9 @@ def type_text(text: str, window: str = "") -> str:
         time.sleep(0.05)
         _send_key_combo(['ctrl', 'v'])
         time.sleep(0.05)
+        if meta:
+            # Windows 11 Notepad renames an untitled tab after its first line: keep tracking it by the new name.
+            win_apps.note_own_tab_typed(fg["hwnd"])
         return f"✅ Text typed into the window «{fg['title']}»: {text[:50]}"
     except Exception as e:
         return f"❌ Typing error: {str(e)}"
@@ -1077,6 +1082,7 @@ import ue_undo
 import asset_ledger
 import turn_state
 import ue_python_guard
+from promise_watch import WATCH as PROMISE_WATCH
 import gdd
 from action_journal import journal
 from ue_bridge import UNDO_TITLE
@@ -2268,12 +2274,12 @@ def _build_router() -> ToolRouter:
         return result
     r.register("ue_load_level", _load_level)
     r.register("ue_teleport_actor", lambda a: ue_teleport_actor(a.get("identifier", ""), a.get("location", ""), a.get("rotation", ""),
-                                                                str(a.get("relative_to") or ""), str(a.get("placement") or "above"),
+                                                                str(a.get("relative_to") or ""), str(a.get("placement") or ""),
                                                                 a.get("gap")))
     r.register("ue_run_console", lambda a: ue_run_console(a.get("command", "")))
     r.register("ue_spawn_actor", lambda a: ue_spawn_actor(a.get("class_path", ""), a.get("location", ""),
                                                          a.get("rotation", ""), a.get("label", ""),
-                                                         str(a.get("relative_to") or ""), str(a.get("placement") or "above"),
+                                                         str(a.get("relative_to") or ""), str(a.get("placement") or ""),
                                                          a.get("gap")))
     r.register("ue_add_brush", lambda a: ue_add_brush(a.get("shape", "box"), a.get("location", ""), a.get("rotation", ""),
                                                      a.get("brush_type", "additive"), a.get("params", ""), a.get("label", "")))
@@ -2373,6 +2379,7 @@ async def background_notifier(session, stop_event):
             text = ("\n".join(items) + "\n[System event, not the user speaking: tell the user this result now in one or "
                     "two short spoken sentences — what changed and what they should do next. Do not call tools for it.]")
             try:
+                PROMISE_WATCH.system_turn()
                 await session.send_client_content(
                     turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
                 print(f"\n[Background]: {items[0][:200]}")
@@ -2396,6 +2403,7 @@ async def typed_chat_sender(session, stop_event):
             for i, text in enumerate(items):
                 try:
                     REPLY.typed()               # a typed message is a new request (undo group, action guard)
+                    PROMISE_WATCH.user_spoke()
                     await session.send_client_content(
                         turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
                     logger.info("Typed chat message sent: %s", text[:300])
@@ -2638,7 +2646,16 @@ def _build_system_instruction() -> str:
         "     that the key is bound and add the logic (enhanced_input node + the function) or say it is not added yet —\n"
         "     never 'сделала, бег на шифте' when only the key exists. Setting MaxWalkSpeed (or any value) WITHOUT the\n"
         "     key's event in the graph makes the character ALWAYS fast — that is not «бег на шифт»: say so, or wire it\n"
-        "     (Started → set 800, Completed → set the old value). 'Стрельба / рывок / взмах' needs logic too (and an\n"
+        "     (Started → set 800, Completed → set the old value). The recipe in ONE ue_bp_graph_edit: an enhanced_input\n"
+        "     node for the action, a variable_get CharacterMovement (the character's component), and two ops\n"
+        "     {op: add_node, kind: variable_set, variable: MaxWalkSpeed, target_class: CharacterMovementComponent}, Target from\n"
+        "     CharacterMovement (ue_bp_find_nodes 'max walk speed' lists such properties of other classes).\n"
+        "     CROUCH: the Third Person template has CanCrouch OFF on the character (CharacterMovement → Nav Movement →\n"
+        "     Can Crouch): Crouch/UnCrouch nodes do nothing until it is on — turn it on too, or say so.\n"
+        "   - WHERE AN OBJECT REALLY IS: when a spawn/move result says was_inside / inside_solid / visibility_warning,\n"
+        "     the object was (or is) INSIDE another mesh — say so, never 'стоит на полу'. «orientation» tells whether it\n"
+        "     stands or lies: rotation [0, 90, 0] is a turn around the vertical (it still stands), not lying on its side.\n"
+        "   - 'Стрельба / рывок / взмах' needs logic too (and an\n"
         "     animation for a swing): name what exists and what does not. To remove an Input Action you added to a graph,\n"
         "     remove its node first (ue_delete_asset refuses an asset a Blueprint uses).\n"
         "   - TIME AND DATE are never guessed: call current_time and say its answer.\n"
@@ -3182,6 +3199,11 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         REPLY.turn_complete()
                         transcript_log.flush()
                         pixie_chat.end_turn()
+                        _nudge = PROMISE_WATCH.turn_complete()
+                        if _nudge:
+                            logger.info("Promise without action: nudging the model")
+                            asyncio.create_task(session.send_client_content(
+                                turns=types.Content(role="user", parts=[types.Part(text=_nudge)]), turn_complete=True))
 
                     if response.server_content and response.server_content.model_turn:
                         _PLAYBACK_STATE["generating"] = not getattr(response.server_content, "turn_complete", False)
@@ -3192,6 +3214,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                                 audio_queue.put_nowait(part.inline_data.data)
                     
                     if response.tool_call:
+                        PROMISE_WATCH.tool_called()
                         # IMPORTANT (fix for the endless tool_call loop):
                         # Previously every tool call was answered with
                         # session.send_client_content(turns=[Content(role="user", parts=[Part.from_function_response(...)])]).

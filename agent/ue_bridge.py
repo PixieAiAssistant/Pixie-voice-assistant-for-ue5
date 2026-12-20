@@ -643,13 +643,38 @@ else:
         "bottom_z": _bottom,
         "properties": props,
     }
-    if _support is not None:
+    _buried = None
+    try:
+        # Meshes and lights: a lamp inside a block lights nothing (UE 5.9 run A2.1: the «campfire» light was in it).
+        _is_light = False
+        try:
+            _is_light = bool(list(actor.get_components_by_class(unreal.LightComponent)))
+        except Exception:
+            _is_light = False
+        if _bottom is not None and (_pixie_has_solid_mesh(actor) or _is_light):
+            _buried = _pixie_buried_in(actor)
+    except Exception:
+        _buried = None
+    if _buried is not None:
+        # The floor under a solid block is not where the actor «stands»: it is hidden inside the block.
+        info["inside_solid"] = {"actor": _buried[0], "its_top_z": round(_buried[1], 2)}
+        info["visibility_warning"] = ("this actor is INSIDE the solid «%s» (its top is at z=%g): it is NOT visible "
+                                      "and does not stand on the floor. Say so and move it to a free spot "
+                                      "(ue_teleport_actor) or onto that object (z=%g)."
+                                      % (_buried[0], round(_buried[1], 2), round(_buried[1], 2)))
+    elif _support is not None:
         info["support_z"] = round(_support, 2)
         info["gap_to_surface"] = _gap
         if _gap is not None and _gap > 5.0:
             info["floating_above_surface"] = _gap
         elif _gap is not None and _gap < -5.0:
             info["sunk_into_surface"] = round(-_gap, 2)
+    try:
+        _orient = _pixie_orientation(actor)
+        if _orient and _pixie_has_solid_mesh(actor):
+            info["orientation"] = _orient
+    except Exception:
+        pass
     if _transform_wanted:
         info["note"] = ("location, rotation and scale are not actor properties: they are the top-level fields of "
                         "this reply (always returned). Asked as: "
