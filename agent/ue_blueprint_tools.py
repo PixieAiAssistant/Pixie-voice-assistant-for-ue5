@@ -1116,6 +1116,85 @@ def normalize_ops(ops: list) -> list:
     return out
 
 
+def _spawn_transform_pins(op: dict) -> dict:
+    """Move location/rotation/scale given on a spawn_actor op (top-level or pins) into a MakeTransform pin set.
+
+    Live UE 5.8 run: the model asked for pins {"SpawnTransform.Location": [x,y,z]} and the plugin refused
+    (there is no SpawnTransform.Location pin: SpawnTransform is a Transform struct). Turning those values into
+    KismetMathLibrary.MakeTransform right here makes the common SpawnActor request work on the first try.
+    """
+    pins = dict(op.get("pins") or {}) if isinstance(op.get("pins"), dict) else {}
+    tf: dict[str, Any] = {}
+    for key in list(pins):
+        low = str(key).strip().lower().replace(" ", "").replace("_", "")
+        value = pins[key]
+        if low in ("spawntransform.location", "spawnlocation", "location", "spawntransformlocation"):
+            tf["Location"] = value
+            pins.pop(key)
+        elif low in ("spawntransform.rotation", "spawnrotation", "rotation", "rotator", "spawntransformrotation"):
+            tf["Rotation"] = value
+            pins.pop(key)
+        elif low in ("spawntransform.scale", "spawnscale", "scale", "transformscale", "spawntransformscale"):
+            tf["Scale"] = value
+            pins.pop(key)
+        elif low == "spawntransform":
+            if isinstance(value, dict):
+                for sub_key, sub_val in value.items():
+                    sub = str(sub_key).strip().lower()
+                    if sub in ("location", "rotation", "scale"):
+                        tf[sub.capitalize()] = sub_val
+                pins.pop(key)
+            elif isinstance(value, (list, tuple)) or (isinstance(value, str) and value.strip()):
+                tf["Location"] = value
+                pins.pop(key)
+    for src, dst in (("location", "Location"), ("spawn_location", "Location"), ("spawnlocation", "Location"),
+                     ("rotation", "Rotation"), ("rotator", "Rotation"), ("spawn_rotation", "Rotation"),
+                     ("scale", "Scale"), ("spawn_scale", "Scale")):
+        if src in op:
+            tf[dst] = op.pop(src)
+    if pins:
+        op["pins"] = pins
+    else:
+        op.pop("pins", None)
+    return tf
+
+
+def expand_spawn_actor_ops(ops: list) -> list:
+    """Inserts KismetMathLibrary.MakeTransform (wired to SpawnTransform) when a spawn_actor op carries location/rotation."""
+    if not isinstance(ops, list):
+        return ops
+    refs = {str(op.get("ref") or "") for op in ops if isinstance(op, dict)}
+    explicit = set()
+    for op in ops:
+        if isinstance(op, dict) and _norm(op.get("op")) in ("connect", "link", "wire"):
+            target = str(op.get("to") or "")
+            if target.lower().endswith(".spawntransform") and "." in target:
+                explicit.add(target.rsplit(".", 1)[0].lower())
+    out: list = []
+    for op in ops:
+        if not (isinstance(op, dict) and _norm(op.get("kind")) == "spawnactor"):
+            out.append(op)
+            continue
+        spawn = dict(op)
+        ref = str(spawn.get("ref") or "").strip()
+        if not ref or ref.lower() in explicit:
+            out.append(spawn)
+            continue
+        tf = _spawn_transform_pins(spawn)
+        if not tf:
+            out.append(spawn)
+            continue
+        tf_ref, n = f"pixie_tf_{ref}", 2
+        while tf_ref in refs:
+            tf_ref, n = f"pixie_tf_{ref}_{n}", n + 1
+        refs.add(tf_ref)
+        out.append(spawn)
+        out.append({"op": "add_node", "ref": tf_ref, "kind": "call_function",
+                    "function": "KismetMathLibrary.MakeTransform", "pins": tf})
+        out.append({"op": "connect", "from": f"{tf_ref}.ReturnValue", "to": f"{ref}.SpawnTransform"})
+    return out
+
+
 @licensing.requires_pro("UE Blueprint tools")
 def ue_bp_graph_edit(args: dict) -> str:
     if err := _require_bp(args):
@@ -1132,6 +1211,7 @@ def ue_bp_graph_edit(args: dict) -> str:
     if not isinstance(ops, list) or not ops:
         return f"❌ ops must be a JSON array of operations. Example: {_OPS_EXAMPLE}"
     ops = normalize_ops(ops)
+    ops = expand_spawn_actor_ops(ops)
     for index, op in enumerate(ops):
         if isinstance(op, dict) and _norm(op.get("kind")) in _ENHANCED_INPUT_KINDS and not str(op.get("action") or "").strip():
             return (f"❌ op #{index}: an enhanced_input node needs \"action\" = the Input Action path, e.g. "
@@ -1414,9 +1494,12 @@ def build_declarations(types: Any) -> list:
                 "custom_event{name, params:[{name,type}]} | component_event{component, event} | variable_get/variable_set{variable} "
                 "(variable_set: the value INPUT pin is named after the variable, e.g. 'set.Score'; Output_Get is its output) | "
                 "branch | sequence | cast{class} | macro{macro} | self | make_struct/break_struct{struct} | input_key{key} | "
-                "enhanced_input{action:'/Game/.../IA_Name'} | spawn_actor{class} | call_dispatcher/bind_dispatcher{dispatcher} | "
+                "enhanced_input{action:'/Game/.../IA_Name'} | spawn_actor{class, location?, rotation?} | call_dispatcher/bind_dispatcher{dispatcher} | "
                 "comment{text, nodes:[refs]}; "
                 "optional pins:{PinName: value}, pos:[x,y].\n"
+                "spawn_actor: SpawnTransform is a Transform struct, not a Vector — there is NO SpawnTransform.Location pin. "
+                "Pass location:[x,y,z] / rotation:[pitch,yaw,roll] right on the spawn_actor op (Pixie adds "
+                "KismetMathLibrary.MakeTransform and wires it), or connect MakeTransform.ReturnValue to sp.SpawnTransform.\n"
                 "connect {from:'ref.Pin', to:'ref.Pin'} (exec: then→execute; Branch outputs: then/else), "
                 "disconnect {pin} or {from,to}, set_pin {pin:'ref.Pin', value}, remove_node {node}, move_node {node,pos}, set_comment {node,text}.\n"
                 "Address existing nodes by id from ue_bp_graph_read. On an error the whole batch is rolled back: fix the reported operation and send the batch again. "
@@ -1498,6 +1581,10 @@ STRICT WORKFLOW for everything else — never skip a step, never act from memory
       Events that already exist are reused automatically (BeginPlay, Tick...) and their existing logic is kept
       (Pixie inserts a Sequence). Math: KismetMathLibrary.Add_DoubleDouble / Subtract_DoubleDouble / Multiply_DoubleDouble /
       Divide_DoubleDouble / GreaterEqual_DoubleDouble / FMax / FClamp (pins A, B / Value, Min, Max; result ReturnValue).
+      SpawnActor: SpawnTransform is a Transform struct, not a Vector — SpawnActor has NO SpawnTransform.Location pin.
+      Put the spot right on the spawn_actor op: {"op":"add_node","ref":"sp","kind":"spawn_actor","class":"/Game/.../BP_Cube",
+      "location":[1790,1740,400],"rotation":[0,0,0]} (Pixie inserts KismetMathLibrary.MakeTransform and wires it), or build
+      KismetMathLibrary.MakeTransform yourself and connect its ReturnValue to sp.SpawnTransform.
    d. The batch is atomic. If it fails, NOTHING was changed (the error says "rolled back"): read the error and the
       real alternatives it lists, fix only that op and resend the whole batch — at most twice, then explain the
       problem to the user (or delegate it, see CLAUDE below). If the error says "ROLLBACK FAILED", call ue_bp_graph_read first.

@@ -21,6 +21,7 @@ TMP_ROOT = Path(tempfile.mkdtemp(prefix="pixie_tests_"))
 atexit.register(shutil.rmtree, TMP_ROOT, ignore_errors=True)
 
 os.environ.pop("GEMINI_API_KEY", None)
+os.environ["PIXIE_MEMORY_DIR"] = str(TMP_ROOT / "memory")
 
 import config_loader  # noqa: E402
 

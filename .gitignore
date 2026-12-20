@@ -52,6 +52,7 @@ agent/ue_temp_scripts/
 #   openrouter_models.json — OpenRouter model/price cache
 agent/pixie_mcp_console.json
 agent/openrouter_models.json
+agent/memory/
 
 # Temporary staging folder for VPS deploys (deploy/remote_apply.sh).
 deploy/_upload/

@@ -15,14 +15,26 @@ INLINE_LIMIT = 12000      # ~3k tokens: documents this size are better kept in t
 CHUNK = 900
 _TEXT: str = ""
 _CHUNKS: list[tuple[str, str]] = []   # (section heading, text)
+_CACHE: dict = {"path": "", "mtime_ns": 0, "size": 0}
 
 
 def load(candidates: list[str]) -> str:
-    """Reads the first existing file (pdf/txt/md). Returns the text or ''."""
+    """Reads the first existing file (pdf/txt/md). Returns the text or ''.
+
+    A large PDF is parsed once: a reconnect or a second call with the SAME file (path, mtime and size) reuses the
+    text and chunks already in memory. Pixie reconnects on GoAway; parsing a big GDD again delayed every reconnect.
+    """
     global _TEXT, _CHUNKS
     for name in candidates:
         if not name or not os.path.exists(name):
             continue
+        try:
+            stat = os.stat(name)
+        except OSError:
+            continue
+        if (_TEXT and _CACHE.get("path") == os.path.abspath(name)
+                and _CACHE.get("mtime_ns") == stat.st_mtime_ns and _CACHE.get("size") == stat.st_size):
+            return _TEXT
         try:
             if name.lower().endswith(".pdf"):
                 from pypdf import PdfReader
@@ -35,6 +47,7 @@ def load(candidates: list[str]) -> str:
         if text.strip():
             _TEXT = text.strip()
             _CHUNKS = _split(_TEXT)
+            _CACHE.update(path=os.path.abspath(name), mtime_ns=stat.st_mtime_ns, size=stat.st_size)
             return _TEXT
     return ""
 

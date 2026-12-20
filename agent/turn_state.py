@@ -43,6 +43,7 @@ READ_ONLY_TOOLS = frozenset({
     "ue_api_lookup", "ue_library_search", "ue_library_load_snippet", "ue_library_reindex", "current_time",
     "gdd_search", "background_tasks", "ue_compile_blueprint", "focus_window", "see_screen",
     "ue_output_log", "ue_project_files", "ue_viewport",
+    "memory_search", "memory_recent", "memory_recall", "memory_remember", "memory_forget",
 })
 _NOT_A_FAILURE = re.compile(r"^\s*⚠️\s*DUPLICATE (SKIPPED|MERGED)")
 

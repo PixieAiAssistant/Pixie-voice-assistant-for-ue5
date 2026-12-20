@@ -2,6 +2,21 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.9.4
+
+Fixes from the UE 5.8 checklist, Pixie's two-level memory and GDD improvements.
+
+* **SpawnActor in Blueprints works on the first try.** The SpawnActor node's `SpawnTransform` is a Transform struct, not a Vector — there is no `SpawnTransform.Location` pin. `ue_bp_graph_edit` now accepts `location`/`rotation` right on the `spawn_actor` op (and converts mistaken `SpawnTransform.Location` pins): Pixie inserts `KismetMathLibrary.MakeTransform` and wires it to `SpawnTransform`. Prompt and tool docs explain this too.
+* **Writing a new note in Notepad is reliable.** When Notepad already has the user's document (including an unsaved `*Без имени` tab), `open_app('Notepad')` makes Pixie's own clean tab/window and never adopts a dirty or bare-titled tab; tab tracking follows the rename after the first line, and the prompt tells Pixie to write only through `open_app` + `type_text`.
+* **«Открой все блокноты с рабочего стола» opens the notes, not a blank Notepad.** `open_app` gained `files=[...]` and direct document paths: `manage_file action=list path=Desktop` → one `open_app(files=[...])` opens every `.txt`/`.md` note. Bare file names are found in Desktop/Documents/Downloads, and the opened user documents are never marked as Pixie's tabs.
+* **Memory for Pixie (no extra model calls):**
+  * **Long-term memory** — every conversation line, reply and tool call/result is copied in the background to `memory/long_term.jsonl` (8 MB cap by default, oldest records are dropped first). Pixie searches it on demand with `memory_search` / `memory_recent` and says a short «сейчас вспомню» first.
+  * **Short-term memory** — notes for the current session (`memory_remember`, `memory_recall`, `memory_forget`) keep exact wording/numbers for rephrasing, writing or forwarding.
+  * Settings: `memory_enabled`, `memory_long_term`, `memory_short_term`, `memory_max_mb`.
+* **GDD:** long documents were already kept out of the prompt (outline + opening + `gdd_search`); the parsed text is now cached by path/mtime/size, so reconnects do not re-parse a big PDF.
+* **Rephrasing:** a prompt rule now tells Pixie to keep every fact, name, number and the original meaning when retelling/rephrasing text.
+* **Tests:** new `test_ue58_fixes_194.py` (12), `test_pixie_memory_194.py` (6), `test_gdd_memory_wiring_194.py` (6); checked live on UE 5.8.4 (SpawnActor graph compile, Notepad tabs, document opening, memory and GDD search).
+
 ## 1.9.3
 
 Fixes from a full live stress test on UE 5.9 (124 replies, half of them by voice): objects no longer vanish inside the map's blocks, «отмени» really takes things back, and Notepad tabs stay Pixie's own.

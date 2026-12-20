@@ -154,6 +154,14 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Codex to model a wooden barrel in Blender and bring it into the level."
 > "Make a coin pickup sound."
 
+## What's new in 1.9.4
+
+* **SpawnActor with coordinates works immediately:** `ue_bp_graph_edit` builds `MakeTransform → SpawnTransform` for you (`location`/`rotation` on the `spawn_actor` op), no more «SpawnTransform.Location» pin error.
+* **Notepad writing is reliable:** Pixie always gets its own clean tab even when your Notepad has an unsaved document, and «открой все блокноты с рабочего стола» opens the actual `.txt`/`.md` notes through `open_app(files=[...])`.
+* **Pixie remembers:** long-term memory records conversations and actions in the background (8 MB cap, oldest dropped first, searchable on demand with «сейчас вспомню»), plus short-term session notes for «запомни это» / exact rephrasing.
+* **GDD:** long documents use outline + `gdd_search`, and the parsed text is cached between reconnects.
+
+
 ## What's new in 1.9.0
 
 * **The second brain makes game assets:** seamless textures with normal and roughness maps, 20 game sounds, models from your own Blender, all imported into the project with the right settings — free, no keys. Google pictures are an opt-in switch on the home screen.

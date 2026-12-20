@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "1.9.3"
+APP_VERSION = "1.9.4"
 
 
 # =========================================================================
@@ -643,6 +643,10 @@ class _TranscriptLog:
             text = " ".join("".join(parts).split())
             if text:
                 logger.info("%s: %s", who, text[:600])
+                try:
+                    pixie_memory.record("user" if who == "User said" else "pixie", text)
+                except Exception:
+                    pass
             parts.clear()
 
 
@@ -1084,6 +1088,7 @@ import turn_state
 import ue_python_guard
 from promise_watch import WATCH as PROMISE_WATCH
 import gdd
+import pixie_memory
 from action_journal import journal
 from ue_bridge import UNDO_TITLE
 import audio_control
@@ -1583,21 +1588,33 @@ tools_list = [
         types.FunctionDeclaration(
             name="open_app",
             description=(
-                "Open an INSTALLED program (desktop version): finds it like the Start menu does (also Microsoft Store "
-                "apps, desktop shortcuts and programs registered in the registry App Paths, e.g. Chrome/Edge/VLC), "
-                "launches the desktop .exe, waits for its window and makes it active. Use for ANY "
-                "'открой <программу>' request — Discord, Telegram, Steam and its games, Блокнот/Notepad, Калькулятор, "
-                "Unreal (focuses the open editor or starts it with the user's project), Photoshop. It also opens FOLDERS "
-                "in File Explorer: 'Загрузки', 'Документы', 'Рабочий стол', a drive ('диск E') or a folder path — "
+                "Open an INSTALLED program, a FOLDER, or the user's DOCUMENTS. "
+                "Programs: finds it like the Start menu does (also Microsoft Store apps, desktop shortcuts and "
+                "programs registered in the registry App Paths, e.g. Chrome/Edge/VLC), launches the desktop .exe, waits "
+                "for its window and makes it active. Use for ANY 'открой <программу>' request — Discord, Telegram, "
+                "Steam and its games, Блокнот/Notepad, Калькулятор, Unreal, Photoshop. "
+                "Folders: 'Загрузки', 'Документы', 'Рабочий стол', a drive ('диск E') or a folder path — "
                 "'открой папку X' is open_app, never manage_file list. "
+                "Documents: pass files=[...] (or name as a file path, e.g. 'Desktop/план.txt') to open the user's "
+                "notes/documents in their programs. 'открой все блокноты/заметки с рабочего стола' → manage_file "
+                "action=list path=Desktop, then open_app(files=[all .txt/.md notes]) — open_app(name='Notepad') alone "
+                "opens an EMPTY Notepad, not the user's files. "
                 "Pass the program's real name, preferably as it is spelled by its maker ('Discord', 'Telegram', 'Notepad'). "
                 "If it says the program is not installed, tell the user and ASK before opening a web version. Never "
                 "substitute a website or the browser for a desktop program on your own; a 'web' request uses open_url."
             ),
             parameters=types.Schema(
                 type="OBJECT",
-                properties={"name": types.Schema(type="STRING", description="Program name, e.g. 'Discord'")},
-                required=["name"],
+                properties={
+                    "name": types.Schema(type="STRING",
+                                         description="Program name ('Discord'), folder, or a document path. "
+                                                     "Optional when files is given."),
+                    "files": types.Schema(
+                        type="ARRAY", items=types.Schema(type="STRING"),
+                        description="Documents to open (full paths or names/relative paths like 'Desktop/note.txt'). "
+                                    "Use this for 'открой все блокноты/заметки/документы с рабочего стола'."),
+                },
+                required=[],
             ),
         ),
         types.FunctionDeclaration(
@@ -2132,6 +2149,41 @@ tools_list = [
         ),
         types.FunctionDeclaration(name="manage_file", description="Read, write, rename, delete, create or list files and folders on disk (UTF-8). action: write (create/overwrite a FILE with content; parent folders are created), mkdir (create a FOLDER — write on a folder path would make a 0-byte file), read, list (folder listing), rename (rename a file or folder to new_path — the old name disappears), delete (move a file or folder to the Recycle Bin; whole drives, the profile and Desktop/Documents/Downloads themselves are refused; ask the user first before deleting a folder). path may be absolute, start with ~ or %USERPROFILE% (e.g. ~/Downloads/plan.txt), or be relative to the user's profile folder (Downloads/plan.txt, Desktop/notes.txt) — the exact folders are in the WINDOWS SECTION below. Use it for ALL text files (never cmd echo for Cyrillic). Never fake a rename by writing the old file again.", parameters=types.Schema(type="OBJECT", properties={"action": types.Schema(type="STRING", description="write | mkdir | read | list | rename | delete"), "path": types.Schema(type="STRING", description="File or folder path (absolute, ~/..., %USERPROFILE%/..., or Downloads/plan.txt)"), "content": types.Schema(type="STRING", description="Only for write: the file content (UTF-8)"), "new_path": types.Schema(type="STRING", description="Only for action=rename: new_path — the new name or path (a bare name stays in the same folder)")}, required=["action", "path"])),
         types.FunctionDeclaration(name="current_time", description="The current local time, date and weekday of this PC. Call it for ANY question about the time or date ('который час', 'какое сегодня число') — never guess.", parameters=types.Schema(type="OBJECT", properties={})),
+        types.FunctionDeclaration(
+            name="memory_search",
+            description="Search Pixie's long-term memory of past conversations, user requests, replies and actions (including earlier sessions). Call it when the user refers to something from before ('в прошлый раз', 'как мы делали', 'ты помнишь') — say a short «сейчас вспомню» first and answer from its result. Returns matching dated records.",
+            parameters=types.Schema(type="OBJECT", properties={
+                "query": types.Schema(type="STRING", description="Words/topic to find, e.g. 'SpawnActor куб' or 'настройка проекта'"),
+                "limit": types.Schema(type="INTEGER", description="Matches to return (default 5, max 10)"),
+            }, required=["query"]),
+        ),
+        types.FunctionDeclaration(
+            name="memory_recent",
+            description="The latest records of Pixie's long-term memory (newest first): useful for 'что мы делали в прошлый раз / вчера' when there is no specific topic to search.",
+            parameters=types.Schema(type="OBJECT", properties={
+                "limit": types.Schema(type="INTEGER", description="Records to return (default 10, max 10)"),
+            }),
+        ),
+        types.FunctionDeclaration(
+            name="memory_remember",
+            description="Save a SHORT-TERM note for this session when the user explicitly asks to remember something for later ('запомни, что…', 'запомни это для…', 'keep in mind…'). Store their exact wording, names and numbers. Before rephrasing/writing/forwarding what was remembered, call memory_recall.",
+            parameters=types.Schema(type="OBJECT", properties={
+                "text": types.Schema(type="STRING", description="The exact fact/instruction to keep for this session"),
+            }, required=["text"]),
+        ),
+        types.FunctionDeclaration(
+            name="memory_recall",
+            description="Return all short-term notes saved in this session (memory_remember). Call it before rephrasing, writing down, forwarding or acting on something the user asked to remember.",
+            parameters=types.Schema(type="OBJECT", properties={}),
+        ),
+        types.FunctionDeclaration(
+            name="memory_forget",
+            description="Forget short-term notes of this session: text removes matching notes, empty text clears them all (when the user says 'забудь' / 'не держи это в памяти').",
+            parameters=types.Schema(type="OBJECT", properties={
+                "text": types.Schema(type="STRING", description="Optional: part of the note to forget; empty = all notes"),
+            }),
+        ),
+
         types.FunctionDeclaration(name="execute_terminal_command", description="Run a command in the Windows system terminal (cmd). Quick CLI commands (dir, echo, git status, python -c) return their output (OEM code page output is decoded automatically). For GUI apps and long CLI tasks it starts them and returns after 5 s without blocking you: a long task keeps running as a background command and its output arrives as a note when it ends. For creating/reading text files use manage_file (cmd echo/PowerShell redirects write cp866 and break Cyrillic); in PowerShell scripts use -Encoding utf8.", parameters=types.Schema(type="OBJECT", properties={"command": types.Schema(type="STRING", description="Command to run in cmd.exe (shell). Give the full path if needed.")}, required=["command"])),
         *ue_blueprint_tools.build_declarations(types),
         *ue_material_tools.build_declarations(types),
@@ -2218,7 +2270,7 @@ def _build_router() -> ToolRouter:
     # Windows (quick, run on the loop like before)
     r.register("focus_window", lambda a: focus_window(a.get("title_part", a.get("window_class", ""))), inline)
     r.register("type_text", lambda a: type_text(str(a.get("text", "")), str(a.get("window", ""))), inline)
-    r.register("open_app", lambda a: win_apps.open_app(a.get("name", "")))
+    r.register("open_app", lambda a: win_apps.open_app(a.get("name", ""), a.get("files")))
     # In a thread, not inline: the start page of an installed program's web version launches the program (open_app
     # waits up to 12 s for its window and may scan the installed apps).
     r.register("open_url", lambda a: win_apps.open_url(a.get("url", ""), _truthy(a.get("web_version", False))))
@@ -2235,6 +2287,11 @@ def _build_router() -> ToolRouter:
     r.register("current_time", lambda a: current_time(), inline)
     r.register("execute_terminal_command", lambda a: execute_terminal_command(str(a.get("command", ""))))
     r.register("gdd_search", lambda a: gdd.search(a.get("query", ""), _i(a.get("limit"), 3)), inline)
+    r.register("memory_search", lambda a: pixie_memory.search(a.get("query", ""), _i(a.get("limit"), 5)))
+    r.register("memory_recent", lambda a: pixie_memory.recent(_i(a.get("limit"), 10)))
+    r.register("memory_remember", lambda a: pixie_memory.remember(a.get("text", "")), inline)
+    r.register("memory_recall", lambda a: pixie_memory.recall(), inline)
+    r.register("memory_forget", lambda a: pixie_memory.forget(a.get("text", "")), inline)
     # Unreal (blocking calls through the bridge: run in worker threads)
     r.register("ue_list_actors", lambda a: ue_list_actors(a.get("query", ""), a.get("class_filter", ""), _i(a.get("limit"), 40),
                                                           a.get("created_by_pixie", False))
@@ -2407,6 +2464,10 @@ async def typed_chat_sender(session, stop_event):
                     await session.send_client_content(
                         turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
                     logger.info("Typed chat message sent: %s", text[:300])
+                    try:
+                        pixie_memory.record("user", text)
+                    except Exception:
+                        pass
                 except Exception as exc:
                     pixie_chat.requeue(items[i:])
                     logger.warning("Could not send a typed chat message: %s", exc)
@@ -2500,6 +2561,8 @@ def _build_system_instruction() -> str:
         "You are a full-featured voice assistant for Windows. You can perform ANY action on the PC:\n"
         "- OPEN A PROGRAM → `open_app` ('открой дискорд' → open_app name='Discord'). It launches the installed DESKTOP version (Start menu, desktop shortcut and the registry App Paths, so Chrome/Edge/VLC and other apps without a Start-menu entry are found too) and makes its window active.\n"
         "  Never open a program through the browser, a web search or `execute_terminal_command`. If open_app says it is not installed, say so and ask whether to open the web version (then `open_url`). A web version is a separate, explicit choice — never a silent fallback for 'открой <программу>'.\n"
+        "- OPEN THE USER'S DOCUMENTS: 'открой все блокноты / заметки / документы с рабочего стола' means their FILES, not a blank Notepad. Call `manage_file` action=list path=Desktop, pick the text documents (.txt, .md, .log, .ini, .csv…) and call `open_app` ONCE with files=[their paths] (names like 'Desktop/note.txt' or full paths both work; a single file: open_app name='Desktop/note.txt'). `open_app(name='Notepad')` alone opens an EMPTY Notepad — never say 'открыла заметки' after that. If the folder has no such files, say so. A folder itself is still open_app(name='Desktop').\n"
+
         "- OPEN A WEBSITE → `open_url` (default browser, new tab): 'открой телеграм веб' → https://web.telegram.org, 'найди на ютубе X' → https://www.youtube.com/results?search_query=X.\n"
         "  Never open sites by focusing a browser and typing the address with hotkeys, never press Win+D or minimize windows for this.\n"
         "- File operations via `manage_file` (create/read/list files and folders).\n"
@@ -2510,6 +2573,8 @@ def _build_system_instruction() -> str:
         "- Window switching via `focus_window` (find a window by part of its title and bring it to focus).\n"
         "- Windows: `window_control` — minimize, close_active (the foreground window), close_by_name ('notepad', 'Calculator' — works without focus, the most reliable way to close an app), show_desktop.\n"
         "  close_by_name closes politely like the X button (a window YOU opened is closed alone). '⚠️ Still open' means the program asks whether to save: ask the user; 'закрой без сохранения' / 'не сохраняй' → close_by_name with force=true (for your own Notepad tab it answers «Не сохранять» for that tab only; other programs are stopped). Never use force on your own. Windows 11 Notepad opens your new document as a TAB next to the user's own documents: type only with window='Notepad'/'Блокнот' (Pixie checks that its own tab is active) and never close the whole Notepad window. 'закрой всё, что мы открывали' → ONE call window_control action=close_opened (it closes exactly what YOU opened, your own Notepad tab only, and Steam if you started it) and then say what its result lists as closed and as still open — never 'всё закрыто' while something is listed as open. A window that 'runs as administrator' (Task Manager) cannot be closed by you: say so; never call close_by_name on a browser (chrome, msedge, firefox, yandex, opera) after open_url — the user has their own tabs there: say the website was opened in their browser tab and they can close that tab themselves (only close the browser itself if the user explicitly asks to close the browser).\n"
+        "- WRITING A NEW TEXT IN NOTEPAD: first call `open_app` name='Notepad' (or 'Блокнот') — it makes Pixie's OWN clean tab/window even when Notepad already has the user's document with unsaved changes; then `type_text` with window='Notepad'/'Блокнот'. Never press Ctrl+N or focus_window yourself before writing, and never type into the user's existing tab — if type_text says the own tab is not active, call open_app again and continue there.\n"
+
         "- FILE PATHS: never invent a user name like C:\\Users\\username. Use the exact folders from WINDOWS SYSTEM below, "
         "~ or %USERPROFILE%, or a path relative to the profile like Downloads/plan.txt (manage_file resolves it).\n"
         "- TEXT FILES: create/read them with `manage_file` (UTF-8). Do not use cmd echo or PowerShell > redirects for Cyrillic "
@@ -2830,6 +2895,16 @@ SYSTEM_INSTRUCTION += (
     "repeat or summarize the interrupted answer and do NOT apologize at length. Reply with at most one "
     "or two words (e.g. 'Ок.' / 'Слушаю.') and wait for the next command. If the stop word is followed "
     "by a new request in the same phrase, drop the old topic and just do the new request."
+)
+
+SYSTEM_INSTRUCTION += pixie_memory.MEMORY_PROMPT
+SYSTEM_INSTRUCTION += (
+    "\n\n--- RETOLD / REPHRASED TEXT ---\n"
+    "When the user asks to retell, rephrase, rewrite, shorten or «переформулируй» text (their own words, a dictated "
+    "note, a remembered instruction or a file), keep EVERY fact, name, number, order and the original intent — change "
+    "only the wording/style, never add or drop points. If the text was dictated earlier or saved with "
+    "memory_remember, call `memory_recall` first; if it is in a file, read it with `manage_file`; if it is only on "
+    "screen, read the visible text carefully — then write the result from the real source, not from a vague memory.\n"
 )
 
 # ---------- THREADS ----------
@@ -3252,6 +3327,10 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                             finally:
                                 _PLAYBACK_STATE["tool_busy"] = max(0, _PLAYBACK_STATE.get("tool_busy", 1) - 1)
                             REPLY.tool_finished(call.name, str(result))
+                            try:
+                                pixie_memory.record_tool(call.name, dict(call.args or {}), result)
+                            except Exception:
+                                pass
                             result = str(result) + REPLY.failure_reminder(call.name)
                             print(f"[Result]: {result}\n")
                             logger.info("Tool %s result: %s", call.name, result)
@@ -3417,6 +3496,12 @@ async def main():
     print(f"{ASSISTANT_NAME} – UE {UE_VERSION} Full Control [Blueprint + Camera + Content]")
     print("="*50)
 
+    try:
+        pixie_memory.configure(APP_CONFIG)
+        pixie_memory.record("session", f"Session started: UE {UE_VERSION}, project {APP_CONFIG.get('ue_project_path', '')}, "
+                                       f"language {APP_CONFIG.get('language', '')}")
+    except Exception as exc:
+        logger.warning("Memory setup skipped: %s", exc)
     minimize_our_console()
     try:
         print(f"[System]: Display: {win_display.screen_summary()} ({win_display.dpi_awareness_name()} process)")

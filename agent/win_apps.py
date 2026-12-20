@@ -266,14 +266,32 @@ def _is_untitled(title: str) -> bool:
     return any(_doc_part(title).startswith(word) for word in _UNTITLED)
 
 
-def _ensure_fresh_notepad_tab(hwnd, title: str) -> str:
+def _title_dirty(title: str) -> bool:
+    """True for a tab with unsaved changes («*Без имени — Блокнот», «● notes.txt»)."""
+    return str(title or "").lstrip().startswith(("*", "●", "•"))
+
+
+def _is_program_only_title(title: str) -> bool:
+    """'Блокнот' / 'Notepad' alone is the window while Notepad is still loading — not a real tab name."""
+    doc = _norm(_doc_part(title))
+    return doc in ("notepad", "блокнот", "notepad11", "блокнот11")
+
+
+def _is_notepad_target(app: dict | None = None, name: str = "") -> bool:
+    target = str((app or {}).get("target") or "").lower().rsplit("\\", 1)[-1]
+    if target in ("notepad.exe", "notepad"):
+        return True
+    return _norm(name) in {_norm(v) for v in ("notepad", "блокнот")}
+
+
+def _ensure_fresh_notepad_tab(hwnd, title: str, force_new: bool = False) -> str:
     """Title of Pixie's OWN new empty tab in this Notepad window, or '' when none could be made.
-    UE 5.9 run E1.2: Notepad was not running, the new process restored the previous session, and the window was
-    caught while its title was still the bare «Блокнот»; a moment later the restored document «*UE5 not found…» was
-    the active (and only) tab. Pixie reported «a new TAB» that never existed, then could neither type nor close.
-    Wait until the title settles; if the active tab is not a fresh untitled one, make one with Ctrl+N (new tab)."""
+    UE 5.9 run E1.2 and UE 5.8 run (1.9.2): Notepad restores the user's tabs and renames an untitled tab after the
+    first line; the window was caught while its title was still bare «Блокнот», and Pixie reported «a new TAB» that
+    never existed. A user's tab with unsaved changes («*Без имени», «*file.txt») is NEVER adopted: a dirty or
+    existing tab gets a real Ctrl+N tab, and its settled title is returned for tracking."""
     last, settled = title, time.monotonic()
-    deadline = time.monotonic() + 2.0
+    deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:
         time.sleep(0.15)
         if not _window_alive(hwnd):
@@ -281,16 +299,29 @@ def _ensure_fresh_notepad_tab(hwnd, title: str) -> str:
         now = _title(hwnd)
         if now != last:
             last, settled = now, time.monotonic()
-        elif time.monotonic() - settled >= 0.6:
+        elif time.monotonic() - settled >= 0.6 and not _is_program_only_title(last):
             break
-    if _is_untitled(last):
+    clean_untitled = _is_untitled(last) and not _title_dirty(last) and not _is_program_only_title(last)
+    if clean_untitled:
         return last
     if not force_foreground(hwnd):
         return ""
-    before = _tab_key(_title(hwnd))
-    _tap("ctrl", "n")
-    if _wait_title(hwnd, lambda t: _tab_key(t) != before and _is_untitled(t), 2.0) and _window_alive(hwnd):
-        return _title(hwnd)
+    for _ in range(2):
+        before_title = _title(hwnd)
+        before = _tab_key(before_title)
+        before_dirty = _title_dirty(before_title)
+        _tap("ctrl", "n")
+        # A dirty «*Без имени» and the fresh «Без имени» have the same key (the unsaved mark is ignored): when the
+        # old tab was dirty, the clean untitled tab IS the new one even though the key did not change.
+        if _wait_title(hwnd, lambda t: (_is_untitled(t) and not _title_dirty(t)
+                                        and not _is_program_only_title(t)
+                                        and (_tab_key(t) != before or before_dirty)), 2.2) and _window_alive(hwnd):
+            current = _title(hwnd)
+            if _is_untitled(current) and not _title_dirty(current) and not _is_program_only_title(current):
+                return current
+        time.sleep(0.2)
+    if clean_untitled:
+        return last
     return ""
 
 
@@ -1294,7 +1325,103 @@ def _folder_target(name: str) -> tuple[str, str] | None:
     return None
 
 
-def open_app(name: str) -> str:
+def _document_target(name: str) -> str:
+    """An existing document named by the user: a path, or a bare file name inside Desktop/Documents/Downloads."""
+    raw = str(name or "").strip().strip('"').strip("'")
+    if not raw or len(raw) > 500:
+        return ""
+    direct = resolve_file_path(raw)
+    if direct and os.path.isfile(direct):
+        return direct
+    if os.path.isdir(direct):
+        return ""
+    base = os.path.basename(raw.replace("/", os.sep).rstrip("\\/"))
+    if not base or "." not in base:
+        return ""
+    for root in _user_folder_roots():
+        candidate = os.path.join(root, base)
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
+def _open_documents(items: list[str]) -> str:
+    """Opens the user's documents (all .txt/.md notes on the Desktop and so on) in their default programs.
+
+    The model called open_app('Notepad') after listing the Desktop, which opened an EMPTY Notepad instead of the
+    notes (UE 5.8 live run, 1.9.3). Existing documents are the user's files: they are not marked as Pixie's tabs and
+    close_opened leaves them open.
+    """
+    paths: list[str] = []
+    missing: list[str] = []
+    for item in items:
+        text = str(item or "").strip().strip('"').strip("'")
+        if not text:
+            continue
+        found = _document_target(text)
+        if not found and os.path.isfile(text):
+            found = os.path.abspath(text)
+        if found:
+            if found not in paths:
+                paths.append(found)
+        else:
+            missing.append(text)
+    if not paths:
+        return ("❌ No such document(s): " + ", ".join(f"«{m}»" for m in missing[:6]) +
+                ". List the folder with manage_file action=list first (for example path=Desktop), or give full paths.")
+    opened: list[str] = []
+    errors: list[str] = []
+    for path in paths:
+        try:
+            if os.path.isdir(path):
+                subprocess.Popen(["explorer.exe", path], creationflags=subprocess.CREATE_NO_WINDOW)
+            else:
+                os.startfile(path)  # noqa: S606 — the user's own document in its default program
+            opened.append(path)
+        except OSError as exc:
+            errors.append(f"{os.path.basename(path)}: {exc}")
+        time.sleep(0.25)
+    target_title = ""
+    if opened:
+        last = os.path.basename(opened[-1])
+        stem = os.path.splitext(last)[0].lower()
+        wanted = {last.lower(), stem}
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            for hwnd, title in top_windows():
+                low = title.lower()
+                if any(w and w in low for w in wanted):
+                    if force_foreground(hwnd):
+                        target_title = title
+                    break
+            if target_title:
+                break
+            time.sleep(0.2)
+    names = ", ".join(f"«{os.path.basename(p)}»" for p in opened[:12])
+    more = f" and {len(opened) - 12} more" if len(opened) > 12 else ""
+    msg = f"✅ Opened {len(opened)} document(s): {names}{more}."
+    if target_title:
+        msg += f" Active window «{target_title}»."
+    if missing:
+        msg += " ⚠️ Not found: " + ", ".join(f"«{m}»" for m in missing[:5]) + "."
+    if errors:
+        msg += " ⚠️ Could not open: " + "; ".join(errors[:4]) + "."
+    return msg
+
+
+def open_app(name: str, files: list[str] | str | None = None) -> str:
+    name = (name or "").strip()
+    items: list[str] = []
+    if isinstance(files, str):
+        items = [part.strip() for part in files.splitlines() if part.strip()]
+    elif isinstance(files, (list, tuple)):
+        items = [str(part) for part in files if str(part or "").strip()]
+    if not items and name:
+        doc = _document_target(name)
+        if doc:
+            items, name = [doc], ""
+    if items:
+        return _open_documents(items)
     name = (name or "").strip()
     if not name:
         return "❌ Give the program name."
@@ -1370,6 +1497,7 @@ def _start_and_wait(app: dict, name: str) -> str | None:
         _launch(app)
     except Exception as exc:
         return f"❌ Could not start «{app['name']}»: {exc}"
+    fresh_ready = False
     if app.get("protocol"):
         # steam://rungameid/...: os.startfile only asks the launcher; the Steam client window used to count as
         # "the game opened" (UE 5.7 run). Wait for a window that is not the launcher's own.
@@ -1386,23 +1514,36 @@ def _start_and_wait(app: dict, name: str) -> str | None:
                     "may be updating it, waiting for a login or showing a dialog). Do not say the game is running: "
                     "tell the user to check the launcher window.")
     else:
-        hit = _wait_window(before, app["name"], before_titles=before_titles, fg_before=fg_before)
+        is_note = _is_notepad_target(app, name)
+        hit = _wait_window(before, app["name"], timeout=4.0 if is_note else 12.0,
+                           before_titles=before_titles, fg_before=fg_before)
         if hit and _is_shell_error(hit[0]):
             user32.PostMessageW(hit[0], WM_CLOSE, 0, 0)
             return None
+        if not hit and is_note:
+            # Notepad was already running in front of the user's unsaved document: launching it only re-activated
+            # that window (1.9.2 bug: open_app said «started, window has not appeared yet» and typing went to the
+            # user's tab or was refused). Use that window and make Pixie's OWN new tab (Ctrl+N) in it.
+            notes = [(h, t) for h, t in top_windows() if _exe_stem_of(h) == "notepad"]
+            if notes:
+                hwnd = next((h for h, _t in notes if user32.GetForegroundWindow() == h), notes[0][0])
+                fresh = _ensure_fresh_notepad_tab(hwnd, _title(hwnd), force_new=True)
+                if fresh:
+                    hit = (hwnd, fresh)
+                    fresh_ready = True
     if not hit:
         return (f"✅ «{app['name']}» started, but its window has not appeared yet (the program may still be loading "
                 "or went to the tray). Call focus_window before typing.")
     hwnd, title = hit
     fresh_note = ""
-    if _exe_stem_of(hwnd) == "notepad":
-        fresh = _ensure_fresh_notepad_tab(hwnd, title)
+    if _exe_stem_of(hwnd) == "notepad" and not fresh_ready:
+        fresh = _ensure_fresh_notepad_tab(hwnd, title, force_new=hwnd in before)
         if fresh:
             title = fresh
         else:
             fresh_note = (" WARNING: the active tab of this Notepad window is a document Windows restored from an "
-                          "earlier session, and Pixie could not make its own new tab: do NOT type there; tell the "
-                          "user, or try open_app again.")
+                          "earlier session (or has the user's unsaved changes), and Pixie could not make its own new "
+                          "tab: do NOT type there; tell the user, or try open_app again.")
     _remember_window(app["name"], hwnd, title)
     _remember_window(name, hwnd, title)
     meta = _note_opened(hwnd, title if not fresh_note else "", app["name"], reused=hwnd in before)

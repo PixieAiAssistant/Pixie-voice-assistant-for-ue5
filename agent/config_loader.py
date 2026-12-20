@@ -122,6 +122,12 @@ DEFAULTS: dict[str, Any] = {
     "ue_version": "",
 
     "gdd_path": "./gdd.pdf",
+    # Pixie's memory (pixie_memory.py): long-term history is recorded in the background and searched on demand;
+    # short notes live only for the current session. No model calls are spent on recording.
+    "memory_enabled": True,
+    "memory_long_term": True,
+    "memory_short_term": True,
+    "memory_max_mb": 8.0,
     "license_key": "",
     "license_auto_check": True,
     "audio_input_device": None,
