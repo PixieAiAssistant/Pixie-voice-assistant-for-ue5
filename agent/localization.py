@@ -4036,3 +4036,26 @@ for _lang_code, _label in {
 }.items():
     UI_LOCALIZATION.setdefault(_lang_code, {})["image_gen_label"] = _label
 del _lang_code, _label
+
+
+# Home screen: Pixie switched Python Remote Execution on in the project by itself (ue_versions.ensure_remote_execution).
+for _lang_code, _texts in {
+    "en": {"ue_remote_exec_enabled": "✅ Python Remote Execution turned on in {project} automatically. If Unreal Editor is open, restart it once.",
+           "ue_remote_exec_failed": "Could not turn on Python Remote Execution: {error}. Enable it in Edit → Project Settings → Plugins → Python and restart the editor."},
+    "ru": {"ue_remote_exec_enabled": "✅ Python Remote Execution включён в {project} автоматически. Если Unreal Editor открыт, перезапустите его один раз.",
+           "ue_remote_exec_failed": "Не удалось включить Python Remote Execution: {error}. Включите его в Edit → Project Settings → Plugins → Python и перезапустите редактор."},
+    "uk": {"ue_remote_exec_enabled": "✅ Python Remote Execution увімкнено в {project} автоматично. Якщо Unreal Editor відкритий, перезапустіть його один раз.",
+           "ue_remote_exec_failed": "Не вдалося увімкнути Python Remote Execution: {error}. Увімкніть його в Edit → Project Settings → Plugins → Python і перезапустіть редактор."},
+    "es": {"ue_remote_exec_enabled": "✅ Python Remote Execution activado en {project} automáticamente. Si Unreal Editor está abierto, reinícialo una vez.",
+           "ue_remote_exec_failed": "No se pudo activar Python Remote Execution: {error}. Actívalo en Edit → Project Settings → Plugins → Python y reinicia el editor."},
+    "zh": {"ue_remote_exec_enabled": "✅ 已在 {project} 中自动开启 Python Remote Execution。如果 Unreal Editor 已打开，请重启一次。",
+           "ue_remote_exec_failed": "无法开启 Python Remote Execution：{error}。请在 Edit → Project Settings → Plugins → Python 中开启并重启编辑器。"},
+    "hi": {"ue_remote_exec_enabled": "✅ {project} में Python Remote Execution अपने-आप चालू हो गया। अगर Unreal Editor खुला है, तो उसे एक बार रीस्टार्ट करें।",
+           "ue_remote_exec_failed": "Python Remote Execution चालू नहीं हो सका: {error}। Edit → Project Settings → Plugins → Python में चालू करें और एडिटर रीस्टार्ट करें।"},
+    "fr": {"ue_remote_exec_enabled": "✅ Python Remote Execution activé automatiquement dans {project}. Si Unreal Editor est ouvert, redémarrez-le une fois.",
+           "ue_remote_exec_failed": "Impossible d'activer Python Remote Execution : {error}. Activez-le dans Edit → Project Settings → Plugins → Python et redémarrez l'éditeur."},
+    "de": {"ue_remote_exec_enabled": "✅ Python Remote Execution in {project} automatisch eingeschaltet. Wenn Unreal Editor offen ist, starte ihn einmal neu.",
+           "ue_remote_exec_failed": "Python Remote Execution konnte nicht eingeschaltet werden: {error}. Schalte es unter Edit → Project Settings → Plugins → Python ein und starte den Editor neu."},
+}.items():
+    UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
+del _lang_code, _texts

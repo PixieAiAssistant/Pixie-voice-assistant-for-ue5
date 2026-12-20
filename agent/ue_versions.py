@@ -350,8 +350,137 @@ def find_uproject(project_path: str | os.PathLike | None) -> Path | None:
         return path if path.is_file() else None
     if path.is_dir():
         projects = sorted(path.glob("*.uproject"))
-        return projects[0] if projects else None
+        if projects:
+            return projects[0]
+        # The folder ABOVE the project is a common pick (D:/Projects with D:/Projects/MyGame/MyGame.uproject inside):
+        # it used to give "no project", so nothing was installed or enabled and Unreal stayed unreachable.
+        # One level down, and only when exactly one project is there (several would be a guess).
+        try:
+            nested = sorted(p for sub in path.iterdir() if sub.is_dir() and not sub.name.startswith(".")
+                            for p in sub.glob("*.uproject"))
+        except OSError:
+            return None
+        return nested[0] if len(nested) == 1 else None
     return None
+
+
+# ---------------------------------------------------------------------------
+# Python Remote Execution: the channel every ue_* tool uses. Off by default in every engine
+# (UPythonScriptPluginSettings::bRemoteExecution = false, PythonScriptPlugin is not EnabledByDefault), so a fresh
+# project answered the very first request with "UE5 not found". Pixie switches both on in the project by itself.
+# ---------------------------------------------------------------------------
+
+PYTHON_PLUGIN = "PythonScriptPlugin"
+PYTHON_SETTINGS_SECTION = "/Script/PythonScriptPlugin.PythonScriptPluginSettings"
+
+
+def set_ini_key(path: Path, section: str, key: str, value: str) -> bool:
+    """Sets one key in one section of an Unreal .ini, leaving every other line byte-for-byte. True if the file
+    changed. Raises OSError when the file cannot be written (read-only under source control)."""
+    text = path.read_text(encoding="utf-8-sig") if path.is_file() else ""
+    header = f"[{section}]"
+    entry = f"{key}={value}"
+    out: list[str] = []
+    in_section = found_section = written = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if in_section and not written:
+                out.append(entry)
+                written = True
+            in_section = stripped == header
+            found_section = found_section or in_section
+            out.append(line)
+            continue
+        if in_section and stripped.split("=", 1)[0].strip() == key:
+            if not written:
+                out.append(entry)
+                written = True
+            continue
+        out.append(line)
+    if in_section and not written:
+        out.append(entry)
+        written = True
+    if not found_section:
+        if out and out[-1].strip():
+            out.append("")
+        out += [header, entry]
+    new = "\n".join(out) + "\n"
+    if new.replace("\r\n", "\n") == text.replace("\r\n", "\n"):
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(new, encoding="utf-8")
+    return True
+
+
+def _remote_execution_in_ini(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    section = ""
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    on = False
+    for line in lines:
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            section = s[1:-1]
+        elif section == PYTHON_SETTINGS_SECTION and s.split("=", 1)[0].strip() == "bRemoteExecution":
+            on = s.split("=", 1)[-1].strip().lower() in ("true", "1")
+    return on
+
+
+def _enable_python_plugin(uproject: Path) -> bool:
+    """Lists PythonScriptPlugin as enabled in the .uproject. True if the file changed."""
+    raw = uproject.read_text(encoding="utf-8-sig")
+    data = json.loads(raw)
+    plugins = data.setdefault("Plugins", [])
+    if not isinstance(plugins, list):
+        return False
+    for entry in plugins:
+        if isinstance(entry, dict) and str(entry.get("Name", "")).lower() == PYTHON_PLUGIN.lower():
+            if entry.get("Enabled") is True:
+                return False
+            entry["Enabled"] = True
+            break
+    else:
+        plugins.append({"Name": PYTHON_PLUGIN, "Enabled": True})
+    tmp = uproject.with_name(uproject.name + ".pixie-tmp")
+    tmp.write_text(json.dumps(data, indent="\t", ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, uproject)
+    return True
+
+
+def ensure_remote_execution(project_path: str | os.PathLike | None) -> tuple[str, str]:
+    """Makes sure the project has Python and Remote Execution on. Returns (code, detail):
+    enabled_now — Pixie just switched something on: an editor that is already open needs one restart;
+    on — already on; no_project; error — could not write (detail says why)."""
+    uproject = find_uproject(project_path)
+    if uproject is None:
+        return "no_project", ""
+    changed = []
+    try:
+        if _enable_python_plugin(uproject):
+            changed.append(f"{PYTHON_PLUGIN} enabled in {uproject.name}")
+    except (OSError, ValueError) as exc:
+        return "error", f"{uproject.name}: {exc}"
+    ini = uproject.parent / "Config" / "DefaultEngine.ini"
+    # A per-user override (Saved/Config/WindowsEditor/Engine.ini) wins over DefaultEngine.ini: fix it as well if
+    # it turns Remote Execution off.
+    override = uproject.parent / "Saved" / "Config" / "WindowsEditor" / "Engine.ini"
+    try:
+        if set_ini_key(ini, PYTHON_SETTINGS_SECTION, "bRemoteExecution", "True"):
+            changed.append("Remote Execution turned on in Config/DefaultEngine.ini")
+        if override.is_file() and PYTHON_SETTINGS_SECTION in override.read_text(encoding="utf-8-sig", errors="replace") \
+                and not _remote_execution_in_ini(override):
+            if set_ini_key(override, PYTHON_SETTINGS_SECTION, "bRemoteExecution", "True"):
+                changed.append("Remote Execution turned on in Saved/Config/WindowsEditor/Engine.ini")
+    except (OSError, UnicodeDecodeError) as exc:
+        return "error", f"{ini}: {exc}"
+    if changed:
+        return "enabled_now", "; ".join(changed)
+    return "on", ""
 
 
 def project_engine_version(uproject: Path | None) -> str:
@@ -622,6 +751,9 @@ class EnsureResult:
     code: str            # installed_now | up_to_date | no_project | needs_build | no_package | version_mismatch | locked | error
     state: PluginState
     detail: str = ""
+    # ensure_remote_execution(): "enabled_now" (restart an open editor once) | "on" | "error" | "" (not checked)
+    remote_exec: str = ""
+    remote_exec_detail: str = ""
 
     @property
     def ok(self) -> bool:
@@ -629,11 +761,22 @@ class EnsureResult:
 
 
 def ensure_plugin(project_path: str | os.PathLike | None, version: str, install=None) -> EnsureResult:
-    """Makes sure the project has the PixieBridge built for `version`, installing/updating it if needed.
+    """Makes sure the project has the PixieBridge built for `version`, installing/updating it if needed, and that
+    Python Remote Execution (the channel every ue_* tool uses) is on in the project.
 
     Never installs a plugin built for one engine version into a project of another version (UE would
     ask to rebuild the module and fail without a compiler): that is reported as version_mismatch.
     """
+    result = _ensure_plugin(project_path, version, install)
+    if result.code != "no_project":
+        try:
+            result.remote_exec, result.remote_exec_detail = ensure_remote_execution(project_path)
+        except Exception as exc:  # never let the settings step break the plugin install
+            result.remote_exec, result.remote_exec_detail = "error", str(exc)
+    return result
+
+
+def _ensure_plugin(project_path: str | os.PathLike | None, version: str, install=None) -> EnsureResult:
     state = plugin_state(project_path, version)
     if state.code == "no_project":
         return EnsureResult("no_project", state)

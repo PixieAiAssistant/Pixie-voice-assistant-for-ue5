@@ -154,7 +154,11 @@ def _pick_node(nodes: list[dict[str, Any]]) -> dict[str, Any]:
         cfg = load_config()
     except Exception:
         return nodes[0]
-    wanted = _norm_path(cfg.get("ue_project_path"))
+    try:
+        up = ue_versions.find_uproject(cfg.get("ue_project_path"))
+    except Exception:
+        up = None
+    wanted = _norm_path(up.parent) if up else _norm_path(cfg.get("ue_project_path"))
     if wanted.lower().endswith(".uproject"):
         wanted = os.path.dirname(wanted)
     if wanted:
@@ -166,6 +170,38 @@ def _pick_node(nodes: list[dict[str, Any]]) -> dict[str, Any]:
         if ue_versions.major_minor(str(node.get("engine_version", ""))) == version:
             return node
     return nodes[0]
+
+
+_NOT_FOUND = ("UE5 not found: Unreal Editor is not running (closed or crashed), or Python Remote Execution is off "
+              "(Edit → Project Settings → Plugins → Python → Enable Remote Execution).")
+
+
+def not_found_message() -> str:
+    """No editor answered discovery. Remote Execution is off in every new project (UE 5.9 included), and that used to
+    be the whole answer the user got on the first request. Now Pixie switches it on in the project from its settings
+    and says exactly what is left to do. Every variant starts with "UE5 not found" (tool_router's UE-down marker)."""
+    try:
+        from config_loader import load_config
+        project = load_config().get("ue_project_path")
+        code, detail = ue_versions.ensure_remote_execution(project)
+        up = ue_versions.find_uproject(project)
+    except Exception:
+        return _NOT_FOUND
+    name = up.stem if up else ""
+    if code == "enabled_now":
+        return (f"UE5 not found: Python Remote Execution was OFF in the project «{name}», so Unreal could not answer. "
+                f"Pixie has just turned it on ({detail}). The user must restart Unreal Editor ONCE (close it and open "
+                "the project again), then repeat the request. Tell the user exactly this.")
+    if code == "on":
+        return (f"UE5 not found: Unreal Editor with the project «{name}» did not answer. Remote Execution is on in the "
+                "project settings. Either the editor is closed or still loading, or it was opened before Remote "
+                "Execution was turned on: then the user must restart the editor once.")
+    if code == "error":
+        return (f"UE5 not found, and Pixie could not turn Python Remote Execution on in the project «{name}» ({detail}). "
+                "Ask the user to enable it: Edit → Project Settings → Plugins → Python → Enable Remote Execution, "
+                "then restart the editor.")
+    return (_NOT_FOUND + " The UE project folder is not set in Pixie's settings (or has no .uproject), so Pixie "
+            "could not turn Remote Execution on by itself.")
 
 
 class UEBridge:
@@ -196,10 +232,7 @@ class UEBridge:
 
         if not nodes:
             remote.stop()
-            raise RuntimeError(
-                "UE5 not found: Unreal Editor is not running (closed or crashed), or Python Remote Execution is off "
-                "(Edit → Project Settings → Plugins → Python → Enable Remote Execution)."
-            )
+            raise RuntimeError(not_found_message())
 
         node_id = _pick_node(nodes)["node_id"]
         last_error: Exception | None = None

@@ -448,6 +448,12 @@ class Dashboard(ctk.CTk):
         else:
             lines.append(_loc("ue_install_failed", self._lang, error=result.detail))
             retry = True
+        if result.remote_exec == "enabled_now":
+            lines.append(_loc("ue_remote_exec_enabled", self._lang, project=name))
+        elif result.remote_exec == "error":
+            lines.append(_loc("ue_remote_exec_failed", self._lang, error=result.remote_exec_detail[:200]))
+            if color == theme.COLOR_SUCCESS:
+                color = theme.COLOR_TEXT_DIM
         if note:
             lines.append(note)
         self.ue_status_label.configure(text=theme.clean_label("\n".join(lines)), text_color=color)

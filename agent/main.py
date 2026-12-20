@@ -3327,6 +3327,13 @@ def _auto_install_plugin() -> str:
         return ""
     res = ue_versions.ensure_plugin(project, UE_VERSION)
     print(f"[System]: PixieBridge: {res.code}" + (f" ({res.detail})" if res.detail else ""))
+    if res.remote_exec:
+        print(f"[System]: Python Remote Execution: {res.remote_exec}"
+              + (f" ({res.remote_exec_detail})" if res.remote_exec_detail else ""))
+    if res.remote_exec == "enabled_now":
+        return ("PIXIE JUST TURNED ON PYTHON REMOTE EXECUTION in the UE project (it was off, so Unreal could not be "
+                "reached). If the Unreal editor is open now, the user must restart it ONCE before any Unreal action "
+                "works: say this once, in one short sentence, when they first ask for something in Unreal.")
     if res.code == "installed_now":
         return ("PIXIEBRIDGE WAS JUST INSTALLED into the project. If the Unreal editor is open, Blueprint graph tools "
                 "work after the user restarts the editor once: tell them this once when they first ask for Blueprint logic.")

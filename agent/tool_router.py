@@ -112,7 +112,7 @@ class ToolRouter:
         if time.monotonic() - since >= UE_DOWN_WINDOW:
             self._ue_down = None
             return None
-        return ("❌ Unreal Editor is not reachable right now (it was closed or crashed seconds ago), so nothing was run. "
+        return ("❌ Unreal Editor is not reachable right now (the reason is in Details), so nothing was run. "
                 "Tell the user ONCE, in one short sentence, and do not retry or repeat your previous answer until they "
                 "say the editor is open again. Details: " + text[:200])
 
