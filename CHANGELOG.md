@@ -2,6 +2,15 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.9.2
+
+UE 5.9 no longer answers the first request with «UE5 not found»: Pixie turns Python Remote Execution on in the project by itself.
+
+* **Python Remote Execution is switched on automatically.** Every new Unreal project has it off (`bRemoteExecution=false`, and the Python plugin is not on by default), and Pixie only used to show where the checkbox is. Now, when Pixie sets up the project (on start, when the project or version changes, and when the editor does not answer), it enables `PythonScriptPlugin` in the `.uproject` and `bRemoteExecution=True` in `Config/DefaultEngine.ini`. A per-user override that turns it off is fixed too. Every other line of those files is left unchanged. An editor that is already open needs one restart, and Pixie says so on the home screen and in its answer.
+* **The project folder can be the one above the project.** A project path like `D:/Projects` with `D:/Projects/MyGame/MyGame.uproject` inside used to count as «no project», so PixieBridge and the Unreal MCP server were silently never set up. Pixie now looks one folder down when exactly one project is there.
+* **Clearer «Unreal not reachable» answers.** The message says what Pixie did and what is left (restart the editor once, or open it). It no longer claims the editor «closed or crashed» when it did not.
+* **Tests:** new `test_remote_execution_setup.py` (10 tests). Checked live on UE 5.9.0: the editor is found, PixieBridge loads, and the Unreal MCP server answers.
+
 ## 1.9.1
 
 Codex CLI and Gemini CLI now install and sign in right inside the Pixie window, the same way as Claude Code and OpenRouter.

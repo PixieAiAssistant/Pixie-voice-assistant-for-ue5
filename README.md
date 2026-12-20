@@ -166,6 +166,11 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 * **Codex CLI and Gemini CLI install and sign in inside the app** — just like Claude Code and OpenRouter: the home-screen button opens a setup page in the Pixie window, Pixie installs the CLI through npm (and portable Node.js by itself if it is missing) with live stages and a progress bar, then handles the ChatGPT / Google sign-in right there — no console, no download page.
 * **Same style, all 8 languages:** the setup page fits the window without scrolling and every text is localized.
 
+## What's new in 1.9.2
+
+* **No more «UE5 not found» on the first request:** Pixie turns Python Remote Execution (and the Python plugin) on in your project by itself. If the editor was already open, restart it once.
+* **Project folder one level up works:** pointing Pixie at the folder that contains your project folder now finds the `.uproject`, so PixieBridge and the UE 5.9 MCP server are set up as expected.
+
 ## What's new in 1.8.6
 
 * **Pixie closes only what it opened:** a program that was already running and was only brought to the front (like your Unreal Editor) stays open on «закрой всё, что мы открывали».
