@@ -298,7 +298,9 @@ class SetupPageSourceTest(unittest.TestCase):
     def test_back_and_done_restore_the_home_screen(self):
         # Both used to call _close_setup_page: the page was destroyed and the home cards never came
         # back, so the window stayed empty. They must call _close_setup (close + repack the home).
-        self.assertEqual(self.shell.count("on_back=self._close_setup,"), 2)
+        # Three pages now: Claude, OpenRouter and Codex/Gemini CLI (cli_setup.py).
+        self.assertEqual(self.shell.count("on_back=self._close_setup,"), 3)
+        self.assertIn("cli_setup.CliSetupPage", self.shell)
         self.assertNotIn("on_back=self._close_setup_page", self.shell)
 
     def test_no_dropdown_taller_than_the_window(self):
