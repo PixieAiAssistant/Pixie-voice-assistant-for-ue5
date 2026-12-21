@@ -4180,3 +4180,54 @@ for _lang_code, _texts in {
 }.items():
     UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
 del _lang_code, _texts
+
+
+# 1.9.7: the compact second-brain card on the home screen and the OpenRouter model chosen there (not on the
+# connection page any more).
+_HOME_197: dict[str, dict[str, str]] = {
+    "en": {"image_gen_short": "Pictures from a description (Google, paid)",
+           "brain_model_openrouter_need_key": "Connect the key first"},
+    "ru": {"image_gen_short": "Картинки по описанию (Google, платно)",
+           "brain_model_openrouter_need_key": "Сначала подключите ключ"},
+    "uk": {"image_gen_short": "Картинки за описом (Google, платно)",
+           "brain_model_openrouter_need_key": "Спершу підключіть ключ"},
+    "es": {"image_gen_short": "Imágenes a partir de una descripción (Google, de pago)",
+           "brain_model_openrouter_need_key": "Conecta primero la clave"},
+    "zh": {"image_gen_short": "根据描述生成图片（Google，付费）",
+           "brain_model_openrouter_need_key": "请先连接密钥"},
+    "hi": {"image_gen_short": "विवरण से चित्र (Google, सशुल्क)",
+           "brain_model_openrouter_need_key": "पहले कुंजी जोड़ें"},
+    "fr": {"image_gen_short": "Images à partir d'une description (Google, payant)",
+           "brain_model_openrouter_need_key": "Connectez d'abord la clé"},
+    "de": {"image_gen_short": "Bilder aus einer Beschreibung (Google, kostenpflichtig)",
+           "brain_model_openrouter_need_key": "Zuerst den Schlüssel verbinden"},
+}
+for _lang_code, _texts in _HOME_197.items():
+    UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
+
+_OPENROUTER_197_SETUP = {
+    "en": "The model is chosen on the home screen: the \"Model\" row of the second-brain card. You can change it there at any time.",
+    "ru": "Модель выбирается на главном экране — строка «Модель» в разделе «Второй мозг». Там её можно сменить в любой момент.",
+    "uk": "Модель вибирається на головному екрані — рядок «Модель» у розділі «Другий мозок». Там її можна змінити будь-коли.",
+    "es": "El modelo se elige en la pantalla principal: la fila «Modelo» de la tarjeta del segundo cerebro. Puedes cambiarlo allí cuando quieras.",
+    "zh": "模型在主屏幕上选择：“第二大脑”卡片中的“模型”一行。你可以随时在那里更换。",
+    "hi": "मॉडल होम स्क्रीन पर चुना जाता है: \"दूसरा दिमाग़\" कार्ड की \"मॉडल\" पंक्ति। आप उसे वहाँ कभी भी बदल सकते हैं।",
+    "fr": "Le modèle se choisit sur l'écran d'accueil : la ligne « Modèle » de la carte du second cerveau. Vous pouvez le changer là à tout moment.",
+    "de": "Das Modell wird auf dem Startbildschirm gewählt: in der Zeile „Modell“ der Karte „Zweites Gehirn“. Dort lässt es sich jederzeit ändern.",
+}
+_OPENROUTER_197_NO_MODEL = {
+    "en": "The OpenRouter key works. Choose a model in the \"Model\" row below — Pixie will hand it the heavy tasks.",
+    "ru": "Ключ OpenRouter работает. Выберите модель в строке «Модель» ниже — Pixie будет отдавать ей тяжёлые задачи.",
+    "uk": "Ключ OpenRouter працює. Виберіть модель у рядку «Модель» нижче — Pixie віддаватиме їй важкі задачі.",
+    "es": "La clave de OpenRouter funciona. Elige un modelo en la fila «Modelo» de abajo — Pixie le pasará las tareas pesadas.",
+    "zh": "OpenRouter 密钥可用。请在下方的“模型”一行选择模型——Pixie 会把繁重任务交给它。",
+    "hi": "OpenRouter कुंजी काम कर रही है। नीचे \"मॉडल\" पंक्ति में एक मॉडल चुनें — Pixie उसे भारी काम सौंपेगी।",
+    "fr": "La clé OpenRouter fonctionne. Choisissez un modèle dans la ligne « Modèle » ci-dessous — Pixie lui confiera les tâches lourdes.",
+    "de": "Der OpenRouter-Schlüssel funktioniert. Wähle unten in der Zeile „Modell“ ein Modell — Pixie übergibt ihm die schweren Aufgaben.",
+}
+for _lang_code, _text in _OPENROUTER_197_SETUP.items():
+    _OPENROUTER_SETUP.setdefault(_lang_code, {})["openrouter_setup_model_on_home"] = _text
+    UI_LOCALIZATION.setdefault(_lang_code, {})["openrouter_setup_model_on_home"] = _text
+for _lang_code, _text in _OPENROUTER_197_NO_MODEL.items():
+    _OPENROUTER_CARD.setdefault(_lang_code, {})["openrouter_status_no_model"] = _text
+    UI_LOCALIZATION.setdefault(_lang_code, {})["openrouter_status_no_model"] = _text

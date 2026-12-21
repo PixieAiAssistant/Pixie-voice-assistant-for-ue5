@@ -1,13 +1,14 @@
-"""openrouter_setup.py: the "Connect OpenRouter" page, shown inside the Pixie window.
+"""openrouter_setup.py: the "Connect OpenRouter" page (inside the Pixie window) and the model drop-down.
 
-Replaces any console work of the second brain's OpenRouter mode: the page explains both steps in place
-and runs them in the background.
+The page replaces any console work of the second brain's OpenRouter mode: it saves the OpenRouter API key —
+pasted here, checked against GET /key, stored encrypted (DPAPI).
 
-  1. Save the OpenRouter API key: pasted here, checked against GET /key, stored encrypted (DPAPI).
-  2. Pick the model: the tool-capable models from GET /models with their live prices. The list is
-     kept in openrouter_models.json and re-synced with openrouter.ai on every app start (at most
-     once per openrouter_agent.MODELS_MAX_AGE) and on demand with "Update prices". The picker is a
-     searchable list inside the window — never a dropdown taller than the app.
+The MODEL is chosen on the home screen, in the "Model" row of the second-brain card (ModelPickerPopup below):
+it used to be a second step of this page as well, so the same choice lived in two places. The drop-down lists
+the tool-capable models from GET /models with their live prices; the list is kept in openrouter_models.json and
+re-synced with openrouter.ai on every app start (at most once per openrouter_agent.MODELS_MAX_AGE) and on
+demand with "Update prices". It is a searchable list in a pop-up the width of the card — never a native
+dropdown taller than the app.
 
 The dashboard (app_shell.py) hides its home cards and packs this page into the same window;
 the "Back" button calls on_back(). Every text comes from localization.py in the UI language.
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import threading
 import time
+import tkinter as tk
 import webbrowser
 
 import customtkinter as ctk
@@ -48,8 +50,43 @@ _KEY_ERROR_KEYS = {
 }
 
 
+def format_price(value, lang: str) -> str:
+    if value is None:
+        return "—"
+    if value <= 0:
+        return _loc("openrouter_setup_free", lang)
+    return f"${value:.3f}" if value < 0.01 else f"${value:.2f}"
+
+
+def short_price(info: dict, lang: str) -> str:
+    """'$0.15 / $0.60' (input / output per 1M tokens) for a picker row; 'free' for a :free model."""
+    prompt, completion = (info or {}).get("prompt_price"), (info or {}).get("completion_price")
+    if prompt is None and completion is None:
+        return ""
+    if (prompt or 0) <= 0 and (completion or 0) <= 0:
+        return _loc("openrouter_setup_free", lang)
+    return f"{format_price(prompt, lang)} / {format_price(completion, lang)}"
+
+
+def ordered_models(models: list[dict]) -> tuple[list[dict], dict[str, str]]:
+    """Tool-capable models in picker order (the preferred ones first) and their shown names (an id is added
+    when two models share a name)."""
+    preferred = {mid: i for i, mid in enumerate(openrouter_agent.PREFERRED_MODELS)}
+    ordered = sorted(openrouter_agent.tools_models(models or []),
+                     key=lambda m: (preferred.get(m["id"], len(preferred)), str(m.get("name") or m["id"]).lower()))
+    counts: dict[str, int] = {}
+    for model in ordered:
+        name = model.get("name") or model["id"]
+        counts[name] = counts.get(name, 0) + 1
+    names = {}
+    for model in ordered:
+        name = model.get("name") or model["id"]
+        names[model["id"]] = name if counts[name] == 1 else f"{name} · {model['id']}"
+    return ordered, names
+
+
 class OpenRouterSetupPage(ctk.CTkFrame):
-    """The "Connect OpenRouter" page: two explained steps, no console.
+    """The "Connect OpenRouter" page: the API key, explained in place, no console (the model: home screen).
 
     master: the dashboard window; lang: UI language; config: config.json contents;
     status: openrouter_agent.OpenRouterStatus or None (then it is checked on open);
@@ -72,25 +109,6 @@ class OpenRouterSetupPage(ctk.CTkFrame):
         self._key_error = ""
         self._key_detail = ""
 
-        self._models: list[dict] = []
-        self._models_loading = False
-        self._models_error = False
-        self._models_ready = False
-        self._models_synced_at = 0.0                # when the prices were last read from openrouter.ai
-        self._model_names: dict[str, str] = {}     # model id → the name shown in the picker
-        self._model_ids: dict[str, dict] = {}       # model id → model dict (in picker order)
-        self._pending_model_id = ""                 # picked in the picker, not saved yet
-        self._change_model = False
-        self._picker_open = False
-        self._picker_frame: ctk.CTkFrame | None = None
-        self._picker_list: ctk.CTkScrollableFrame | None = None
-        self._picker_search: ctk.CTkEntry | None = None
-        self._picker_search_var: ctk.StringVar | None = None
-        self._picker_count: ctk.CTkLabel | None = None
-        self._picker_query = ""
-        self._picker_shown = PICKER_BATCH
-        self._picker_matches: list[str] = []
-        self._picker_job = None
         self._wrap_labels: list[tuple[ctk.CTkLabel, int]] = []
         self._head_wrap_count = 0
 
@@ -190,15 +208,11 @@ class OpenRouterSetupPage(ctk.CTkFrame):
         code = self._status.code if self._status is not None else ""
         if code == "disabled":
             self._render_disabled()
-        else:
-            key_ok = self._key_ok()
-            signed_in = code == "ready"
-            self._render_step1(key_ok)
-            self._render_step2(key_ok, signed_in)
-            if signed_in and not self._change_model:
-                self._render_done()
-        if self._picker_open:
-            self._render_picker()      # the list follows the state too (models arrived / prices updated)
+            return
+        key_ok = self._key_ok()
+        self._render_step1(key_ok)
+        if key_ok and not self._key_form_open:
+            self._render_done()
 
     def _render_disabled(self):
         card = theme.card(self._body)
@@ -246,105 +260,14 @@ class OpenRouterSetupPage(ctk.CTkFrame):
                      command=self._open_keys_page).pack(fill="x", pady=(0, 2))
         self._note(body, self._t("openrouter_setup_step1_note"), theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
 
-    def _render_step2(self, key_ok: bool, saved: bool):
-        state = STEP_DONE if saved else (STEP_ACTIVE if key_ok else STEP_PENDING)
-        body = self._step("2", self._t("openrouter_setup_step2_title"),
-                          self._t("openrouter_setup_step2_desc"), state)
-        if not key_ok:
-            self._note(body, self._t("openrouter_setup_step2_key_first"))
-            return
-        saved_model = (self._status.model if saved else "") or ""
-        if saved and not self._change_model:
-            self._note(body, self._t("openrouter_setup_done_model", model=saved_model), theme.COLOR_SUCCESS)
-            info = self._model_info_text(saved_model)
-            if info:
-                self._note(body, info, theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
-            theme.button(body, self._t("openrouter_choose_model_btn"), "secondary", height=34,
-                         command=self._open_model_chooser).pack(fill="x", pady=(2, 4))
-            self._sync_note(body)
-            return
-        if self._models_loading:
-            self._note(body, self._t("openrouter_setup_step2_loading"), theme.ACCENT)
-            return
-        if self._models_error:
-            self._note(body, self._t("openrouter_setup_step2_err_network"), theme.COLOR_DANGER)
-            theme.button(body, self._t("openrouter_setup_step2_retry_btn"), "secondary", height=34,
-                         command=self._load_models).pack(fill="x", pady=(0, 4))
-            return
-        if not self._models:
-            self._note(body, self._t("openrouter_setup_step2_no_tools"))
-            return
-        model_id = self._chosen_model_id(saved_model)
-        self._note(body, self._t("openrouter_setup_done_model", model=model_id), theme.COLOR_TEXT)
-        info = self._model_info_text(model_id)
-        if info:
-            self._note(body, info, theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
-        row = ctk.CTkFrame(body, fg_color="transparent")
-        row.pack(fill="x", pady=(2, 4))
-        row.grid_columnconfigure((0, 1), weight=1, uniform="half")
-        theme.button(row, self._t("openrouter_choose_model_btn"), "secondary", height=36,
-                     command=self._open_model_picker).grid(row=0, column=0, sticky="ew", padx=(0, 5))
-        theme.button(row, self._t("openrouter_setup_step2_save_btn"), "primary", height=36,
-                     command=self._save_model).grid(row=0, column=1, sticky="ew", padx=(5, 0))
-        self._sync_note(body)
-
     def _render_done(self):
-        # Everything works: one button back to the home screen (no paragraph to scroll past).
+        # The key works: where the model is chosen (the home card), then one button back to the home screen.
+        model = (self._status.model if self._status is not None else "") or ""
+        if model:
+            self._note(self._body, self._t("openrouter_setup_done_model", model=model), theme.COLOR_SUCCESS)
+        self._note(self._body, self._t("openrouter_setup_model_on_home"), theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
         theme.button(self._body, self._t("openrouter_setup_done_btn"), "primary", height=40,
-                     command=self._back).pack(fill="x", pady=(2, 10))
-
-    # ------------------------------------------------------------------
-    # Formatting the model info line
-    # ------------------------------------------------------------------
-    def _format_context(self, value: int) -> str:
-        if not value:
-            return "—"
-        if value >= 1_000_000:
-            text = f"{value / 1_000_000:.1f}".rstrip("0").rstrip(".")
-            return f"{text}M"
-        return f"{max(1, round(value / 1000))}K"
-
-    def _format_price(self, value) -> str:
-        if value is None:
-            return "—"
-        if value <= 0:
-            return self._t("openrouter_setup_free")
-        return f"${value:.3f}" if value < 0.01 else f"${value:.2f}"
-
-    def _short_price(self, model_id: str) -> str:
-        """'$0.15 / $0.60' (input / output per 1M tokens) for a picker row; 'free' for a :free model."""
-        info = self._model_ids.get(model_id) or {}
-        prompt, completion = info.get("prompt_price"), info.get("completion_price")
-        if prompt is None and completion is None:
-            return ""
-        if (prompt or 0) <= 0 and (completion or 0) <= 0:
-            return self._t("openrouter_setup_free")
-        return f"{self._format_price(prompt)} / {self._format_price(completion)}"
-
-    def _model_info_text(self, model_id: str) -> str:
-        info = self._model_ids.get(model_id) or {}
-        if not info:
-            return ""
-        return self._t("openrouter_setup_step2_info",
-                       context=self._format_context(int(info.get("context_length") or 0)),
-                       prompt_price=self._format_price(info.get("prompt_price")),
-                       completion_price=self._format_price(info.get("completion_price")))
-
-    def _chosen_model_id(self, saved_model: str = "") -> str:
-        """The model step 2 is about: the one picked in the picker, else the saved one, else the first."""
-        if self._pending_model_id and self._pending_model_id in self._model_ids:
-            return self._pending_model_id
-        if saved_model and saved_model in self._model_ids:
-            return saved_model
-        return next(iter(self._model_ids), saved_model or "")
-
-    def _sync_note(self, master):
-        """Shows when the prices were last read from openrouter.ai (they are re-synced on every start)."""
-        if not self._models_synced_at:
-            return
-        when = time.strftime("%d.%m %H:%M", time.localtime(self._models_synced_at))
-        self._note(master, self._t("openrouter_setup_step2_synced", when=when),
-                   theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
+                     command=self._back).pack(fill="x", pady=(4, 10))
 
     # ------------------------------------------------------------------
     # Worker callbacks (workers report through _ui: everything on the Tk thread)
@@ -370,16 +293,11 @@ class OpenRouterSetupPage(ctk.CTkFrame):
         if status is None:
             return
         self._status = status
-        if status.code == "ready":
-            self._change_model = False
         if status.code in ("ready", "no_model") and not self._key_form_forced:
             # the key is already saved: collapse step 1 to a one-line status (the page then fits
             # the window whole, without scrolling to reach the "Done" button)
             self._key_form_open = False
-        if status.code in ("ready", "no_model") and not self._models_ready and not self._models_loading:
-            self._load_models()
-        else:
-            self._render()
+        self._render()
         if self._on_changed:
             self._on_changed(status)
 
@@ -461,211 +379,6 @@ class OpenRouterSetupPage(ctk.CTkFrame):
         self._render()
 
     # ------------------------------------------------------------------
-    # Step 2: the model
-    # ------------------------------------------------------------------
-    def _open_model_chooser(self):
-        self._change_model = True
-        self._pending_model_id = (self._status.model if self._status else "") or ""
-        if not self._models_ready and not self._models_loading:
-            self._load_models()
-        else:
-            self._render()
-
-    def _load_models(self, force: bool = False):
-        """Syncs the model list + prices with openrouter.ai (the disk cache comes first, see openrouter_agent)."""
-        if self._models_loading:
-            return
-        key = openrouter_agent.api_key_from(self._config)
-        if not key and not force:
-            self._models_error = True
-            self._render()
-            return
-        self._models_loading = True
-        self._models_error = False
-        if self._picker_open and self._picker_count is not None:
-            self._picker_count.configure(text=self._t("openrouter_setup_step2_loading"))
-        else:
-            self._render()
-
-        def work():
-            try:
-                models, fetched_at = openrouter_agent.sync_models(api_key=key or None, force=force)
-            except Exception:
-                self._ui(self._models_failed)
-                return
-            self._ui(lambda: self._models_loaded(models, fetched_at))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _models_loaded(self, models: list[dict], fetched_at: float = 0.0):
-        self._models_loading = False
-        self._models_error = False
-        self._models_synced_at = float(fetched_at or 0.0)
-        preferred = {mid: i for i, mid in enumerate(openrouter_agent.PREFERRED_MODELS)}
-        ordered = sorted(openrouter_agent.tools_models(models or []),
-                         key=lambda m: (preferred.get(m["id"], len(preferred)), m["name"].lower()))
-        self._models = ordered
-        self._models_ready = True
-        names: dict[str, int] = {}
-        for model in ordered:
-            name = model["name"] or model["id"]
-            names[name] = names.get(name, 0) + 1
-        self._model_names = {}
-        for model in ordered:
-            name = model["name"] or model["id"]
-            self._model_names[model["id"]] = name if names[name] == 1 else f"{name} · {model['id']}"
-        self._model_ids = {m["id"]: m for m in ordered}
-        self._render()
-
-    def _models_failed(self):
-        self._models_loading = False
-        self._models_error = True
-        self._render()
-
-    def _save_model(self):
-        model_id = self._chosen_model_id((self._status.model if self._status else "") or "")
-        if not model_id:
-            return
-        try:
-            update_config(openrouter_model=model_id)
-        except Exception:
-            pass
-        self._config["openrouter_model"] = model_id
-        self._change_model = False
-        self._pending_model_id = ""
-        status = openrouter_agent.check_status(dict(self._config), use_cache=True)
-        self._apply_status(status)
-
-    # ------------------------------------------------------------------
-    # The model picker: a searchable list inside the window (no dropdown wider than the app)
-    # ------------------------------------------------------------------
-    def _open_model_picker(self):
-        if not self._models:
-            return
-        self._change_model = True
-        self._picker_open = True
-        self._picker_query = ""
-        self._picker_shown = PICKER_BATCH
-        self._body.pack_forget()
-        if self._picker_frame is None:
-            self._build_picker()
-        self._picker_frame.pack(fill="both", expand=True)
-        self._render_picker()
-        try:
-            self._picker_search.focus_set()
-        except Exception:
-            pass
-
-    def _build_picker(self):
-        frame = ctk.CTkFrame(self, fg_color="transparent")
-        self._picker_frame = frame
-        card = theme.card(frame)
-        card.pack(fill="x", pady=(0, 10))
-        ctk.CTkLabel(card, text=self._t("openrouter_setup_pick_title"), font=theme.FONT_LABEL,
-                     text_color=theme.COLOR_TEXT, anchor="w").pack(fill="x", padx=16, pady=(12, 6))
-        self._picker_search_var = ctk.StringVar()
-        self._picker_search = ctk.CTkEntry(card, textvariable=self._picker_search_var,
-                                            placeholder_text=self._t("openrouter_setup_pick_search"),
-                                            corner_radius=theme.PILL, height=36, font=theme.FONT_BODY)
-        theme.enable_paste(self._picker_search)
-        self._picker_search.pack(fill="x", padx=16, pady=(0, 6))
-        self._picker_search.bind("<Return>", lambda _event: self._pick_first_match())
-        self._picker_search.bind("<Escape>", lambda _event: self._close_model_picker())
-        self._picker_search_var.trace_add("write", lambda *_args: self._on_picker_query())
-        self._picker_count = ctk.CTkLabel(card, text="", font=theme.FONT_SMALL,
-                                          text_color=theme.COLOR_TEXT_DIM, anchor="w", justify="left")
-        self._picker_count.pack(fill="x", padx=16, pady=(0, 10))
-        self._picker_list = ctk.CTkScrollableFrame(frame, fg_color="transparent")
-        self._picker_list.pack(fill="both", expand=True)
-        footer = ctk.CTkFrame(frame, fg_color="transparent")
-        footer.pack(fill="x", pady=(8, 0))
-        footer.grid_columnconfigure((0, 1), weight=1, uniform="half")
-        theme.button(footer, self._t("openrouter_setup_pick_sync_btn"), "ghost", height=34,
-                     font=theme.FONT_SMALL, command=self._refresh_prices).grid(row=0, column=0, sticky="ew", padx=(0, 5))
-        theme.button(footer, self._t("openrouter_setup_pick_cancel"), "secondary", height=34,
-                     command=self._close_model_picker).grid(row=0, column=1, sticky="ew", padx=(5, 0))
-
-    def _close_model_picker(self):
-        self._picker_open = False
-        if self._picker_frame is not None:
-            self._picker_frame.pack_forget()
-        self._body.pack(fill="both", expand=True)
-        self._render()
-
-    def _pick_model(self, model_id: str):
-        self._pending_model_id = model_id
-        self._close_model_picker()
-
-    def _pick_first_match(self):
-        if self._picker_matches:
-            self._pick_model(self._picker_matches[0])
-
-    def _on_picker_query(self):
-        """Typing in the search box filters after a short pause (every row is a real widget)."""
-        if self._picker_job is not None:
-            try:
-                self.after_cancel(self._picker_job)
-            except Exception:
-                pass
-        self._picker_job = self.after(PICKER_SEARCH_DELAY_MS, self._apply_picker_query)
-
-    def _apply_picker_query(self):
-        self._picker_job = None
-        try:
-            self._picker_query = self._picker_search_var.get() if self._picker_search_var is not None else ""
-        except Exception:
-            self._picker_query = ""
-        self._picker_shown = PICKER_BATCH
-        self._render_picker()
-
-    def _show_more_models(self):
-        self._picker_shown += PICKER_BATCH
-        self._render_picker()
-
-    def _refresh_prices(self):
-        """'Update prices': re-reads GET /models right now and repaints the list."""
-        self._load_models(force=True)
-
-    def _render_picker(self):
-        if self._picker_list is None or not self._picker_open:
-            return
-        for child in list(self._picker_list.winfo_children()):
-            child.destroy()
-        matches = openrouter_agent.filter_models(
-            {mid: self._model_names.get(mid, mid) for mid in self._model_ids}, self._picker_query)
-        self._picker_matches = matches
-        chosen = self._chosen_model_id((self._status.model if self._status else "") or "")
-        shown = matches[:self._picker_shown]
-        for model_id in shown:
-            self._picker_row(model_id, model_id == chosen)
-        if len(matches) > len(shown):
-            left = min(PICKER_BATCH, len(matches) - len(shown))
-            theme.button(self._picker_list, self._t("openrouter_setup_pick_more", count=left), "ghost",
-                         height=32, font=theme.FONT_SMALL,
-                         command=self._show_more_models).pack(fill="x", pady=(4, 6))
-        if not matches:
-            ctk.CTkLabel(self._picker_list, text=self._t("openrouter_setup_pick_empty"),
-                         font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
-                         anchor="w").pack(fill="x", pady=8)
-        try:
-            self._picker_count.configure(text=self._t("openrouter_setup_pick_count",
-                                                      shown=len(shown), total=len(matches)))
-            self._picker_list._parent_canvas.yview_moveto(0.0)
-        except Exception:
-            pass
-
-    def _picker_row(self, model_id: str, chosen: bool):
-        name = self._model_names.get(model_id, model_id)
-        price = self._short_price(model_id)
-        text = f"{name} · {price}" if price else name
-        if chosen:
-            text = f"✓ {text}"
-        ctk.CTkButton(self._picker_list, text=text, anchor="w", height=30, corner_radius=10,
-                      font=theme.FONT_SMALL, fg_color=theme.COLOR_CONTROL if chosen else "transparent",
-                      hover_color=theme.COLOR_CONTROL_HOVER, text_color=theme.COLOR_TEXT,
-                      command=lambda mid=model_id: self._pick_model(mid)).pack(fill="x", pady=2)
-
-    # ------------------------------------------------------------------
     # Leaving the page
     # ------------------------------------------------------------------
     def _back(self):
@@ -677,3 +390,297 @@ class OpenRouterSetupPage(ctk.CTkFrame):
             self.destroy()
         except Exception:
             pass
+
+
+class ModelPickerPopup:
+    """The OpenRouter model drop-down of the home screen's "Model" row.
+
+    A rounded pop-up under the button, in the theme's colours (like ui_theme's option menus), but with a search
+    box: OpenRouter lists 400+ tool-capable models, so a plain list would be taller than the screen. Rows show
+    the price per 1M tokens (input / output). The list comes from the disk cache at once and is re-synced with
+    openrouter.ai in the background when it is old; "Update prices" re-reads it right away.
+
+    Closes on a pick, Esc, a click outside, the window moving, or another app coming to the front.
+    on_pick(model_id) saves the choice; on_close() tells the owner the pop-up is gone.
+    """
+
+    WIDTH = 380         # logical px: wide enough for "name · $in / $out"
+    LIST_ROWS = 9
+    ROW_H = 30
+
+    def __init__(self, anchor, lang: str, api_key: str, current: str, on_pick, on_close=None):
+        self.anchor = anchor
+        self.lang = lang
+        self.api_key = api_key
+        self.current = str(current or "")
+        self.on_pick = on_pick
+        self.on_close = on_close
+        self.models: list[dict] = []
+        self.names: dict[str, str] = {}
+        self.ids: dict[str, dict] = {}
+        self.query = ""
+        self.shown = PICKER_BATCH
+        self.matches: list[str] = []
+        self.loading = False
+        self.failed = False
+        self.synced_at = 0.0
+        self._search_job = None
+        self._closed = False
+        self._binds = []
+        self._build()
+        models, fetched_at = openrouter_agent.load_models_cache()
+        if models:
+            self._loaded(models, fetched_at, quiet=True)
+        if not models or time.time() - fetched_at >= openrouter_agent.MODELS_MAX_AGE:
+            self._load(force=False)
+        else:
+            self._render()
+
+    def _t(self, key: str, **kwargs) -> str:
+        return _loc(key, self.lang, **kwargs)
+
+    # ------------------------------------------------------------------
+    def _build(self):
+        a = self.anchor
+        scale = float(a._get_widget_scaling() or 1.0)
+        dark = ctk.get_appearance_mode() == "Dark"
+        card_bg = "#1f1f23" if dark else "#ffffff"
+        edge = "#34343b" if dark else "#d9d9de"
+        # A child of the window, not of the button: a redraw of the card must not take the pop-up with it
+        # unnoticed (the owner closes it through close(), which reports back).
+        pop = tk.Toplevel(a.winfo_toplevel())
+        pop.withdraw()
+        pop.overrideredirect(True)
+        pop.attributes("-topmost", True)
+        pop.configure(bg=edge)
+        self.pop = pop
+        body = ctk.CTkFrame(pop, corner_radius=10, fg_color=card_bg, border_width=0)
+        body.pack(fill="both", expand=True, padx=1, pady=1)
+        self.search_var = ctk.StringVar()
+        self.search = ctk.CTkEntry(body, textvariable=self.search_var, height=32, corner_radius=theme.PILL,
+                                   font=theme.FONT_SMALL, placeholder_text=self._t("openrouter_setup_pick_search"))
+        theme.enable_paste(self.search)
+        self.search.pack(fill="x", padx=8, pady=(8, 4))
+        self.search.bind("<Return>", lambda _e: self._pick_first())
+        self.search.bind("<Escape>", lambda _e: self.close())
+        self.search_var.trace_add("write", lambda *_a: self._on_query())
+        self.count = ctk.CTkLabel(body, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
+                                  anchor="w", height=18)
+        self.count.pack(fill="x", padx=14, pady=(0, 2))
+        self.list = ctk.CTkScrollableFrame(body, fg_color="transparent", width=self.WIDTH - 30,
+                                           height=self.LIST_ROWS * self.ROW_H,
+                                           scrollbar_button_color=theme.COLOR_CONTROL_HOVER,
+                                           scrollbar_button_hover_color=theme.COLOR_BORDER_STRONG)
+        self.list.pack(fill="both", expand=True, padx=4)
+        foot = ctk.CTkFrame(body, fg_color="transparent")
+        foot.pack(fill="x", padx=8, pady=(4, 8))
+        self.synced = ctk.CTkLabel(foot, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_FAINT, anchor="w")
+        self.synced.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        theme.button(foot, self._t("openrouter_setup_pick_sync_btn"), "ghost", height=26, font=theme.FONT_SMALL,
+                     command=lambda: self._load(force=True)).pack(side="right")
+
+        pop.update_idletasks()
+        w = max(a.winfo_width(), round(self.WIDTH * scale), pop.winfo_reqwidth())
+        h = pop.winfo_reqheight()
+        top = a.winfo_toplevel()
+        x = a.winfo_rootx() + a.winfo_width() - w                      # right edges line up with the button
+        x = max(top.winfo_rootx() + 4, x)                              # …but it never leaves the window on the left
+        y = a.winfo_rooty() + a.winfo_height() + round(4 * scale)
+        screen_bottom = a.winfo_vrooty() + a.winfo_screenheight()
+        if y + h > screen_bottom - 8:                                   # no room below: open upwards
+            y = a.winfo_rooty() - h - round(4 * scale)
+        x = max(0, min(x, a.winfo_screenwidth() - w - 4))
+        pop.geometry(f"{w}x{h}+{x}+{y}")
+        pop.deiconify()
+        theme._round_window(pop, edge)
+        pop.bind("<Escape>", lambda _e: self.close())
+        self._top = top
+        self._top_geom = (top.winfo_rootx(), top.winfo_rooty(), top.winfo_width(), top.winfo_height())
+        self._binds = [
+            ("<ButtonPress>", top.bind("<ButtonPress>", self._on_outside_press, "+")),
+            ("<Configure>", top.bind("<Configure>", self._on_top_configure, "+")),
+            ("<Unmap>", top.bind("<Unmap>", lambda _e: self.close(), "+")),
+        ]
+        pop.after(30, self._focus_search)
+        self._watch_foreground()
+
+    def _focus_search(self):
+        try:
+            self.pop.focus_force()
+            self.search.focus_set()
+        except tk.TclError:
+            pass
+
+    def _on_outside_press(self, event=None):
+        # Clicks on the "Model" button itself are handled by its own command (it toggles the list).
+        try:
+            if event is not None and str(event.widget).startswith(str(self.anchor)):
+                return
+        except Exception:
+            pass
+        self.close()
+
+    def _on_top_configure(self, event=None):
+        if event is None or event.widget is not self._top:
+            return
+        geom = (self._top.winfo_rootx(), self._top.winfo_rooty(), self._top.winfo_width(), self._top.winfo_height())
+        if geom != self._top_geom:
+            self.close()
+
+    def _watch_foreground(self):
+        if self._closed:
+            return
+        try:
+            import ctypes
+            import os
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetForegroundWindow()
+            pid = ctypes.c_ulong(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if hwnd and pid.value and pid.value != os.getpid():
+                self.close()
+                return
+        except Exception:
+            pass
+        try:
+            self.pop.after(200, self._watch_foreground)
+        except tk.TclError:
+            pass
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        for sequence, funcid in self._binds:
+            theme._unbind_one(self._top, sequence, funcid)
+        self._binds = []
+        try:
+            self.pop.destroy()
+        except tk.TclError:
+            pass
+        if self.on_close is not None:
+            try:
+                self.on_close()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    def _ui(self, callback):
+        try:
+            if not self._closed:
+                self.pop.after(0, callback)
+        except Exception:
+            pass
+
+    def _load(self, force: bool):
+        if self.loading:
+            return
+        self.loading = True
+        self.failed = False
+        self._render()
+        key = self.api_key
+
+        def work():
+            try:
+                models, fetched_at = openrouter_agent.sync_models(api_key=key or None, force=force)
+            except Exception:
+                self._ui(self._load_failed)
+                return
+            self._ui(lambda: self._loaded(models, fetched_at))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _load_failed(self):
+        self.loading = False
+        self.failed = True
+        self._render()
+
+    def _loaded(self, models, fetched_at, quiet: bool = False):
+        self.loading = False
+        self.failed = False
+        self.synced_at = float(fetched_at or 0.0)
+        ordered, self.names = ordered_models(models)
+        self.models = ordered
+        self.ids = {m["id"]: m for m in ordered}
+        if not quiet:
+            self._render()
+
+    def _on_query(self):
+        if self._search_job is not None:
+            try:
+                self.pop.after_cancel(self._search_job)
+            except Exception:
+                pass
+        self._search_job = self.pop.after(PICKER_SEARCH_DELAY_MS, self._apply_query)
+
+    def _apply_query(self):
+        self._search_job = None
+        try:
+            self.query = self.search_var.get()
+        except Exception:
+            self.query = ""
+        self.shown = PICKER_BATCH
+        self._render()
+
+    def _more(self):
+        self.shown += PICKER_BATCH
+        self._render(keep_scroll=True)
+
+    def _pick_first(self):
+        if self.matches:
+            self._pick(self.matches[0])
+
+    def _pick(self, model_id: str):
+        self.close()
+        if model_id and model_id != self.current:
+            self.on_pick(model_id)
+
+    def _render(self, keep_scroll: bool = False):
+        if self._closed:
+            return
+        for child in list(self.list.winfo_children()):
+            child.destroy()
+        matches = openrouter_agent.filter_models(self.names, self.query) if self.names else []
+        self.matches = matches
+        if self.models:
+            shown = matches[:self.shown]
+            # the saved model first, so the user sees what is chosen without scrolling
+            if not self.query and self.current in self.ids and self.current in shown:
+                shown.remove(self.current)
+                shown.insert(0, self.current)
+            for model_id in shown:
+                self._row(model_id)
+            if len(matches) > len(shown):
+                left = min(PICKER_BATCH, len(matches) - len(shown))
+                theme.button(self.list, self._t("openrouter_setup_pick_more", count=left), "ghost", height=28,
+                             font=theme.FONT_SMALL, command=self._more).pack(fill="x", pady=(4, 4))
+            if not matches:
+                ctk.CTkLabel(self.list, text=self._t("openrouter_setup_pick_empty"), font=theme.FONT_SMALL,
+                             text_color=theme.COLOR_TEXT_DIM, anchor="w").pack(fill="x", padx=8, pady=8)
+            count = self._t("openrouter_setup_pick_count", shown=len(shown), total=len(matches))
+        else:
+            count = ""
+        if self.loading:
+            count = self._t("openrouter_setup_step2_loading")
+        elif self.failed and not self.models:
+            count = self._t("openrouter_setup_step2_err_network")
+        self.count.configure(text=count, text_color=theme.COLOR_DANGER if self.failed and not self.models
+                             else theme.COLOR_TEXT_DIM)
+        when = time.strftime("%d.%m %H:%M", time.localtime(self.synced_at)) if self.synced_at else ""
+        self.synced.configure(text=self._t("openrouter_setup_step2_synced", when=when) if when else "")
+        if not keep_scroll:
+            try:
+                self.list._parent_canvas.yview_moveto(0.0)
+            except Exception:
+                pass
+
+    def _row(self, model_id: str):
+        chosen = model_id == self.current
+        name = self.names.get(model_id, model_id)
+        price = short_price(self.ids.get(model_id) or {}, self.lang)
+        text = f"{name} · {price}" if price else name
+        ctk.CTkButton(self.list, text=("✓  " if chosen else "") + text, anchor="w", height=self.ROW_H - 4,
+                      corner_radius=8, border_width=0, font=theme.FONT_SMALL,
+                      fg_color=theme.ACCENT_SOFT if chosen else "transparent", hover_color=theme.COLOR_CONTROL_HOVER,
+                      text_color=theme.ACCENT_2 if chosen else theme.COLOR_TEXT,
+                      command=lambda mid=model_id: self._pick(mid)).pack(fill="x", padx=2, pady=1)

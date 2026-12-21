@@ -305,10 +305,11 @@ class SetupPageSourceTest(unittest.TestCase):
 
     def test_no_dropdown_taller_than_the_window(self):
         # A CTkOptionMenu with 400+ models opened a list over the whole screen; the picker is a
-        # searchable list inside the page now.
+        # searchable pop-up (ModelPickerPopup, used by the home card's "Model" row since 1.9.7).
         self.assertNotIn("option_menu", self.page)
+        self.assertIn("class ModelPickerPopup", self.page)
         for key in ("openrouter_setup_pick_search", "openrouter_setup_pick_count",
-                    "openrouter_setup_pick_cancel", "openrouter_setup_pick_sync_btn"):
+                    "openrouter_setup_pick_sync_btn"):
             self.assertIn(key, self.page)
 
     def test_home_screen_syncs_prices_on_every_launch(self):

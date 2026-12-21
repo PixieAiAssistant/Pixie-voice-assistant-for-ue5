@@ -31,12 +31,14 @@ import ue_versions
 import ui_theme as theme
 import updates
 from config_loader import BASE_DIR, load_config, update_config
+from onboarding import QuickSettingsPage
 from localization import _ as _loc, personality_label, project_label
 
 PRICING_URL = licensing.PRO_PURCHASE_URL  # single purchase URL: the website's pricing section
 WINDOW_W, WINDOW_H = theme.APP_W, theme.APP_H   # the same window shape as settings and the wizard
 WINDOW_SIZE = f"{WINDOW_W}x{WINDOW_H}"
 HOME_PAD = {"padx": theme.APP_PAD_X, "pady": (18, 14)}   # the home column's margins (the same after a setup page closes)
+HOME_MAX_H = 880                            # the home window grows up to this (screen permitting) instead of scrolling
 HERO_NAME_MAX = 18                          # a longer assistant name is shortened with "…" in the hero
 PLUGIN_RETRY_MS = 5000      # plugin files locked by a running editor: try again by itself
 PLUGIN_BUILD_POLL_MS = 4000  # PixieBridge being built on this PC for the selected version: check again
@@ -185,6 +187,9 @@ class Dashboard(ctk.CTk):
         theme.set_window_icon(self)
         self.configure(fg_color=theme.COLOR_BG)
         theme.style_frame(self)             # the title bar in the window's colour, rounded corners, hairline edge
+        # Hidden until the home column is built and the height fitted: the window used to appear at 760 px,
+        # draw its controls one after another and then jump to the fitted height.
+        self.withdraw()
         self.protocol("WM_DELETE_WINDOW", self._on_exit)
         # Esc leaves a connection page (Claude / OpenRouter) back to the home screen.
         theme.bind_shortcut(self, "<Escape>", self._on_escape)
@@ -195,8 +200,9 @@ class Dashboard(ctk.CTk):
         self._fit_job = None
         tkinter.Misc.bind(self, "<Configure>", self._on_window_configure, "+")
         tkinter.Misc.bind(self._home, "<Configure>", lambda _e: self._schedule_fit(), "+")
-        self.after(120, self._fit_height)
         self._refresh_agent_state()
+        self._fit_height()
+        self.deiconify()
         self._refresh_update_banner(fetch_app=True)
         self._sync_openrouter_prices()
 
@@ -240,7 +246,7 @@ class Dashboard(ctk.CTk):
             pad = HOME_PAD["pady"][0] + HOME_PAD["pady"][1] + 8
             _left, top, _right, bottom = theme._work_area(self)
             room = (bottom - max(top, self.winfo_rooty())) / scale - 16
-            height = int(max(560, min(WINDOW_H, content + pad, room)))
+            height = int(max(560, min(HOME_MAX_H, content + pad, room)))
             # Only the height follows the content; the width is always the shared app width (until the user
             # resizes by hand, see _user_resized). Reading winfo_width here could catch a window that was not
             # mapped yet and shrink it to the 420 px minimum — narrower than settings and the wizard.
@@ -257,7 +263,6 @@ class Dashboard(ctk.CTk):
         # scrolls it instead of cutting a group off.
         self._setup_page = None
         self._home = _ScrollArea(self, scrollbar=False)   # wheel scrolling only: no bar along the edge
-        self._home.pack(fill="both", expand=True, **HOME_PAD)
         outer = self._home
         name = self.data.get("assistant_name", "Pixie")
         pro_status = licensing.get_license_status()
@@ -341,6 +346,8 @@ class Dashboard(ctk.CTk):
         # so with everything current it takes no space.
         self._update_slot = ctk.CTkFrame(outer, fg_color="transparent")
         self._refresh_theme_buttons()
+        # Packed only now, complete: packing it first showed every block appearing in turn.
+        self._home.pack(fill="both", expand=True, **HOME_PAD)
 
     # ------------------------------------------------------------------
     # Unreal Engine: version + PixieBridge plugin (Blueprint logic)
@@ -765,7 +772,7 @@ class Dashboard(ctk.CTk):
         if self.data.get("project_type") == "no_ue":
             return
         cap = ctk.CTkFrame(outer, fg_color="transparent")
-        cap.pack(fill="x", padx=6, pady=(16, 6))
+        cap.pack(fill="x", padx=6, pady=(14, 6))
         theme.caps(cap, _loc("heavy_card_title", self._lang)).pack(side="left")
         self.heavy_switch_var = ctk.BooleanVar(value=self._provider_enabled(self._heavy_provider()))
         self.heavy_switch = ctk.CTkSwitch(cap, text="", variable=self.heavy_switch_var, width=40, height=20,
@@ -776,43 +783,92 @@ class Dashboard(ctk.CTk):
         card.pack(fill="x")
         # Switcher: which brain takes the heavy tasks (brand names: the same in every language).
         self.provider_switch = theme.segmented(card, list(self._PROVIDER_LABELS.values()), command=self._on_provider_pick)
-        self.provider_switch.pack(fill="x", padx=12, pady=(12, 10))
+        self.provider_switch.pack(fill="x", padx=12, pady=(12, 8))
         self.provider_switch.set(self._PROVIDER_LABELS[self._heavy_provider()])
         theme.hairline(card)
+        # Status in ONE compact row: lamp · a short status line · the provider's action on the right. The full
+        # explanation (3–4 lines in Russian/French) is the line's tooltip: inline it made the home screen scroll.
         status_row = ctk.CTkFrame(card, fg_color="transparent")
-        status_row.pack(fill="x", padx=16, pady=(10, 4))
+        status_row.pack(fill="x", padx=(16, 12), pady=(8, 8))
         self.heavy_lamp = theme.StatusOrb(status_row, size=16, bg_pair=theme.COLOR_CARD)
-        self.heavy_lamp.pack(side="left", anchor="n", pady=(1, 0))
-        self.heavy_status_label = theme.autowrap(ctk.CTkLabel(
-            status_row, text=_loc("openrouter_checking" if self._heavy_provider() == "openrouter" else "claude_checking",
-                                  self._lang),
-            font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w"), pad=26)
-        self.heavy_status_label.pack(side="left", fill="x", expand=True, padx=(8, 0))
-        self.heavy_actions = ctk.CTkFrame(card, fg_color="transparent", height=1)   # empty while checking: not 200 px
-        self.heavy_actions.pack(fill="x", padx=12, pady=(6, 12))
-        self.heavy_btn = theme.button(self.heavy_actions, "", "secondary", height=30, command=self._on_heavy_action)
+        self.heavy_lamp.pack(side="left")
+        self.heavy_btn = theme.button(status_row, "", "secondary", height=30, command=self._on_heavy_action)
+        self.heavy_status_label = ctk.CTkLabel(status_row, text="", font=theme.FONT_SMALL, height=30,
+                                               text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w")
+        self.heavy_status_label.pack(side="left", fill="x", expand=True, padx=(8, 6))
+        self._heavy_status_full = ""
+        tkinter.Misc.bind(status_row, "<Configure>", self._wrap_heavy_status, "+")
+        theme.Tooltip(self.heavy_status_label, lambda: self._heavy_status_full)
+        theme.Tooltip(self.heavy_lamp, lambda: self._heavy_status_full)
+        # The second-brain window capsule: its own short row, only while Pixie runs.
+        self.heavy_actions = ctk.CTkFrame(card, fg_color="transparent", height=1)
         self.heavy_window_btn = theme.button(self.heavy_actions, _loc("brain_title", self._lang) + "  ↗", "secondary",
                                              height=30, command=self._on_open_brain_window)
-        # Model / reasoning for the selected brain (compact: two rows + one short note, no scrolling).
-        theme.hairline(card)
+        self.heavy_window_btn.pack(fill="x")
+        # Model / reasoning for the selected brain: two rows (hidden while this brain is switched off).
+        self._brain_line = theme.hairline(card)
         self._brain_cfg = ctk.CTkFrame(card, fg_color="transparent")
-        self._brain_cfg.pack(fill="x", padx=16, pady=(8, 4))
+        self._brain_cfg.pack(fill="x", padx=16, pady=(8, 8))
+        self._brain_sig = None
+        self._model_picker = None
         # Pictures from prompts (generate_image): Google bills image models, so it is the user's explicit choice.
-        theme.hairline(card)
+        self._img_line = theme.hairline(card)
         img_row = ctk.CTkFrame(card, fg_color="transparent")
-        img_row.pack(fill="x", padx=16, pady=(8, 12))
+        img_row.pack(fill="x", padx=16, pady=(6, 8))
         self.image_gen_var = ctk.BooleanVar(value=bool(self.data.get("image_generation_enabled", False)))
         ctk.CTkSwitch(img_row, text="", variable=self.image_gen_var, width=40, height=20, switch_width=34,
                       switch_height=18, progress_color=theme.ACCENT,
                       command=lambda: setattr(self, "data", update_config(
                           image_generation_enabled=bool(self.image_gen_var.get())))).pack(side="right")
-        theme.autowrap(ctk.CTkLabel(img_row, text=_loc("image_gen_label", self._lang), font=theme.FONT_SMALL,
-                                    text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w"),
-                       pad=70).pack(side="left", fill="x", expand=True)
+        img_label = ctk.CTkLabel(img_row, text=_loc("image_gen_short", self._lang) + "  ⓘ", font=theme.FONT_SMALL,
+                                 text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w")
+        img_label.pack(side="left", fill="x", expand=True)
+        theme.Tooltip(img_label, theme.clean_label(_loc("image_gen_label", self._lang)))
         self._claude_state = None
         self._openrouter_state = None
         self._cli_states: dict = {}
         self._refresh_heavy(use_cache=True)
+
+    @staticmethod
+    def _brief(text: str, limit: int = 56) -> str:
+        """The status line's short form: its first sentence, cut before a dash/colon clause when that is still
+        long ("Optional: connect OpenRouter — one API key opens…" → "Optional: connect OpenRouter")."""
+        import re
+        text = " ".join(str(text or "").split())
+        first = re.split(r"(?<=[.!?。！？])\s+|(?<=[。！？])", text, maxsplit=1)[0].strip()
+        if len(first) > limit:
+            for sep in (" — ", " – ", "：", ": ", "; ", ", "):
+                cut = first.find(sep, 12)
+                if 0 < cut <= limit:
+                    first = first[:cut].rstrip(" ,;:")
+                    break
+        if len(first) > limit:
+            first = first[:limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:—-") + "…"
+        return first.rstrip(".。")
+
+    def _set_heavy_status(self, text: str, color=None):
+        """Short status in the row, the whole explanation in its tooltip."""
+        full = theme.clean_label(text)
+        short = self._brief(full)
+        self._heavy_status_full = full if short.rstrip("…") != full.rstrip(".。") else ""
+        self.heavy_status_label.configure(text=short, text_color=color or theme.COLOR_TEXT_DIM)
+        self._wrap_heavy_status()
+
+    def _wrap_heavy_status(self, _event=None):
+        """The status line wraps in the room the lamp and the action button leave it (up to two short lines)."""
+        try:
+            label = self.heavy_status_label
+            scale = float(label._get_widget_scaling() or 1.0)
+            row = label.master.winfo_width()
+            if row <= 1:
+                return
+            button = self.heavy_btn.winfo_reqwidth() if self.heavy_btn.winfo_manager() else 0
+            room = int((row - button - self.heavy_lamp.winfo_reqwidth()) / scale) - 24
+            room = max(90, room)
+            if int(label.cget("wraplength") or 0) != room:
+                label.configure(wraplength=room)
+        except Exception:
+            pass
 
     def _on_open_brain_window(self):
         """Asks the running agent to show the second-brain window (it lives in the agent's panel thread)."""
@@ -823,20 +879,25 @@ class Dashboard(ctk.CTk):
             pass
 
     def _layout_heavy_actions(self, primary: tuple | None):
-        """Action capsules under the status: the provider's own action + the second-brain window (while Pixie runs)."""
-        for child in (self.heavy_btn, self.heavy_window_btn):
-            child.pack_forget()
+        """The provider's own action at the right of the status row + the second-brain window (while Pixie runs)."""
+        self.heavy_btn.pack_forget()
         if primary:
             text, command = primary
             self.heavy_btn.configure(text=theme.clean_label(text), state="normal", command=command)
-            self.heavy_btn.pack(side="left", padx=(0, 6))
-        if self._is_agent_running() and self.heavy_switch_var.get():
-            self.heavy_window_btn.pack(side="left")
+            self.heavy_btn.pack(side="right", before=self.heavy_status_label)
+        self.after_idle(self._wrap_heavy_status)
+        show_window = self._is_agent_running() and self.heavy_switch_var.get()
+        if show_window and not self.heavy_actions.winfo_manager():
+            anchor = self._brain_line if self._brain_line.winfo_manager() else self._img_line
+            self.heavy_actions.pack(fill="x", padx=12, pady=(0, 10), before=anchor)
+        elif not show_window and self.heavy_actions.winfo_manager():
+            self.heavy_actions.pack_forget()
 
     def _on_provider_pick(self, label: str):
         provider = next((k for k, v in self._PROVIDER_LABELS.items() if v == label), "claude")
         if provider == self._heavy_provider():
             return
+        self._close_model_picker()
         self.data = update_config(heavy_provider=provider)
         self.heavy_switch_var.set(self._provider_enabled(provider))
         self._refresh_heavy(use_cache=True)
@@ -847,25 +908,60 @@ class Dashboard(ctk.CTk):
         self._refresh_heavy(use_cache=True)
 
     def _render_brain_settings(self):
-        """Model + reasoning rows for the selected brain. Compact enough to keep the home screen unscrolled."""
+        """Model + reasoning rows for the selected brain. Compact enough to keep the home screen unscrolled.
+
+        Rebuilt only when something it shows changed: it is called on every status update, and rebuilding
+        the two drop-downs each time made the card flicker."""
         frame = getattr(self, "_brain_cfg", None)
         if frame is None or not self.winfo_exists():
             return
+        provider = self._heavy_provider()
+        enabled = self._provider_enabled(provider)
+        or_model = str(getattr(self._openrouter_state, "model", "") or "") if provider == "openrouter" else ""
+        # What the rows SHOW: a status check that confirms the saved model must not rebuild them (that closed an
+        # open model list under the user's cursor).
+        shown_model = or_model or str(self.data.get(brain_settings.model_key(provider)) or "")
+        sig = (provider, enabled, shown_model,
+               str(self.data.get(brain_settings.reasoning_key(provider)) or ""),
+               bool(openrouter_agent.api_key_from(self.data)) if provider == "openrouter" else True, self._lang)
+        if sig == self._brain_sig:
+            return
+        self._brain_sig = sig
+        self._close_model_picker()      # its button is about to be rebuilt
         for child in list(frame.winfo_children()):
             child.destroy()
-        provider = self._heavy_provider()
-        label_w, menu_w = 96, 250
+        # A switched-off brain has nothing to tune: the rows (and their separator) go away.
+        if not enabled:
+            frame.pack_forget()
+            self._brain_line.pack_forget()
+            return
+        if not frame.winfo_manager():
+            self._brain_line.pack(fill="x", padx=16, before=self._img_line)
+            frame.pack(fill="x", padx=16, pady=(8, 8), before=self._img_line)
+        label_w, menu_w = 104, 250
 
         model_row = ctk.CTkFrame(frame, fg_color="transparent")
         model_row.pack(fill="x", pady=(0, 6))
         ctk.CTkLabel(model_row, text=_loc("brain_model_label", self._lang), font=theme.FONT_SMALL,
                      text_color=theme.COLOR_TEXT_DIM, width=label_w, anchor="w").pack(side="left")
         if provider == "openrouter":
-            model = str(getattr(self._openrouter_state, "model", "") or
-                        self.data.get(brain_settings.model_key("openrouter")) or "").strip()
-            text = self._short_model_name(model) if model else _loc("brain_model_openrouter_choose", self._lang)
-            theme.button(model_row, text + "  ▾", "secondary", height=30, font=theme.FONT_SMALL, width=menu_w,
-                         command=self._on_openrouter_action).pack(side="right")
+            # A real drop-down (search + prices) right here; the connection page only holds the API key now.
+            has_key = bool(openrouter_agent.api_key_from(self.data))
+            model = str(or_model or self.data.get(brain_settings.model_key("openrouter")) or "").strip()
+            if not has_key:
+                text = _loc("brain_model_openrouter_need_key", self._lang)
+            else:
+                text = self._short_model_name(model) if model else _loc("brain_model_openrouter_choose", self._lang)
+            self._or_model_btn = ctk.CTkButton(
+                model_row, text=text, width=menu_w, height=30, corner_radius=10, anchor="w", font=theme.FONT_SMALL,
+                fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER,
+                text_color=theme.COLOR_TEXT if has_key else theme.COLOR_TEXT_DIM,
+                command=self._on_openrouter_model_click)
+            self._or_model_btn.pack(side="right")
+            ctk.CTkLabel(self._or_model_btn, text="▾", font=theme.FONT_SMALL, fg_color="transparent",
+                         text_color=theme.COLOR_TEXT_DIM, width=14).place(relx=1.0, x=-12, rely=0.5, anchor="e")
+            if model:
+                theme.Tooltip(self._or_model_btn, model)
         else:
             choices = list(brain_settings.MODEL_OPTIONS.get(provider, []))
             current = str(self.data.get(brain_settings.model_key(provider)) or "").strip()
@@ -879,9 +975,13 @@ class Dashboard(ctk.CTk):
                               command=lambda label, p=provider: self._on_brain_model_pick(p, label)).pack(side="right")
 
         reason_row = ctk.CTkFrame(frame, fg_color="transparent")
-        reason_row.pack(fill="x", pady=(0, 2))
-        ctk.CTkLabel(reason_row, text=_loc("brain_reasoning_label", self._lang), font=theme.FONT_SMALL,
-                     text_color=theme.COLOR_TEXT_DIM, width=label_w, anchor="w").pack(side="left")
+        reason_row.pack(fill="x")
+        # The note about the cost of higher reasoning lives in this label's tooltip (one line less on the card).
+        note_key = "brain_gemini_orchestrator_note" if provider == "gemini" else "brain_reasoning_note"
+        reason_label = ctk.CTkLabel(reason_row, text=_loc("brain_reasoning_label", self._lang) + "  ⓘ",
+                                    font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, width=label_w, anchor="w")
+        reason_label.pack(side="left")
+        theme.Tooltip(reason_label, _loc(note_key, self._lang))
         choices = list(brain_settings.REASONING_OPTIONS.get(provider, []))
         values = [c[0] for c in choices]
         labels = [self._brain_choice_label(c) for c in choices]
@@ -914,10 +1014,46 @@ class Dashboard(ctk.CTk):
                               font=theme.FONT_SMALL,
                               command=lambda label, p=provider: self._on_brain_reasoning_pick(p, label)).pack(side="right")
 
-        note_key = "brain_gemini_orchestrator_note" if provider == "gemini" else "brain_reasoning_note"
-        theme.autowrap(ctk.CTkLabel(frame, text=_loc(note_key, self._lang), font=theme.FONT_SMALL,
-                                    text_color=theme.COLOR_TEXT_FAINT, justify="left", anchor="w"),
-                       pad=30).pack(fill="x", pady=(2, 0))
+    # --- OpenRouter: the model drop-down on the home card ---
+    def _on_openrouter_model_click(self):
+        button = getattr(self, "_or_model_btn", None)
+        if button is None or not button.winfo_exists():
+            return
+        if self._model_picker is not None:
+            self._close_model_picker()
+            return
+        if time.monotonic() - getattr(self, "_model_picker_closed_at", 0.0) < 0.25:
+            return      # this click is the one that just closed the list
+        if not openrouter_agent.api_key_from(self.data):
+            self._open_openrouter_setup()       # no key yet: the connection page is where it goes
+            return
+        current = str(getattr(self._openrouter_state, "model", "") or
+                      self.data.get(brain_settings.model_key("openrouter")) or "")
+        self._model_picker = openrouter_setup.ModelPickerPopup(
+            self._or_model_btn, lang=self._lang, api_key=openrouter_agent.api_key_from(self.data),
+            current=current, on_pick=self._on_openrouter_model_pick, on_close=self._model_picker_gone)
+
+    def _model_picker_gone(self):
+        self._model_picker = None
+        self._model_picker_closed_at = time.monotonic()
+
+    def _close_model_picker(self):
+        picker = getattr(self, "_model_picker", None)
+        if picker is not None:
+            picker.close()
+            self._model_picker_closed_at = 0.0     # closed by the app, not by a click: the next click opens it
+
+    def _on_openrouter_model_pick(self, model_id: str):
+        model_id = str(model_id or "").strip()
+        if not model_id:
+            return
+        self.data = update_config(openrouter_model=model_id)
+        status = openrouter_agent.check_status(dict(self.data), use_cache=True)
+        if status.code in ("network", "error") and self._openrouter_state is not None:
+            # The key was fine a moment ago: keep showing it as connected with the new model.
+            status = openrouter_agent.OpenRouterStatus("ready", model=model_id,
+                                                       key_tail=getattr(self._openrouter_state, "key_tail", ""))
+        self._show_openrouter(status)
 
     def _brain_choice_label(self, entry) -> str:
         return brain_settings.choice_label(entry, self._lang)
@@ -966,7 +1102,7 @@ class Dashboard(ctk.CTk):
             text = _loc("cli_checking", self._lang, name=cli_brains.LABELS[provider])
         else:
             text = _loc("openrouter_checking" if provider == "openrouter" else "claude_checking", self._lang)
-        self.heavy_status_label.configure(text=text, text_color=theme.COLOR_TEXT_DIM)
+        self._set_heavy_status(text)
         self.heavy_lamp.set_state("starting")
         self._layout_heavy_actions(None)
         if provider in cli_brains.CLI_PROVIDERS:
@@ -999,8 +1135,7 @@ class Dashboard(ctk.CTk):
                "api_billing": "claude_status_api_billing"}.get(status.code, "claude_status_not_installed")
         ready = status.code in ("ready", "api_billing")
         self.heavy_lamp.set_state("online" if ready else "offline")
-        self.heavy_status_label.configure(text=theme.clean_label(_loc(key, self._lang)),
-                                          text_color=theme.COLOR_TEXT if ready else theme.COLOR_TEXT_DIM)
+        self._set_heavy_status(_loc(key, self._lang), theme.COLOR_TEXT if ready else theme.COLOR_TEXT_DIM)
         action = {"not_installed": ("claude_install_btn", self._on_claude_action),
                   "not_logged_in": ("claude_login_btn", self._on_claude_action),
                   "ready": ("claude_open_window_btn", self._on_claude_open_window),
@@ -1031,11 +1166,11 @@ class Dashboard(ctk.CTk):
                "ready": "openrouter_status_ready"}.get(status.code, "openrouter_status_no_key")
         ready = status.code == "ready"
         self.heavy_lamp.set_state("online" if ready else ("error" if status.code == "invalid_key" else "offline"))
-        self.heavy_status_label.configure(text=theme.clean_label(_loc(key, self._lang, model=status.model)),
-                                          text_color=theme.COLOR_TEXT if ready else theme.COLOR_TEXT_DIM)
+        self._set_heavy_status(_loc(key, self._lang, model=status.model),
+                               theme.COLOR_TEXT if ready else theme.COLOR_TEXT_DIM)
         action = {"no_key": ("openrouter_connect_btn", self._on_openrouter_action),
                   "invalid_key": ("openrouter_connect_btn", self._on_openrouter_action),
-                  "no_model": ("openrouter_choose_model_btn", self._on_openrouter_action),
+                  "no_model": ("openrouter_choose_model_btn", self._on_openrouter_model_click),
                   "network": ("openrouter_connect_btn", self._on_openrouter_action),
                   "error": ("openrouter_connect_btn", self._on_openrouter_action),
                   "ready": ("openrouter_settings_btn", self._on_openrouter_action)}.get(status.code)
@@ -1073,8 +1208,8 @@ class Dashboard(ctk.CTk):
                "api_billing": "cli_status_api_billing"}.get(status.code, "cli_status_not_installed")
         ready = status.ready
         self.heavy_lamp.set_state("online" if ready else "offline")
-        self.heavy_status_label.configure(text=theme.clean_label(_loc(key, self._lang, name=name, sub=sub)),
-                                          text_color=theme.COLOR_TEXT if ready else theme.COLOR_TEXT_DIM)
+        self._set_heavy_status(_loc(key, self._lang, name=name, sub=sub),
+                               theme.COLOR_TEXT if ready else theme.COLOR_TEXT_DIM)
         action = {"not_installed": ("cli_install_btn", self._on_cli_action),
                   "not_logged_in": ("cli_login_btn", self._on_cli_action),
                   "ready": ("cli_open_window_btn", self._on_cli_open_window),
@@ -1090,10 +1225,8 @@ class Dashboard(ctk.CTk):
         provider = self._heavy_provider()
         if cli_brains.open_window(provider, self.data):
             return
-        self.heavy_status_label.configure(
-            text=theme.clean_label(_loc("cli_setup_open_window_failed", self._lang,
-                                        name=cli_brains.LABELS[provider])),
-            text_color=theme.COLOR_DANGER)
+        self._set_heavy_status(_loc("cli_setup_open_window_failed", self._lang, name=cli_brains.LABELS[provider]),
+                               theme.COLOR_DANGER)
 
     def _on_claude_action(self):
         """Opens the "Connect Claude" page in this window: install and sign-in are explained there."""
@@ -1103,17 +1236,22 @@ class Dashboard(ctk.CTk):
         """Opens the interactive Claude Code window (the user works with Claude directly there)."""
         if claude_agent.open_claude_window(self.data):
             return
-        self.heavy_status_label.configure(text=theme.clean_label(_loc("claude_open_window_failed", self._lang)),
-                                          text_color=theme.COLOR_DANGER)
+        self._set_heavy_status(_loc("claude_open_window_failed", self._lang), theme.COLOR_DANGER)
 
-    def _open_setup(self, factory):
-        """Packs a connection page (Claude or OpenRouter) instead of the home cards."""
+    def _open_setup(self, factory, pad=None):
+        """Shows a page (a connection page or the settings) instead of the home column, in this same window.
+
+        The page is built while the window keeps showing the home screen and appears whole in one paint
+        (theme.freeze_redraw): before, the home column vanished first and the page's controls then popped in
+        one by one."""
         if self._setup_page is not None:
             return
-        self._home.pack_forget()
-        page = factory()
-        page.pack(fill="both", expand=True, padx=26, pady=22)
-        self._setup_page = page
+        self._close_model_picker()
+        with theme.freeze_redraw(self):
+            page = factory()
+            self._home.pack_forget()
+            page.pack(fill="both", expand=True, **(pad or {"padx": 26, "pady": 22}))
+            self._setup_page = page
 
     def _open_claude_setup(self):
         self._open_setup(lambda: claude_setup.ClaudeSetupPage(
@@ -1160,23 +1298,31 @@ class Dashboard(ctk.CTk):
                 pass
 
     def _close_setup(self):
-        self._close_setup_page()
-        self.data = load_config()      # the page saved a new key/provider/model: pick it up
-        self._home.pack(fill="both", expand=True, **HOME_PAD)
+        with theme.freeze_redraw(self):
+            self._close_setup_page()
+            self.data = load_config()      # the page saved a new key/provider/model: pick it up
+            self._home.pack(fill="both", expand=True, **HOME_PAD)
         self._schedule_fit()
         self._refresh_heavy(use_cache=False)
 
     def _on_theme_pick(self, new_theme: str):
-        theme.apply_theme(new_theme)
-        self.data = update_config(theme=new_theme)
-        self._refresh_theme_buttons()
+        # Every widget repaints for the new theme: shown once, finished, instead of card by card.
+        with theme.freeze_redraw(self):
+            theme.apply_theme(new_theme)
+            self.data = update_config(theme=new_theme)
+            self._refresh_theme_buttons()
 
     def _toggle_theme(self):
         # 'system' resolves to what Windows shows: the button always flips what is on screen.
         self._on_theme_pick("light" if theme.effective_theme() == "dark" else "dark")
 
     def _on_escape(self):
-        if self._setup_page is not None:
+        page = self._setup_page
+        if page is None:
+            self._close_model_picker()
+        elif isinstance(page, QuickSettingsPage):
+            page._on_close()            # asks about unsaved edits first
+        else:
             self._close_setup()
 
     def _refresh_theme_buttons(self):
@@ -1441,18 +1587,84 @@ class Dashboard(ctk.CTk):
     # Settings / Exit
     # ------------------------------------------------------------------
     def _on_settings(self):
-        # If the agent is running, stop it before opening the settings
+        """Opens the settings as a page of this window (it used to destroy the window and open another one).
+
+        The page is kept after the first visit and shown again while the values it displays are unchanged:
+        building its ~240 widgets is what made opening the settings slow."""
+        if self._setup_page is not None:
+            return
+        # If the agent is running, stop it before opening the settings (they take effect on the next start).
         if self._is_agent_running():
             self._stop_agent()
-        self._close_setup_page()
-        self.destroy()
+        current = load_config()
+        cached = getattr(self, "_settings_page", None)
+        if cached is not None and not cached.reusable_for(current):
+            cached.close()
+            cached = None
+        self.title(_loc("settings_window_title", self._lang))
+        if cached is not None:
+            cached.reuse(current)
+            self._open_setup(lambda: cached, pad=HOME_PAD)
+            return
+
+        def build():
+            page = QuickSettingsPage(self, on_back=self._close_settings, on_saved=self._settings_saved)
+            self._settings_page = page
+            return page
+
+        self._open_setup(build, pad=HOME_PAD)
+
+    def _hide_settings_page(self):
+        """Takes the settings page off screen but keeps it built for the next visit."""
+        self.title(_loc("window_title", self._lang, name=self.data.get("assistant_name", "Pixie")))
+        page, self._setup_page = self._setup_page, None
+        if page is not None:
+            page.pack_forget()
+
+    def _close_settings(self):
+        """"← Back" on the settings page: the home screen as it was."""
+        with theme.freeze_redraw(self):
+            self._hide_settings_page()
+            self._home.pack(fill="both", expand=True, **HOME_PAD)
+        self._schedule_fit()
+
+    def _settings_saved(self, _data, language_changed: bool):
+        """"Save" on the settings page: back home, redrawn with the new name, language, project, theme…"""
+        with theme.freeze_redraw(self):
+            self._hide_settings_page()
+            if language_changed and getattr(self, "_settings_page", None) is not None:
+                self._settings_page.close()         # its texts are in the old language
+                self._settings_page = None
+            self.data = load_config()
+            self._lang = self.data.get("language", "en")
+            theme.apply_theme(self.data.get("theme", "system"))
+            self.title(_loc("window_title", self._lang, name=self.data.get("assistant_name", "Pixie")))
+            self._rebuild_home()
+        self._schedule_fit()
+
+    def _rebuild_home(self):
+        """Builds the home column again in place (same window, no flicker: called inside freeze_redraw)."""
+        if getattr(self, "_plugin_retry_job", None):
+            try:
+                self.after_cancel(self._plugin_retry_job)
+            except Exception:
+                pass
+            self._plugin_retry_job = None
+        self._close_model_picker()
+        old = self._home
+        self._update_banner = None
+        self._update_status_label = None
+        self._update_buttons = None
+        self._update_slot = None
+        self._build_ui()
         try:
-            from onboarding import run_onboarding
-            run_onboarding(edit_mode=True)
+            old.destroy()
         except Exception:
             pass
-        # After the settings, show the dashboard again (recursively, through run_dashboard).
-        self.action = "settings_done"
+        tkinter.Misc.bind(self._home, "<Configure>", lambda _e: self._schedule_fit(), "+")
+        self._refresh_agent_state()
+        if self._update_info is not None:
+            self._show_update_banner(self._update_info)
 
     def _on_exit(self):
         """Closing with the X: kill ALL agent processes and exit."""

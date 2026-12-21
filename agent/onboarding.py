@@ -653,35 +653,36 @@ class OnboardingWizard(ctk.CTk):
 # Quick Settings: compact editing screen for an already configured app
 # ---------------------------------------------------------------------------
 
-class QuickSettingsWindow(ctk.CTk):
-    """Opened by the "Settings" button in the dashboard once onboarding is done.
+class QuickSettingsPage(ctk.CTkFrame):
+    """The settings screen, shown INSIDE the home window ("Settings" on the home screen) once onboarding is done.
 
     Unlike OnboardingWizard, this is ONE scrollable screen with all
     saved parameters at once (labeled fields and drop-downs),
     with no step-by-step "Next →". The user does not have to go through the whole animated
     setup from scratch to change, say, just the voice or the theme.
 
+    It used to be a window of its own: the home window was destroyed, the settings window was built (each control
+    popping in one after another) and on Close the home window was built again from scratch. As a page it swaps
+    with the home column in place, like the second-brain connection pages.
+
+    on_back(): leave without saving (asks first when there are unsaved edits);
+    on_saved(data, language_changed): Save was pressed and config.json is written — the host goes back home.
+
     The Pixie Pro license is the first section: the key is what people paste most often.
     """
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, master, on_back=None, on_saved=None):
+        super().__init__(master, fg_color="transparent")
         self.data = load_config()
         self._lang = _lang_of(self.data)
+        self._on_back_cb = on_back
+        self._on_saved_cb = on_saved
+        self._closed = False
         L = self._t
-        theme.apply_theme(_saved_theme(self.data))
-        self.configure(fg_color=theme.COLOR_BG)
-
-        self.title(L("settings_window_title"))
-        self.minsize(theme.APP_MIN_W, theme.APP_MIN_H)
-        theme.center_window(self, SETTINGS_W, SETTINGS_H)
-        theme.set_window_icon(self)
-        theme.style_frame(self)
         self.saved = False
-        self.reopen = False  # True → the window is recreated in the new language (see run_onboarding)
+        self.reopen = False  # True → the language changed: the host redraws everything in the new language
 
-        outer = ctk.CTkFrame(self, fg_color="transparent")
-        outer.pack(fill="both", expand=True, padx=theme.APP_PAD_X, pady=(18, 14))
+        outer = self
 
         # Top bar like the home screen: the status dot + the title on the left.
         head = ctk.CTkFrame(outer, fg_color="transparent")
@@ -706,6 +707,8 @@ class QuickSettingsWindow(ctk.CTk):
         # plain frame kept the old theme's colour around the cards.
         scroll = theme.ScrollArea(outer)
         scroll.pack(fill="both", expand=True)
+        self._scroll = scroll
+        self._built_from = dict(self.data)
 
         # Each settings group is a separate island, like the Pixie panel pop-ups.
         self._build_field_license(scroll)
@@ -729,19 +732,64 @@ class QuickSettingsWindow(ctk.CTk):
         self.status_label = theme.autowrap(ctk.CTkLabel(nav, text="", font=theme.FONT_SMALL,
                                                         text_color=theme.COLOR_SUCCESS, justify="left", anchor="w"))
         self.status_label.pack(side="top", fill="x")
-        theme.button(nav, L("close_btn"), "ghost", width=110, command=self._on_close).pack(side="left")
+        # "← Back" where Close used to be, in the same style as the second-brain pages (a link with an arrow).
+        theme.button(nav, L("back_btn"), "link", height=34, width=110, command=self._on_close).pack(side="left")
         theme.button(nav, L("save_btn"), "primary", width=140, command=self._save).pack(side="right")
 
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-        # Ctrl+S saves (by the physical key: works in the Cyrillic layout too), Esc closes.
-        theme.bind_shortcut(self, "<Escape>", self._on_close)
-        self.bind("<Control-KeyPress>", self._on_ctrl_key, "+")
+        # Ctrl+S saves (by the physical key: works in the Cyrillic layout too). Bound on the window while the page
+        # is shown and removed in close(); Esc is routed here by the host window.
+        top = self.winfo_toplevel()
+        self._ctrl_bind = (top, top.bind("<Control-KeyPress>", self._on_ctrl_key, "+"))
         self.after(300, self._remember_initial)
+
+    # The config keys this page shows: the host keeps the built page between visits (building ~240 widgets is
+    # the slow part of opening it) and reuses it while none of these changed.
+    SHOWN_KEYS = ("language", "theme", "ai_provider", "live_model", "gemini_api_key", "assistant_name", "voice_name",
+                  "personality", "project_type", "ue_project_path", "gdd_path", "audio_input_device",
+                  "audio_output_device", "mic_mode", "ptt_hotkey", "license_key")
+
+    def shown_values(self, data: dict | None = None) -> tuple:
+        data = self.data if data is None else data
+        return tuple(data.get(key) for key in self.SHOWN_KEYS)
+
+    def reusable_for(self, data: dict) -> bool:
+        """True when the built page still shows exactly `data` (and holds no edits left from the last visit)."""
+        if self._closed:
+            return False
+        try:
+            return self.shown_values(data) == self.shown_values(self._built_from) and not self._has_unsaved_changes()
+        except Exception:
+            return False
+
+    def reuse(self, data: dict) -> None:
+        """Shown again: work on the CURRENT config (the home screen may have changed other keys meanwhile)."""
+        self.data = dict(data)
+        self.saved = False
+        self.reopen = False
+        try:
+            self.status_label.configure(text="")
+            self._scroll.scroll_to_top()
+        except Exception:
+            pass
+
+    def close(self):
+        """The host removes the page: drop the window-wide shortcut and the widgets."""
+        if self._closed:
+            return
+        self._closed = True
+        top, funcid = getattr(self, "_ctrl_bind", (None, None))
+        theme._unbind_one(top, "<Control-KeyPress>", funcid)
+        try:
+            self.destroy()
+        except Exception:
+            pass
 
     def _t(self, key: str, **kwargs) -> str:
         return _loc(key, self._lang, **kwargs)
 
     def _on_ctrl_key(self, event):
+        if self._closed or not self.winfo_ismapped():
+            return None                          # the page is kept hidden between visits: Ctrl+S is not for it then
         if getattr(event, "keycode", 0) == 83:   # S
             self._save()
             return "break"
@@ -1264,7 +1312,7 @@ class QuickSettingsWindow(ctk.CTk):
         win.title(L("voice_ptt_capture_title"))
         win.configure(fg_color=theme.COLOR_BG)
         win.resizable(False, False)
-        win.transient(self)
+        win.transient(self.winfo_toplevel())
         theme.set_window_icon(win)
         body = ctk.CTkFrame(win, fg_color=theme.COLOR_CARD, corner_radius=theme.RADIUS, border_width=1,
                             border_color=theme.COLOR_BORDER)
@@ -1367,29 +1415,65 @@ class QuickSettingsWindow(ctk.CTk):
         return self.data
 
     def _save(self):
+        """Writes config.json and goes back to the home screen (the host redraws it with the new values)."""
+        if self._closed:
+            return
         data = self._collect()
         save_config(data)
         self.saved = True
-        if data["language"] != self._lang:
-            # The language changed: recreate the window in the new language.
-            self.reopen = True
-            self.destroy()
+        self.reopen = data["language"] != self._lang
+        self._built_from = dict(data)
+        self._remember_initial()
+        if self._on_saved_cb is not None:
+            self._on_saved_cb(dict(data), self.reopen)
             return
         self._remember_initial()
         self.status_label.configure(text=self._t("saved_label"))
-        self.after(1500, lambda: self.status_label.configure(text=""))
+        self.after(1500, lambda: self.status_label.configure(text="") if not self._closed else None)
 
     def _on_close(self):
-        """Close; with unsaved edits ask first (Yes = save and close, No = drop them, Cancel = stay)."""
+        """Back; with unsaved edits ask first (Yes = save and go back, No = drop them, Cancel = stay)."""
+        if self._closed:
+            return
         if self._has_unsaved_changes():
             from tkinter import messagebox
-            answer = messagebox.askyesnocancel(self._t("unsaved_title"), self._t("unsaved_text"), parent=self)
+            answer = messagebox.askyesnocancel(self._t("unsaved_title"), self._t("unsaved_text"),
+                                               parent=self.winfo_toplevel())
             if answer is None:
                 return
             if answer:
                 self._save()
-                if self.reopen:
-                    return      # _save already closed the window to reopen it in the new language
+                return
+        # A theme tried on this page but not saved must not stay on screen.
+        theme.apply_theme(_saved_theme(load_config()))
+        if self._on_back_cb is not None:
+            self._on_back_cb()
+
+
+class QuickSettingsWindow(ctk.CTk):
+    """The settings page in a window of its own (run_onboarding(edit_mode=True), e.g. from the command line).
+    The app itself opens QuickSettingsPage inside the home window."""
+
+    def __init__(self):
+        super().__init__()
+        data = load_config()
+        theme.apply_theme(_saved_theme(data))
+        self.configure(fg_color=theme.COLOR_BG)
+        self.title(_loc("settings_window_title", _lang_of(data)))
+        self.minsize(theme.APP_MIN_W, theme.APP_MIN_H)
+        theme.center_window(self, SETTINGS_W, SETTINGS_H)
+        theme.set_window_icon(self)
+        theme.style_frame(self)
+        self.saved = False
+        self.reopen = False
+        self.page = QuickSettingsPage(self, on_back=self.destroy, on_saved=self._saved)
+        self.page.pack(fill="both", expand=True, padx=theme.APP_PAD_X, pady=(18, 14))
+        self.protocol("WM_DELETE_WINDOW", self.page._on_close)
+        theme.bind_shortcut(self, "<Escape>", self.page._on_close)
+
+    def _saved(self, _data, language_changed: bool):
+        self.saved = True
+        self.reopen = language_changed
         self.destroy()
 
 

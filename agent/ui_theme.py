@@ -137,11 +137,101 @@ def resolve_theme(theme: str | None) -> str:
     return theme if theme in ("light", "dark") else system_theme()
 
 
+def _stop_ctk_title_bar_blink() -> None:
+    """CTk recolours the Windows title bar by HIDING the whole window and showing it again (withdraw +
+    deiconify): when a window is created, when its mainloop starts and on every light/dark switch. That was the
+    "the window vanishes and opens again" blink. Pixie colours the title bar itself through DWM (style_frame), so
+    CTk's own trick is switched off for every window and pop-up."""
+    for cls in (ctk.CTk, ctk.CTkToplevel):
+        try:
+            cls._deactivate_windows_window_header_manipulation = True
+        except Exception:
+            pass
+
+
+_stop_ctk_title_bar_blink()
+
+
+def _skip_idle_flush_in_draw() -> None:
+    """CTkOptionMenu._draw and CTkScrollbar._draw end with canvas.update_idletasks() — an APP-WIDE flush of all
+    pending layout. Inside a scrollable column every new drop-down re-laid out the whole column, which redrew
+    its scrollbar, which flushed again…: building the settings page took 3–4 s and switching pages stuttered.
+    Tk paints the canvas on its next idle pass anyway, so the flush is skipped (the drawing itself is unchanged)."""
+    def noop():
+        return None
+
+    for cls in (ctk.CTkOptionMenu, ctk.CTkScrollbar):
+        original = cls._draw
+        if getattr(original, "_pixie_no_flush", False):
+            continue
+
+        def _draw(self, *args, _original=original, **kwargs):
+            canvas = getattr(self, "_canvas", None)
+            if canvas is None:
+                return _original(self, *args, **kwargs)
+            canvas.update_idletasks = noop
+            try:
+                return _original(self, *args, **kwargs)
+            finally:
+                try:
+                    del canvas.update_idletasks
+                except AttributeError:
+                    pass
+
+        _draw._pixie_no_flush = True
+        cls._draw = _draw
+
+
+_skip_idle_flush_in_draw()
+
+
 def apply_theme(theme: str) -> None:
     """theme: 'system' | 'light' | 'dark'. Switches the CTk mode on the fly."""
     ctk.set_appearance_mode(resolve_theme(theme))
     _install_ctk_theme()
     _restyle_frames()
+
+
+class freeze_redraw:
+    """`with freeze_redraw(window): ...` — the window keeps showing its old picture while the block rebuilds or
+    swaps its content, then paints the finished result in one go.
+
+    Without it every CTk widget drew itself on its own <Configure> event, so opening a page showed the controls
+    popping in one after another (and half-drawn cards). Windows only (WM_SETREDRAW); elsewhere a no-op.
+    """
+
+    WM_SETREDRAW = 0x000B
+    RDW_FLAGS = 0x0001 | 0x0004 | 0x0080 | 0x0400 | 0x0100   # INVALIDATE | ERASE | ALLCHILDREN | FRAME | UPDATENOW
+
+    def __init__(self, win):
+        self.win = win
+        self.hwnd = 0
+
+    def __enter__(self):
+        try:
+            import ctypes
+            top = self.win.winfo_toplevel()
+            if top.winfo_viewable():
+                self.hwnd = ctypes.windll.user32.GetParent(top.winfo_id()) or top.winfo_id()
+                ctypes.windll.user32.SendMessageW(self.hwnd, self.WM_SETREDRAW, 0, 0)
+        except Exception:
+            self.hwnd = 0
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self.win.update_idletasks()
+            self.win.update()            # the <Configure> redraws of the new widgets happen here, unseen
+        except Exception:
+            pass
+        if self.hwnd:
+            try:
+                import ctypes
+                ctypes.windll.user32.SendMessageW(self.hwnd, self.WM_SETREDRAW, 1, 0)
+                ctypes.windll.user32.RedrawWindow(self.hwnd, None, None, self.RDW_FLAGS)
+            except Exception:
+                pass
+        return False
 
 
 def effective_theme() -> str:
@@ -846,7 +936,8 @@ class Tooltip:
         self._text = text_or_fn
         self._tip = None
         self._job = None
-        for target in (widget, getattr(widget, "_canvas", None), getattr(widget, "_text_label", None)):
+        for target in (widget, getattr(widget, "_canvas", None), getattr(widget, "_text_label", None),
+                       getattr(widget, "_label", None)):      # CTkLabel draws its text in an inner tk.Label
             if target is not None:
                 target.bind("<Enter>", self._schedule, "+")
                 target.bind("<Leave>", self._hide, "+")
