@@ -122,6 +122,7 @@ jobs:
             --hidden-import=hotkeys `
             --hidden-import=control_pill `
             --hidden-import=brain_console `
+            --hidden-import=brain_settings `
             --hidden-import=ue_bridge `
             --hidden-import=ue58_core `
             --hidden-import=plugin_builder `
