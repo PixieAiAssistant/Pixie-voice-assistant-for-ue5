@@ -19,6 +19,7 @@ import webbrowser
 
 import customtkinter as ctk
 
+import brain_settings
 import claude_agent
 import claude_setup
 import cli_brains
@@ -792,6 +793,10 @@ class Dashboard(ctk.CTk):
         self.heavy_btn = theme.button(self.heavy_actions, "", "secondary", height=30, command=self._on_heavy_action)
         self.heavy_window_btn = theme.button(self.heavy_actions, _loc("brain_title", self._lang) + "  ↗", "secondary",
                                              height=30, command=self._on_open_brain_window)
+        # Model / reasoning for the selected brain (compact: two rows + one short note, no scrolling).
+        theme.hairline(card)
+        self._brain_cfg = ctk.CTkFrame(card, fg_color="transparent")
+        self._brain_cfg.pack(fill="x", padx=16, pady=(8, 4))
         # Pictures from prompts (generate_image): Google bills image models, so it is the user's explicit choice.
         theme.hairline(card)
         img_row = ctk.CTkFrame(card, fg_color="transparent")
@@ -841,6 +846,108 @@ class Dashboard(ctk.CTk):
         self.data = update_config(**{flag: bool(self.heavy_switch_var.get())})
         self._refresh_heavy(use_cache=True)
 
+    def _render_brain_settings(self):
+        """Model + reasoning rows for the selected brain. Compact enough to keep the home screen unscrolled."""
+        frame = getattr(self, "_brain_cfg", None)
+        if frame is None or not self.winfo_exists():
+            return
+        for child in list(frame.winfo_children()):
+            child.destroy()
+        provider = self._heavy_provider()
+        label_w, menu_w = 96, 250
+
+        model_row = ctk.CTkFrame(frame, fg_color="transparent")
+        model_row.pack(fill="x", pady=(0, 6))
+        ctk.CTkLabel(model_row, text=_loc("brain_model_label", self._lang), font=theme.FONT_SMALL,
+                     text_color=theme.COLOR_TEXT_DIM, width=label_w, anchor="w").pack(side="left")
+        if provider == "openrouter":
+            model = str(getattr(self._openrouter_state, "model", "") or
+                        self.data.get(brain_settings.model_key("openrouter")) or "").strip()
+            text = self._short_model_name(model) if model else _loc("brain_model_openrouter_choose", self._lang)
+            theme.button(model_row, text + "  ▾", "secondary", height=30, font=theme.FONT_SMALL, width=menu_w,
+                         command=self._on_openrouter_action).pack(side="right")
+        else:
+            choices = list(brain_settings.MODEL_OPTIONS.get(provider, []))
+            current = str(self.data.get(brain_settings.model_key(provider)) or "").strip()
+            if current and current not in {c[0] for c in choices}:
+                choices.insert(1, (current, None, current))
+            labels = [self._brain_choice_label(c) for c in choices]
+            chosen = current if current in {c[0] for c in choices} else ""
+            var = ctk.StringVar(value=self._brain_choice_label(next(c for c in choices if c[0] == chosen)))
+            theme.option_menu(model_row, values=labels, variable=var, width=menu_w, height=30,
+                              font=theme.FONT_SMALL,
+                              command=lambda label, p=provider: self._on_brain_model_pick(p, label)).pack(side="right")
+
+        reason_row = ctk.CTkFrame(frame, fg_color="transparent")
+        reason_row.pack(fill="x", pady=(0, 2))
+        ctk.CTkLabel(reason_row, text=_loc("brain_reasoning_label", self._lang), font=theme.FONT_SMALL,
+                     text_color=theme.COLOR_TEXT_DIM, width=label_w, anchor="w").pack(side="left")
+        choices = list(brain_settings.REASONING_OPTIONS.get(provider, []))
+        values = [c[0] for c in choices]
+        labels = [self._brain_choice_label(c) for c in choices]
+        current = brain_settings.normalize_reasoning(provider, self.data.get(brain_settings.reasoning_key(provider)))
+        if provider == "codex":
+            idx = values.index(current) if current in values else 0
+            val_lbl = ctk.CTkLabel(reason_row, text=labels[idx], font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT,
+                                   width=104, anchor="e")
+            val_lbl.pack(side="right")
+
+            last = [idx]
+
+            def moved(value, labels=labels, val_lbl=val_lbl, values=values, last=last, p=provider):
+                i = max(0, min(len(values) - 1, int(round(float(value)))))
+                val_lbl.configure(text=labels[i])
+                if i != last[0]:
+                    last[0] = i
+                    self._save_brain_reasoning(p, values[i])
+
+            slider = ctk.CTkSlider(reason_row, from_=0, to=max(1, len(values) - 1),
+                                   number_of_steps=max(1, len(values) - 1), width=136, height=18,
+                                   fg_color=theme.COLOR_BORDER, progress_color=theme.ACCENT,
+                                   button_color=theme.ACCENT, button_hover_color=theme.ACCENT_HOVER,
+                                   command=moved)
+            slider.set(idx)
+            slider.pack(side="right", padx=(0, 8))
+        else:
+            var = ctk.StringVar(value=brain_settings.reasoning_label(provider, current, self._lang))
+            theme.option_menu(reason_row, values=labels, variable=var, width=menu_w, height=30,
+                              font=theme.FONT_SMALL,
+                              command=lambda label, p=provider: self._on_brain_reasoning_pick(p, label)).pack(side="right")
+
+        note_key = "brain_gemini_orchestrator_note" if provider == "gemini" else "brain_reasoning_note"
+        theme.autowrap(ctk.CTkLabel(frame, text=_loc(note_key, self._lang), font=theme.FONT_SMALL,
+                                    text_color=theme.COLOR_TEXT_FAINT, justify="left", anchor="w"),
+                       pad=30).pack(fill="x", pady=(2, 0))
+
+    def _brain_choice_label(self, entry) -> str:
+        return brain_settings.choice_label(entry, self._lang)
+
+    @staticmethod
+    def _short_model_name(text, limit: int = 30) -> str:
+        text = str(text or "").strip()
+        return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+    def _on_brain_model_pick(self, provider: str, label: str):
+        for entry in brain_settings.MODEL_OPTIONS.get(provider, []):
+            if self._brain_choice_label(entry) == label:
+                self.data = update_config(**{brain_settings.model_key(provider): entry[0]})
+                return
+        current = str(self.data.get(brain_settings.model_key(provider)) or "").strip()
+        if current and label == current:
+            return
+
+    def _on_brain_reasoning_pick(self, provider: str, label: str):
+        for entry in brain_settings.REASONING_OPTIONS.get(provider, []):
+            if self._brain_choice_label(entry) == label:
+                self._save_brain_reasoning(provider, entry[0])
+                return
+
+    def _save_brain_reasoning(self, provider: str, value: str):
+        value = brain_settings.normalize_reasoning(provider, value)
+        if str(self.data.get(brain_settings.reasoning_key(provider)) or "") == value:
+            return
+        self.data = update_config(**{brain_settings.reasoning_key(provider): value})
+
     def _on_heavy_action(self):
         """Opens the connection page of the selected brain (Claude or OpenRouter)."""
         if self._heavy_provider() == "openrouter":
@@ -854,6 +961,7 @@ class Dashboard(ctk.CTk):
         if not hasattr(self, "heavy_status_label"):
             return      # the group is hidden (no Unreal project chosen)
         provider = self._heavy_provider()
+        self._render_brain_settings()
         if provider in cli_brains.CLI_PROVIDERS:
             text = _loc("cli_checking", self._lang, name=cli_brains.LABELS[provider])
         else:
@@ -932,6 +1040,8 @@ class Dashboard(ctk.CTk):
                   "error": ("openrouter_connect_btn", self._on_openrouter_action),
                   "ready": ("openrouter_settings_btn", self._on_openrouter_action)}.get(status.code)
         self._layout_heavy_actions((_loc(action[0], self._lang), action[1]) if action else None)
+        if hasattr(self, "_brain_cfg"):
+            self._render_brain_settings()
 
     def _on_openrouter_action(self):
         self._open_openrouter_setup()

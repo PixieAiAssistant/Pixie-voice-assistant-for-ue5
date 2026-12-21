@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+import brain_settings
 import claude_agent
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -783,10 +784,20 @@ def clean_login_message(text: str) -> str:
 
 
 # ================================================================================================ commands
-def _gemini_settings(folder: str, url: str, token: str) -> str:
+def _gemini_settings(folder: str, mcp: dict | None, config: dict | None = None) -> str:
+    """Settings for one Gemini CLI task: Pixie's MCP server and/or the chosen thinking level/budget."""
+    data: dict[str, Any] = {}
+    if isinstance(mcp, dict) and mcp.get("url") and mcp.get("token"):
+        data["mcpServers"] = {"pixie": {"httpUrl": mcp["url"],
+                                        "headers": {"Authorization": f"Bearer {mcp['token']}"},
+                                        "timeout": 600000, "trust": True}}
+    cfg = config or {}
+    model_configs = brain_settings.gemini_model_configs(cfg.get("gemini_model"), cfg.get("gemini_reasoning"))
+    if model_configs:
+        data["modelConfigs"] = model_configs
+    if not data:
+        return ""
     path = os.path.join(folder, "pixie_gemini_settings.json")
-    data = {"mcpServers": {"pixie": {"httpUrl": url, "headers": {"Authorization": f"Bearer {token}"},
-                                     "timeout": 600000, "trust": True}}}
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f)
     return path
@@ -803,6 +814,9 @@ def build_command(provider: str, cli: str, config: dict, cwd: str, mcp: dict | N
             cmd += ["--cd", cwd]
         if model:
             cmd += ["--model", model]
+        effort = brain_settings.codex_effort(config)
+        if effort:
+            cmd += ["-c", f'model_reasoning_effort="{effort}"']
         if allow_shell:
             cmd.append("--dangerously-bypass-approvals-and-sandbox")
         else:
@@ -1030,8 +1044,10 @@ def run_task(job, provider: str, cli: str, prompt: str, config: dict, cwd: str, 
         extra = {"PIXIE_TASK_ID": job.id}
         if mcp:
             extra["PIXIE_MCP_TOKEN"] = mcp["token"]
-            if provider == "gemini":
-                extra["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = _gemini_settings(tmp, mcp["url"], mcp["token"])
+        if provider == "gemini":
+            gemini_settings = _gemini_settings(tmp, mcp, config)
+            if gemini_settings:
+                extra["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = gemini_settings
         cmd = build_command(provider, cli, config, cwd, mcp, add_dirs, resume=resume)
         env = child_env(provider, config, extra)
         if getattr(job, "cancel_requested", False):

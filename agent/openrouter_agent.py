@@ -32,6 +32,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+import brain_settings
 import claude_agent   # scrub_env() and the shared "no secrets in child processes" rule
 import win_system
 from config_loader import BASE_DIR
@@ -599,12 +600,15 @@ def extract_completion(data: Any) -> dict:
 
 def chat_completion(model: str, messages: list[dict], tools: list[dict] | None, api_key: str,
                     timeout: float = REQUEST_TIMEOUT, attempts: int = 3,
-                    cancel: Callable[[], bool] | None = None) -> Any:
+                    cancel: Callable[[], bool] | None = None,
+                    reasoning: dict | None = None) -> Any:
     """POST /chat/completions. `usage: {include: true}` asks OpenRouter to report the real USD cost."""
     payload: dict[str, Any] = {"model": model, "messages": messages, "usage": {"include": True}}
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
+    if reasoning:
+        payload["reasoning"] = reasoning
     return _request("POST", f"{API_BASE}/chat/completions", api_key=api_key, payload=payload,
                     timeout=timeout, attempts=attempts, cancel=cancel)
 
@@ -1301,6 +1305,7 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
         max_turns = 100
     max_cost = max(0.0, float(cfg.get("openrouter_max_cost_usd") or 0))
     direct = bool(cfg.get("_direct"))
+    reasoning = brain_settings.openrouter_reasoning_payload(cfg)
 
     mcp_client: McpClient | None = None
     mcp_failed = False
@@ -1382,7 +1387,7 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
         turns += 1
         try:
             data = chat_completion(model, messages, tools, key, timeout=min(remaining, REQUEST_TIMEOUT),
-                                   cancel=cancel)
+                                   cancel=cancel, reasoning=reasoning)
             if cancel():
                 return stop(False, "cancelled by the user")
             result = extract_completion(data)

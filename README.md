@@ -154,6 +154,12 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Codex to model a wooden barrel in Blender and bring it into the level."
 > "Make a coin pickup sound."
 
+## What's new in 1.9.6
+
+* **Stop button freeze fixed:** hovering Stop used to trigger an endless Tk hover-redraw loop (the click never got processed). Hover now only updates the existing button image, Stop cancels immediately, and the second-brain window stays responsive.
+* **Model + reasoning settings on the Home second-brain card:** Claude Code, Codex CLI, Gemini CLI and OpenRouter — provider-specific reasoning levels (Codex has a slider), safe `Default` choices, a quota/credits warning, Gemini's `Auto (orchestrator)` explained as info text, and OpenRouter's `reasoning` API field wired up.
+* **Second-brain chat window:** unchanged layout, with a clickable reasoning chip in the composer and the Gemini orchestrator info text.
+
 ## What's new in 1.9.5
 
 * **Stop works and never freezes the app:** the second brain's Stop button interrupts in-flight OpenRouter/MCP requests and retry waits instead of letting the task run to the end; tool calls after Stop are not executed; the transcript window draws big histories in slices and stays responsive; the home-screen Stop is off the UI thread with bounded `taskkill`.

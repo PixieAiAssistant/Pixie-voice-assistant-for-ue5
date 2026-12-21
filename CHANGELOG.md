@@ -2,6 +2,26 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.9.6
+
+Stop button freeze fixed for real, plus model and reasoning controls for every second brain.
+
+* **Stop no longer freezes the second-brain window — root cause found.** Hovering the Stop button called `_draw_composer()`, which deleted and recreated the canvas item under the cursor; Tk immediately sent `<Enter>` again, so the Tk thread span in an endless hover-redraw loop and never processed the click. Hover now updates the existing item with `itemconfigure` (no redraw), the composer is not rebuilt from hover, `JobManager.list()` is a lock-free snapshot for UI polling, `_poll` always reschedules after a TclError, and Stop sets the cancel flag immediately before the background `jobs.cancel`. Verified with a real mouse click in a live Tk probe: the job is cancelled at once and the UI stays responsive (~44 ms worst update).
+* **Model choice for all second brains on the Home card:**
+  * Claude Code: `Default (account)`, `Opus`, `Sonnet`, `Haiku`, `Fable`, `OpusPlan` (`--model`).
+  * Codex CLI: `Default (account)`, `GPT-6.2 Sol`, `GPT-6.1 Terra`, `GPT-6.3 Astra`, `Luna` (`--model`).
+  * Gemini CLI: `Auto (orchestrator)` (default), `Auto (Gemini 3)`, `Auto (Gemini 2.5)`, Gemini 3.1 Pro/Flash-Lite, Gemini 2.5 Pro/Flash/Flash-Lite (`--model`).
+  * OpenRouter: the existing searchable model picker (the Model row opens it directly and shows the current model).
+* **Provider-specific reasoning, safe by default (empty = provider default):**
+  * Claude Code: Default / Low / Medium / High / Extra high / Max → `--effort` (interactive Claude window gets `--model`/`--effort` too).
+  * Codex CLI: a slider Default / Low / Medium / High / Extra high / Max / Ultra → `-c model_reasoning_effort="…"`.
+  * Gemini CLI: Default / Low / Medium / High → `thinkingBudget` (1024/4096/8192) for 2.5 models and `thinkingLevel` (LOW/MEDIUM/HIGH) for Gemini 3, written as `modelConfigs.overrides` into the task's Gemini settings file; the Auto/orchestrator model is explained as info text on Home and in the chat window.
+  * OpenRouter: Default / Off / Minimal / Low / Medium / High / Extra high / Max → the API `reasoning` field (`{"effort": …}` or `{"enabled": false}`).
+  * A short localized note on the card warns that higher reasoning spends more plan quota/credits; `Default` leaves the provider's own setting.
+* **Chat window:** unchanged layout, now shows the reasoning mode as a clickable chip in the composer (dark popup list, updates the config for the next/continued task) and shows `Auto (orchestrator: Pro/Flash)` for Gemini in Auto mode.
+* **Localization:** all new labels, notes, chips and popup items in the 8 UI languages; the card stays within the standard 468×760 window on every language (measured; max 718 logical px).
+* **Tests:** new `test_brain_model_reasoning_196.py` (16), `test_stop_fixes_195.py` extended to 20 (hover/poll/lock-free regressions); full suite 754 tests, OK.
+
 ## 1.9.5
 
 Critical fix: stopping the second brain no longer hangs the app or lets the task finish on its own; clean memory on uninstall.

@@ -119,6 +119,9 @@ class JobManager:
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._jobs: dict[int, Job] = {}
+        # Lock-free snapshot for UI polling (brain_console._refresh runs on the Tk thread every 180 ms):
+        # reading it can never wait for a job thread holding `_lock` during cancel/kill.
+        self._snapshot: tuple[Job, ...] = ()
         self._next_id = 1
         self._announcements: list[str] = []
         self._notes: list[str] = []
@@ -167,6 +170,7 @@ class JobManager:
             if conflict is not None:
                 job.add_progress(f"waiting: {conflict.describe()}")
             self._prune()
+            self._sync_snapshot()
         self._emit(job)
         self._schedule()
         return job
@@ -185,8 +189,13 @@ class JobManager:
                 job.add_progress(f"started without its lock: {conflict.describe()}")
             self._start(job)
             self._prune()
+            self._sync_snapshot()
         self._emit(job)
         return job
+
+    def _sync_snapshot(self) -> None:
+        """Call under `_lock`: publishes an immutable, id-ordered job list for lock-free UI reads."""
+        self._snapshot = tuple(sorted(self._jobs.values(), key=lambda j: j.id))
 
     def _prune(self, keep: int = 100) -> None:
         """Forgets the oldest finished jobs so a long session does not grow without limit."""
@@ -357,6 +366,7 @@ class JobManager:
                 job.state = "cancelled"
                 job.finished = job.finished or time.time()
             self.locks.release(job.owner)
+            self._sync_snapshot()
             self._cond.notify_all()
         self._emit(job)
         self._schedule()
@@ -369,8 +379,8 @@ class JobManager:
             return None
 
     def list(self, active_only: bool = False, kind: str | None = None) -> list[Job]:
-        with self._lock:
-            jobs = sorted(self._jobs.values(), key=lambda j: j.id)
+        # Lock-free: the Tk thread polls this every 180 ms, so it must never wait for a job thread.
+        jobs = self._snapshot
         return [j for j in jobs if (not active_only or j.active) and (kind is None or j.kind == kind)]
 
     def active(self, kind: str | None = None) -> list[Job]:

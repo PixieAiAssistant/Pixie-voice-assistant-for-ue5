@@ -308,6 +308,92 @@ class KillAndUninstallTest(unittest.TestCase):
         self.assertIn("EXACTLY what task", prompt)
 
 
+class StopHoverAndLockTest(unittest.TestCase):
+    def test_stop_hover_updates_the_item_without_redrawing(self):
+        calls = []
+
+        class Composer:
+            cursor = ""
+
+            def configure(self, **kw):
+                if "cursor" in kw:
+                    Composer.cursor = kw["cursor"]
+
+            def itemconfigure(self, item, **kw):
+                calls.append((item, kw))
+
+        d = object.__new__(brain_console.BrainConsole)
+        d.stop_hover = False
+        d.composer = Composer()
+        d._stop_item = 7
+        d._stop_d = 30
+        d._photo = lambda key, make: object()
+        brain_console.BrainConsole._stop_hover(d, True)
+        brain_console.BrainConsole._stop_hover(d, True)   # repeated Enter from Tk must be a no-op
+        self.assertEqual(len(calls), 1, "hover must not rebuild the composer (it used to loop forever)")
+        self.assertEqual(calls[0][0], 7)
+        self.assertEqual(Composer.cursor, "hand2")
+        brain_console.BrainConsole._stop_hover(d, False)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(Composer.cursor, "")
+
+    def test_reason_hover_updates_only_the_text_colour(self):
+        calls = []
+
+        class Composer:
+            def itemconfigure(self, item, **kw):
+                calls.append((item, kw))
+
+        d = object.__new__(brain_console.BrainConsole)
+        d.reason_hover = False
+        d.composer = Composer()
+        d._reason_item = 9
+        brain_console.BrainConsole._reason_hover(d, True)
+        brain_console.BrainConsole._reason_hover(d, True)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1]["fill"], brain_console.ACCENT_HI)
+        brain_console.BrainConsole._reason_hover(d, False)
+        self.assertEqual(calls[1][1]["fill"], brain_console.TEXT_DIM)
+
+    def test_poll_keeps_running_after_a_transient_tcl_error(self):
+        scheduled = []
+
+        class Win:
+            @staticmethod
+            def winfo_viewable():
+                raise brain_console.tk.TclError("transient")
+
+            @staticmethod
+            def after(ms, fn):
+                scheduled.append((ms, fn))
+
+        d = object.__new__(brain_console.BrainConsole)
+        d.win = Win()
+        d._run_pending = lambda: None
+        brain_console.BrainConsole._poll(d)
+        self.assertEqual(len(scheduled), 1, "a TclError must not stop the poll loop (the window would freeze)")
+
+    def test_job_list_is_lock_free_for_the_ui_thread(self):
+        import threading
+
+        jm = JobManager(LockManager())
+        acquired, release = threading.Event(), threading.Event()
+
+        def hold():
+            with jm._lock:
+                acquired.set()
+                release.wait(2)
+
+        t = threading.Thread(target=hold, daemon=True)
+        t.start()
+        self.assertTrue(acquired.wait(1))
+        started = time.monotonic()
+        self.assertEqual(jm.list(), [])
+        self.assertLess(time.monotonic() - started, 0.2, "list() must not wait for a job thread's lock")
+        release.set()
+        t.join(1)
+
+
 class ToolCancelTest(unittest.TestCase):
     def test_router_exposes_owner_cancel_to_worker_tools(self):
         class Jobs:

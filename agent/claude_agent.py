@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+import brain_settings
+
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 INSTALL_PS = "irm https://claude.ai/install.ps1 | iex"  # the official installer (used by INSTALL_SCRIPT)
 SUBSCRIPTION_METHODS = {"claude.ai", "oauth_token"}
@@ -640,10 +642,15 @@ def remove_console_mcp() -> None:
         pass
 
 
-def interactive_command(cli: str, mcp_path: str = "", resume: str = "") -> list[str]:
+def interactive_command(cli: str, mcp_path: str = "", resume: str = "", model: str = "",
+                        effort: str = "") -> list[str]:
     cmd = [cli]
     if mcp_path:
         cmd += ["--mcp-config", mcp_path, "--allowedTools", "mcp__pixie", "--append-system-prompt", INTERACTIVE_HINT]
+    if model:
+        cmd += ["--model", model]
+    if effort:
+        cmd += ["--effort", effort]
     if resume:
         cmd += ["--resume", resume]
     return cmd
@@ -667,7 +674,10 @@ def open_claude_window(config: dict | None = None, cwd: str | None = None, popen
         mcp_path = str(candidate) if candidate.is_file() else ""
     folder = cwd or project_dir(config) or os.path.expanduser("~")
     try:
-        popen(interactive_command(cli, mcp_path, resume), cwd=folder or None, env=child_env(config),
+        popen(interactive_command(cli, mcp_path, resume,
+                                  model=str((config or {}).get("claude_model") or "").strip(),
+                                  effort=brain_settings.claude_effort(config)),
+              cwd=folder or None, env=child_env(config),
               creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
     except OSError:
         return False
@@ -808,6 +818,9 @@ def build_command(cli: str, config: dict, mcp_config_path: str | None, system_fi
     model = str(config.get("claude_model") or "").strip()
     if model:
         cmd += ["--model", model]
+    effort = brain_settings.claude_effort(config)
+    if effort:
+        cmd += ["--effort", effort]
     for folder in add_dirs or []:
         if folder and os.path.isdir(folder):
             cmd += ["--add-dir", folder]

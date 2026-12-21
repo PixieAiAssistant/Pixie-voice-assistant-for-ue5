@@ -157,6 +157,7 @@ DEFAULTS: dict[str, Any] = {
     "openrouter_enabled": True,         # used only when an API key and a model are saved
     "openrouter_api_key": "",           # encrypted at rest with DPAPI (see _KEY_FIELDS)
     "openrouter_model": "",             # empty = the user has not chosen a model yet
+    "openrouter_reasoning": "",         # "" = model default | off | minimal | low | medium | high | xhigh | max
     "openrouter_allow_shell": True,     # builds and checks need the shell
     "openrouter_max_parallel": 1,
     "openrouter_timeout_min": 60,
@@ -166,6 +167,7 @@ DEFAULTS: dict[str, Any] = {
     "claude_auth": "subscription",      # subscription: API keys are hidden from the CLI | api_key: pass them through
     "claude_cli_path": "",              # empty = find it automatically
     "claude_model": "",                 # empty = the CLI default for the subscription
+    "claude_reasoning": "",             # "" = CLI default | low | medium | high | xhigh | max
     "claude_permission_mode": "acceptEdits",
     "claude_allow_shell": True,         # builds and checks need the shell
     "claude_max_parallel": 1,
@@ -176,10 +178,12 @@ DEFAULTS: dict[str, Any] = {
     "codex_auth": "subscription",       # subscription: OPENAI_API_KEY is hidden from the CLI
     "codex_cli_path": "",
     "codex_model": "",
+    "codex_reasoning": "",              # "" = model default | low | medium | high | xhigh | max | ultra
     "gemini_enabled": True,
     "gemini_auth": "subscription",      # subscription: GEMINI_API_KEY is hidden from the CLI (Login with Google)
     "gemini_cli_path": "",
-    "gemini_model": "",
+    "gemini_model": "",                 # empty = Auto (orchestrator): Gemini CLI picks Pro/Flash per step
+    "gemini_reasoning": "",             # "" = model default | low | medium | high
     # Content tools (content_tools.py). Google bills image models, so pictures from prompts are opt-in.
     "image_generation_enabled": False,
     "image_model": "",                  # empty = the first available of content_tools.IMAGE_MODELS

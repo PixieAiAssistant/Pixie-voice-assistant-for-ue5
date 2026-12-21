@@ -34,6 +34,8 @@ import os
 import re
 import threading
 import time
+
+import brain_settings
 import tkinter as tk
 import tkinter.font as tkfont
 
@@ -522,6 +524,10 @@ class BrainConsole:
         self.chip.pack(side="left")
         # Stop lives in the composer now, next to the send arrow (where chat apps keep it), see _draw_composer.
         self.stop_hover = False
+        self.reason_hover = False
+        self._reason_popup = None
+        self._reason_opened_at = 0.0
+        self._cfg_cache: tuple[float, dict] = (0.0, {})
         self.meta_lbl = tk.Label(top, text="", bg=BG, fg=TEXT_FAINT, font=self.f_small)
         self.meta_lbl.pack(side="right", padx=(0, px(20)))
         tk.Frame(main, bg=BORDER, height=max(1, px(1))).pack(fill="x")
@@ -549,6 +555,10 @@ class BrainConsole:
         self.composer.tag_bind("stop", "<Button-1>", lambda _e: self._stop())
         self.composer.tag_bind("stop", "<Enter>", lambda _e: self._stop_hover(True))
         self.composer.tag_bind("stop", "<Leave>", lambda _e: self._stop_hover(False))
+        self.composer.tag_bind("reason", "<Button-1>", self._open_reason_menu)
+        self.composer.tag_bind("reason", "<Enter>", lambda _e: self._reason_hover(True))
+        self.composer.tag_bind("reason", "<Leave>", lambda _e: self._reason_hover(False))
+        self.win.bind("<Button-1>", self._reason_click_outside, add="+")
         self.input.bind("<Return>", self._on_return)
         self.input.bind("<KeyPress>", lambda _e: self.input.after_idle(self._update_placeholder), "+")
         self.input.bind("<<Modified>>", self._on_modified)
@@ -777,6 +787,9 @@ class BrainConsole:
         c.delete("bg")
         c.delete("send")
         c.delete("stop")
+        c.delete("reason")
+        self._stop_item = None
+        self._reason_item = None
         width = max(px(200), c.winfo_width())
         side = max(px(28), (width - px(COLUMN)) // 2)
         x0, x1, y0, y1 = side - px(8), width - side + px(8), px(10), px(104)
@@ -812,21 +825,30 @@ class BrainConsole:
                           tags="send")
         # stop: left of the send arrow while the selected session is working (typing still talks to the model)
         left_edge = bx - d // 2
+        self._stop_d = d
         if busy:
             sx = bx - d - px(8)
             stop = self._photo(("stop", d, self.stop_hover), lambda: stop_image(d, self.stop_hover, SURFACE))
             if stop is not None:
-                c.create_image(sx, by, image=stop, anchor="center", tags="stop")
+                self._stop_item = c.create_image(sx, by, image=stop, anchor="center", tags="stop")
             else:
                 r = d / 2
-                c.create_oval(sx - r, by - r, sx + r, by + r, fill=TEXT, outline="", tags="stop")
+                self._stop_item = c.create_oval(sx - r, by - r, sx + r, by + r, fill=TEXT, outline="", tags="stop")
                 c.create_rectangle(sx - d * 0.17, by - d * 0.17, sx + d * 0.17, by + d * 0.17, fill=BG, outline="",
                                    tags="stop")
             left_edge = sx - d // 2
-        # under the input: which brain answers, and the Enter hint — cut to the space left of the buttons
+        # under the input: which brain answers, the reasoning mode (clickable), and the Enter hint
         cap_x = x0 + px(18)
-        caption = self._fit(self._composer_caption(), self.f_small, max(px(40), left_edge - px(14) - cap_x))
-        c.create_text(cap_x, y1 - px(22), text=caption, anchor="w", fill=TEXT_FAINT, font=self.f_small, tags="bg")
+        reason_max = max(px(80), int((left_edge - cap_x) * 0.42))
+        reason_text = self._fit(self._reasoning_chip_text(), self.f_small, reason_max)
+        reason_w = self._measure(reason_text, self.f_small)
+        self._reason_item = c.create_text(left_edge - px(8), y1 - px(22), text=reason_text, anchor="e",
+                                          fill=ACCENT_HI if self.reason_hover else TEXT_DIM, font=self.f_small,
+                                          tags=("reason",))
+        caption = self._fit(self._composer_caption(), self.f_small,
+                            max(px(40), left_edge - px(14) - cap_x - reason_w - px(12)))
+        self._caption_item = c.create_text(cap_x, y1 - px(22), text=caption, anchor="w", fill=TEXT_FAINT,
+                                           font=self.f_small, tags="bg")
 
     def _job_active(self) -> bool:
         job = self._job()
@@ -840,9 +862,87 @@ class BrainConsole:
         return job.state if job is not None else ""
 
     def _stop_hover(self, value: bool):
+        if self.stop_hover == value:
+            return
         self.stop_hover = value
         self.composer.configure(cursor="hand2" if value else "")
-        self._draw_composer()
+        item = getattr(self, "_stop_item", None)
+        if item is None:
+            return
+        try:
+            d = getattr(self, "_stop_d", None) or self.px(30)
+            photo = self._photo(("stop", d, value), lambda: stop_image(d, value, SURFACE))
+            if photo is not None:
+                self.composer.itemconfigure(item, image=photo)
+        except tk.TclError:
+            pass
+
+    def _reason_hover(self, value: bool):
+        if self.reason_hover == value:
+            return
+        self.reason_hover = value
+        item = getattr(self, "_reason_item", None)
+        if item is None:
+            return
+        try:
+            self.composer.itemconfigure(item, fill=ACCENT_HI if value else TEXT_DIM)
+        except tk.TclError:
+            pass
+
+    def _brain_config(self) -> dict:
+        """Current config.json (cached for a second: _refresh calls this every 180 ms on the Tk thread)."""
+        now = time.monotonic()
+        cached_at, cached = getattr(self, "_cfg_cache", (0.0, {}))
+        if cached and now - cached_at < 1.0:
+            return dict(cached)
+        cfg: dict = {}
+        try:
+            import claude_tools
+            fn = claude_tools._console.get("config")
+            if callable(fn):
+                value = fn()
+                if isinstance(value, dict):
+                    cfg = dict(value)
+        except Exception:
+            cfg = {}
+        if not cfg:
+            try:
+                from config_loader import load_config
+                cfg = dict(load_config() or {})
+            except Exception:
+                cfg = {}
+        self._cfg_cache = (now, dict(cfg))
+        return cfg
+
+    def _current_provider(self, job=None) -> str:
+        job = job if job is not None else self._job()
+        if job is not None and job.kind in brain_settings.PROVIDERS:
+            return job.kind
+        cfg = self._brain_config()
+        provider = str(cfg.get("heavy_provider") or status.provider or "claude").strip().lower()
+        return provider if provider in brain_settings.PROVIDERS else "claude"
+
+    def _reasoning_chip_text(self, provider: str | None = None) -> str:
+        provider = provider or self._current_provider()
+        cfg = self._brain_config()
+        level = brain_settings.reasoning_label(provider, cfg.get(brain_settings.reasoning_key(provider)), _LANG)
+        return _t("brain_reasoning_chip", level=level)
+
+    def _composer_who(self, provider: str, cfg: dict) -> str:
+        if provider == "gemini":
+            if brain_settings.gemini_is_orchestrator(cfg):
+                return "Gemini CLI · " + _t("brain_gemini_orchestrator_short")
+            return "Gemini CLI · " + brain_settings.model_label("gemini", cfg.get("gemini_model"), _LANG)
+        if provider == "claude":
+            model = str(cfg.get("claude_model") or "").strip()
+            return "Claude Code" + (f" · {model}" if model else "")
+        if provider == "codex":
+            model = str(cfg.get("codex_model") or "").strip()
+            return "Codex" + (f" · {model}" if model else "")
+        model = str(cfg.get("openrouter_model") or "").strip()
+        if not model and status.provider == "openrouter":
+            model = str(status.label or "").replace("OpenRouter", "").strip(" ·")
+        return "OpenRouter" + (f" · {model}" if model else "")
 
     def _composer_caption(self) -> str:
         job = self._job()
@@ -850,12 +950,85 @@ class BrainConsole:
             return self.notice
         if job is not None and self._job_state_key(job) == "stopping":
             return _t("brain_stopping")
-        if job is not None:
-            who = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}.get(job.kind) or "OpenRouter" + (
-                f" · {job.meta.get('model')}" if job.meta.get("model") else "")
-        else:
-            who = status.label or "…"
+        provider = self._current_provider(job)
+        who = self._composer_who(provider, self._brain_config())
         return f"{who}   ·   {_t('brain_enter_hint')}"
+
+    def _close_reason_menu(self):
+        pop = getattr(self, "_reason_popup", None)
+        self._reason_popup = None
+        if pop is not None:
+            try:
+                pop.destroy()
+            except tk.TclError:
+                pass
+
+    def _reason_click_outside(self, _event=None):
+        if self._reason_popup is None:
+            return
+        if time.monotonic() - self._reason_opened_at < 0.2:
+            return      # the click that opened the list also reaches the toplevel binding
+        self._close_reason_menu()
+
+    def _open_reason_menu(self, event=None):
+        """A small dark list in the window's palette: the reasoning mode for this provider."""
+        try:
+            provider = self._current_provider()
+            cfg = self._brain_config()
+            choices = brain_settings.REASONING_OPTIONS.get(provider, [])
+            if not choices:
+                return
+            self._close_reason_menu()
+            current = brain_settings.normalize_reasoning(provider, cfg.get(brain_settings.reasoning_key(provider)))
+            pop = tk.Toplevel(self.win)
+            pop.overrideredirect(True)
+            pop.attributes("-topmost", True)
+            pop.configure(bg=BORDER_HI)
+            box = tk.Frame(pop, bg=SURFACE_HI)
+            box.pack(fill="both", expand=True, padx=1, pady=1)
+            for value, key, fallback in choices:
+                label = brain_settings.choice_label((value, key, fallback), _LANG)
+                chosen = value == current
+                if chosen:
+                    label = "✓  " + label
+                item = tk.Label(box, text=label, bg=SURFACE if chosen else SURFACE_HI,
+                                fg=TEXT if chosen else "#cfcfd6", font=self.f_small, anchor="w",
+                                padx=self.px(12), pady=self.px(6), cursor="hand2")
+                item.pack(fill="x")
+                item.bind("<Enter>", lambda _e, w=item: w.configure(bg=SURFACE))
+                item.bind("<Leave>", lambda _e, w=item, cur=chosen: w.configure(
+                    bg=SURFACE if cur else SURFACE_HI))
+                item.bind("<Button-1>", lambda _e, v=value, p=provider: self._set_reasoning(p, v))
+            pop.update_idletasks()
+            if event is not None:
+                x = int(event.x_root)
+                y = int(event.y_root) - pop.winfo_reqheight() - self.px(6)
+            else:
+                x = self.win.winfo_rootx() + self.px(120)
+                y = self.win.winfo_rooty() + self.px(120)
+            sw, sh = pop.winfo_screenwidth(), pop.winfo_screenheight()
+            x = max(0, min(x, sw - pop.winfo_reqwidth() - 8))
+            y = max(0, min(y, sh - pop.winfo_reqheight() - 8))
+            pop.geometry(f"+{x}+{y}")
+            pop.bind("<Escape>", lambda _e: self._close_reason_menu())
+            self._reason_popup = pop
+            self._reason_opened_at = time.monotonic()
+            pop.focus_force()
+        except Exception as exc:
+            logger.debug("brain reason menu: %s", exc)
+
+    def _set_reasoning(self, provider: str, value: str):
+        self._close_reason_menu()
+        try:
+            from config_loader import update_config
+            update_config(**{brain_settings.reasoning_key(provider): value})
+            job = self._job()
+            if job is not None and isinstance(job.meta.get("run_cfg"), dict):
+                job.meta["run_cfg"][brain_settings.reasoning_key(provider)] = value
+        except Exception as exc:
+            logger.debug("brain reasoning save: %s", exc)
+        self._cfg_cache = (0.0, {})
+        self._refresh()
 
     # ------------------------------------------------------------------ data
     def _jobs(self):
@@ -894,10 +1067,13 @@ class BrainConsole:
             if self.win.winfo_viewable():
                 self._refresh()
         except tk.TclError:
-            return
+            pass        # a transient Tk error must never stop the poll loop (the window would look frozen)
         except Exception as exc:
             logger.debug("brain console: %s", exc)
-        self.win.after(POLL_MS, self._poll)
+        try:
+            self.win.after(POLL_MS, self._poll)
+        except tk.TclError:
+            pass
 
     def _refresh(self):
         status.refresh()
@@ -1330,8 +1506,13 @@ class BrainConsole:
 
     def _stop(self):
         job = self._job()
-        if job is None:
+        if job is None or getattr(job, "cancel_requested", False):
             return
+        # Set the flag on the Tk thread first: the runner stops even if the background cancel thread is slow.
+        try:
+            job.cancel_requested = True
+        except Exception:
+            pass
         self._flash(_t("brain_stopping"))
         try:
             import claude_tools
