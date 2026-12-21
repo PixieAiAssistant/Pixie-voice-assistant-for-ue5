@@ -794,12 +794,57 @@ def run_blender(script: str, output: str = "", name: str = "", blend_file: str =
     for secret in ("GEMINI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         env.pop(secret, None)
     started = time.time()
+    max_timeout = max(10, min(900, int(timeout or BLENDER_TIMEOUT)))
+    cancel = None
     try:
-        proc = runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                      timeout=max(10, min(900, int(timeout or BLENDER_TIMEOUT))), env=env,
-                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except subprocess.TimeoutExpired:
-        raise RuntimeError("Blender did not finish in %ss (the script may loop or render too long)" % timeout)
+        import tool_router
+        cancel = tool_router.current_cancel.get()
+    except Exception:
+        cancel = None
+    if cancel is not None and cancel():
+        raise RuntimeError("cancelled by the user")
+    if runner is subprocess.run and cancel is not None:
+        # A background task owns this call: poll so Stop kills Blender instead of waiting up to 5 minutes.
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    encoding="utf-8", errors="replace", env=env,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError as exc:
+            raise RuntimeError("Could not start Blender: %s" % exc)
+        deadline = time.monotonic() + max_timeout
+        while proc.poll() is None:
+            if cancel():
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.communicate(timeout=3)
+                except Exception:
+                    pass
+                raise RuntimeError("cancelled by the user")
+            if time.monotonic() > deadline:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.communicate(timeout=3)
+                except Exception:
+                    pass
+                raise RuntimeError("Blender did not finish in %ss (the script may loop or render too long)" % timeout)
+            time.sleep(0.15)
+        out, err = proc.communicate()
+        proc = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    else:
+        try:
+            proc = runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=max_timeout, env=env,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("Blender did not finish in %ss (the script may loop or render too long)" % timeout)
+    if cancel is not None and cancel():
+        raise RuntimeError("cancelled by the user")
     log = (proc.stdout or "") + (proc.stderr or "")
     errors = [ln for ln in log.splitlines() if "Error" in ln or "Traceback" in ln or ln.startswith("  File")]
     exported = re.findall(r"PIXIE_EXPORTED (.+)", log)

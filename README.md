@@ -154,6 +154,12 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Codex to model a wooden barrel in Blender and bring it into the level."
 > "Make a coin pickup sound."
 
+## What's new in 1.9.5
+
+* **Stop works and never freezes the app:** the second brain's Stop button interrupts in-flight OpenRouter/MCP requests and retry waits instead of letting the task run to the end; tool calls after Stop are not executed; the transcript window draws big histories in slices and stays responsive; the home-screen Stop is off the UI thread with bounded `taskkill`.
+* **Clean memory on uninstall:** a full uninstall removes `memory\long_term.jsonl`; updates keep memory. (1.9.4 uninstallers left it behind, which explained old records after a reinstall.)
+* **Bare words are not tasks:** «бочка» alone gets a clarifying question, not a delegated 3D-model job; «отменяю» requires a real `background_tasks action=cancel` call.
+
 ## What's new in 1.9.4
 
 * **SpawnActor with coordinates works immediately:** `ue_bp_graph_edit` builds `MakeTransform → SpawnTransform` for you (`location`/`rotation` on the `spawn_actor` op), no more «SpawnTransform.Location» pin error.

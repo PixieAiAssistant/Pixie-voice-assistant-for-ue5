@@ -64,6 +64,73 @@ def _urlopen(request: urllib.request.Request, timeout: float):
     return urllib.request.urlopen(request, timeout=timeout)
 
 
+def _cancelled(cancel: Callable[[], bool] | None) -> bool:
+    if cancel is None:
+        return False
+    try:
+        return bool(cancel())
+    except Exception:
+        return False
+
+
+def _cancelled_error() -> OpenRouterError:
+    return OpenRouterError("cancelled", "cancelled by the user")
+
+
+def _sleep_or_cancel(seconds: float, cancel: Callable[[], bool] | None,
+                     sleep: Callable[[float], None] | None = None) -> None:
+    """Sleeps before a retry, but wakes up at once when the job was cancelled."""
+    if cancel is None:
+        (sleep or time.sleep)(seconds)
+        return
+    deadline = time.monotonic() + max(0.0, seconds)
+    while True:
+        if _cancelled(cancel):
+            raise _cancelled_error()
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(0.05, left))
+
+
+def _fetch_cancellable(request: urllib.request.Request, timeout: float,
+                       cancel: Callable[[], bool]) -> bytes:
+    """Reads one HTTP response while polling `cancel`.
+
+    urlopen/read can block for the whole request timeout (a chat completion waits up to 5 minutes), so the
+    network call runs in a daemon worker and this thread waits in short slices. A stopped task leaves at once
+    (closing the response if it already arrived) and runs nothing else; tests still patch `_urlopen`.
+    """
+    done = threading.Event()
+    box: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            with _urlopen(request, timeout) as response:
+                box["response"] = response
+                box["raw"] = response.read()
+        except BaseException as exc:  # re-raised in the caller's thread
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=work, name="pixie-openrouter-http", daemon=True).start()
+    while not done.wait(0.05):
+        if _cancelled(cancel):
+            response = box.get("response")
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:
+                    pass
+            raise _cancelled_error()
+    if _cancelled(cancel):
+        raise _cancelled_error()
+    if "error" in box:
+        raise box["error"]
+    return box.get("raw", b"")
+
+
 def _error_message(body: Any) -> str:
     """OpenRouter error payload → one line of text. Accepts dict, JSON text or raw text."""
     data = body
@@ -110,9 +177,9 @@ def classify_http_error(status: Any, message: str = "") -> OpenRouterError:
 
 def _request(method: str, url: str, api_key: str | None = None, payload: Any = None,
              timeout: float = 60.0, attempts: int = 3,
-             sleep: Callable[[float], None] | None = None) -> Any:
+             sleep: Callable[[float], None] | None = None,
+             cancel: Callable[[], bool] | None = None) -> Any:
     """JSON request with retries for 429/5xx/network hiccups. Raises OpenRouterError."""
-    sleep = sleep or time.sleep
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Accept": "application/json", "HTTP-Referer": REFERER, "X-Title": APP_TITLE}
     if data is not None:
@@ -122,10 +189,17 @@ def _request(method: str, url: str, api_key: str | None = None, payload: Any = N
     tries = max(1, int(attempts))
     last: OpenRouterError | None = None
     for attempt in range(tries):
+        if _cancelled(cancel):
+            raise _cancelled_error()
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with _urlopen(request, timeout=timeout) as response:
-                raw = response.read()
+            if cancel is None:
+                with _urlopen(request, timeout=timeout) as response:
+                    raw = response.read()
+            else:
+                raw = _fetch_cancellable(request, timeout, cancel)
+            if _cancelled(cancel):
+                raise _cancelled_error()
             try:
                 return json.loads(raw.decode("utf-8") or "null")
             except (UnicodeDecodeError, json.JSONDecodeError):
@@ -140,18 +214,20 @@ def _request(method: str, url: str, api_key: str | None = None, payload: Any = N
             last = err
             if exc.code == 429 or exc.code >= 500:
                 if attempt + 1 < tries:
-                    sleep(min(8.0, 1.5 * (2 ** attempt)))
+                    _sleep_or_cancel(min(8.0, 1.5 * (2 ** attempt)), cancel, sleep)
                     continue
             raise err
         except OpenRouterError:
             raise
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if _cancelled(cancel):
+                raise _cancelled_error()
             reason = getattr(exc, "reason", exc)
             low = str(reason).lower()
             code = "timeout" if isinstance(reason, TimeoutError) or "timed out" in low else "network"
             last = OpenRouterError(code, f"Could not reach OpenRouter: {reason}")
             if attempt + 1 < tries:
-                sleep(1.0 * (attempt + 1))
+                _sleep_or_cancel(1.0 * (attempt + 1), cancel, sleep)
                 continue
             raise last
     raise last or OpenRouterError("network", "Could not reach OpenRouter")
@@ -522,14 +598,15 @@ def extract_completion(data: Any) -> dict:
 
 
 def chat_completion(model: str, messages: list[dict], tools: list[dict] | None, api_key: str,
-                    timeout: float = REQUEST_TIMEOUT, attempts: int = 3) -> Any:
+                    timeout: float = REQUEST_TIMEOUT, attempts: int = 3,
+                    cancel: Callable[[], bool] | None = None) -> Any:
     """POST /chat/completions. `usage: {include: true}` asks OpenRouter to report the real USD cost."""
     payload: dict[str, Any] = {"model": model, "messages": messages, "usage": {"include": True}}
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
     return _request("POST", f"{API_BASE}/chat/completions", api_key=api_key, payload=payload,
-                    timeout=timeout, attempts=attempts)
+                    timeout=timeout, attempts=attempts, cancel=cancel)
 
 
 # ---------------------------------------------------------------------------
@@ -544,22 +621,31 @@ class McpClient:
 
     PROTOCOL = "2025-06-18"
 
-    def __init__(self, url: str, token: str, timeout: float = 120.0) -> None:
+    def __init__(self, url: str, token: str, timeout: float = 120.0,
+                 cancel: Callable[[], bool] | None = None) -> None:
         self.url = url
         self.token = token
         self.timeout = timeout
+        self.cancel = cancel
         self.tools: list[dict] = []
         self.tool_names: set[str] = set()
         self._next_id = 0
 
     def _post(self, message: dict) -> Any:
+        if _cancelled(self.cancel):
+            raise _cancelled_error()
         data = json.dumps(message).encode("utf-8")
         request = urllib.request.Request(self.url, data=data, method="POST", headers={
             "Content-Type": "application/json", "Accept": "application/json",
             "Authorization": f"Bearer {self.token}"})
         try:
-            with _urlopen(request, self.timeout) as response:
-                raw = response.read()
+            if self.cancel is None:
+                with _urlopen(request, self.timeout) as response:
+                    raw = response.read()
+            else:
+                raw = _fetch_cancellable(request, self.timeout, self.cancel)
+        except OpenRouterError:
+            raise
         except urllib.error.HTTPError as exc:
             try:
                 body = exc.read()
@@ -567,6 +653,8 @@ class McpClient:
                 body = b""
             raise OpenRouterError("mcp", _error_message(body) or f"Pixie tools answered HTTP {exc.code}")
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if _cancelled(self.cancel):
+                raise _cancelled_error()
             raise OpenRouterError("mcp", f"Pixie tools are unreachable: {getattr(exc, 'reason', exc)}")
         if not raw:
             return None                      # 202: a notification needs no answer
@@ -749,6 +837,9 @@ class Toolbox:
         self.read_only = self.add_dirs + ([str(BASE_DIR)] if os.path.isdir(str(BASE_DIR)) else [])
         self.allow_shell = bool(cfg.get("openrouter_allow_shell", cfg.get("claude_allow_shell", True)))
         self.write_roots = self._write_roots(task_files or [])
+
+    def _stopping(self) -> bool:
+        return bool(getattr(self.job, "cancel_requested", False))
 
     def _write_roots(self, task_files: list[str]) -> list[str]:
         """Explicit paths of the task's locked zone; empty = system-wide access (safety guards still apply)."""
@@ -949,12 +1040,23 @@ class Toolbox:
         request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Pixie heavy agent)",
                                                        "Accept": "text/html,text/plain,application/json"})
         try:
-            with _urlopen(request, 30.0) as response:
-                raw = response.read(3_000_000)
-                ctype = str(response.headers.get("Content-Type") or "") if hasattr(response, "headers") else ""
+            cancel = (lambda: self._stopping()) if self.job is not None else None
+            if cancel is not None:
+                raw = _fetch_cancellable(request, 30.0, cancel)[:3_000_000]
+                ctype = ""
+            else:
+                with _urlopen(request, 30.0) as response:
+                    raw = response.read(3_000_000)
+                    ctype = str(response.headers.get("Content-Type") or "") if hasattr(response, "headers") else ""
+        except OpenRouterError as exc:
+            if exc.code == "cancelled":
+                raise _ToolError("cancelled by the user")
+            raise _ToolError(exc.message)
         except urllib.error.HTTPError as exc:
             raise _ToolError(f"HTTP {exc.code} for {url}")
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if self._stopping():
+                raise _ToolError("cancelled by the user")
             raise _ToolError(f"Could not open {url}: {getattr(exc, 'reason', exc)}")
         text = raw.decode("utf-8", "replace")
         if "html" in ctype.lower() or "<html" in text[:2000].lower():
@@ -997,7 +1099,7 @@ class Toolbox:
         cancelled = timed_out = False
         try:
             while proc.poll() is None:
-                if getattr(self.job, "cancel_requested", False):
+                if self._stopping():
                     cancelled = True
                     _kill_tree(proc)
                     break
@@ -1027,6 +1129,8 @@ class Toolbox:
     def call(self, name: str, args: Any) -> str:
         """Runs one tool call from the model. Tool problems come back as ❌ text, never as exceptions."""
         args = args if isinstance(args, dict) else {}
+        if self._stopping():
+            return "❌ cancelled by the user"
         if name in LOCAL_TOOL_NAMES:
             try:
                 return str(getattr(self, "tool_" + name)(args))[:TOOL_RESULT_LIMIT]
@@ -1200,13 +1304,21 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
 
     mcp_client: McpClient | None = None
     mcp_failed = False
+    cancel = lambda: bool(getattr(job, "cancel_requested", False))
     if isinstance(mcp, dict) and mcp.get("url") and mcp.get("token"):
-        mcp_client = McpClient(str(mcp["url"]), str(mcp["token"]))
+        mcp_client = McpClient(str(mcp["url"]), str(mcp["token"]), cancel=cancel)
         try:
             mcp_client.connect()
+        except OpenRouterError as exc:
+            if exc.code == "cancelled":
+                return False, "cancelled by the user"
+            mcp_client = None
+            mcp_failed = True
         except Exception:
             mcp_client = None
             mcp_failed = True
+        if cancel():
+            return False, "cancelled by the user"
     toolbox = Toolbox(cwd, config=cfg, add_dirs=add_dirs, mcp=mcp_client,
                       task_files=list(cfg.get("task_files") or []), job=job)
     tools = list(LOCAL_TOOLS) + (list(mcp_client.tools) if mcp_client else [])
@@ -1258,7 +1370,7 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
         return ok, text
 
     while turns < max_turns:
-        if getattr(job, "cancel_requested", False):
+        if cancel():
             return stop(False, "cancelled by the user")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -1269,9 +1381,14 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
         compact_history(messages)
         turns += 1
         try:
-            data = chat_completion(model, messages, tools, key, timeout=min(remaining, REQUEST_TIMEOUT))
+            data = chat_completion(model, messages, tools, key, timeout=min(remaining, REQUEST_TIMEOUT),
+                                   cancel=cancel)
+            if cancel():
+                return stop(False, "cancelled by the user")
             result = extract_completion(data)
         except OpenRouterError as exc:
+            if exc.code == "cancelled":
+                return stop(False, "cancelled by the user")
             if exc.code == "auth":
                 forget_status()
             spoken = _spoken_error(exc, model)
@@ -1308,7 +1425,7 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
         } for index, call in enumerate(calls)]
         messages.append({"role": "assistant", "content": content or None, "tool_calls": assistant_calls})
         for call in assistant_calls:
-            if getattr(job, "cancel_requested", False):
+            if cancel():
                 return stop(False, "cancelled by the user")
             name = call["function"]["name"]
             args, arg_error = _parse_arguments(call["function"]["arguments"])
@@ -1325,6 +1442,8 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
                    error=text.lstrip().startswith(("❌", "⛔")))
             messages.append({"role": "tool", "tool_call_id": call["id"], "name": name,
                              "content": text[:TOOL_RESULT_LIMIT]})
+            if cancel():
+                return stop(False, "cancelled by the user")
         if max_cost > 0 and total_cost >= max_cost:
             return stop(False, f"OpenRouter stopped the task: the per-task cost limit of ${max_cost:.2f} was reached "
                                f"after {turns} steps. Last step: {_last_step(job)}.")

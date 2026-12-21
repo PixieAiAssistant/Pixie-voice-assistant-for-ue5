@@ -53,6 +53,7 @@ class Job:
     version: int = 0
 
     MAX_EVENTS = 3000
+    MAX_EVENT_CHARS = 12000   # one transcript line: keeps a huge model/tool output from freezing the console
 
     @property
     def owner(self) -> str:
@@ -69,7 +70,10 @@ class Job:
 
     def add_event(self, kind: str, text: str = "", **extra) -> None:
         """One transcript entry. kind: user | assistant | thinking | tool | tool_result | system | error | result."""
-        entry = {"kind": str(kind), "text": str(text or ""), "ts": time.time()}
+        value = str(text or "")
+        if len(value) > self.MAX_EVENT_CHARS:
+            value = value[: self.MAX_EVENT_CHARS - 1] + "…"
+        entry = {"kind": str(kind), "text": value, "ts": time.time()}
         entry.update(extra)
         self.events.append(entry)
         if len(self.events) > self.MAX_EVENTS:
@@ -207,6 +211,15 @@ class JobManager:
         except ValueError:
             return False
         return job is not None and job.kind == kind and job.active
+
+    def is_cancelled_owner(self, owner: str) -> bool:
+        """True when the user stopped the background task behind a lock owner ("openrouter:3")."""
+        kind, _, raw = str(owner or "").partition(":")
+        try:
+            job = self._jobs.get(int(raw))
+        except ValueError:
+            return False
+        return job is not None and job.kind == kind and bool(job.cancel_requested)
 
     def _running(self, kind: str) -> int:
         return sum(1 for j in self._jobs.values() if j.kind == kind and j.state == "running")
@@ -386,14 +399,20 @@ def kill_tree(proc: subprocess.Popen) -> None:
             return
     except Exception:
         return
+    killed = False
     try:
         import os
         if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=15)
+            done = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=10)
+            killed = done.returncode == 0
         else:
             proc.kill()
+            killed = True
     except Exception:
+        killed = False
+    if not killed:
+        # taskkill refused or timed out: at least end the process we started ourselves
         try:
             proc.kill()
         except Exception:

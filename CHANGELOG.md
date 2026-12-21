@@ -2,6 +2,17 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.9.5
+
+Critical fix: stopping the second brain no longer hangs the app or lets the task finish on its own; clean memory on uninstall.
+
+* **Stop really stops OpenRouter.** Stopping a task now interrupts the in-flight chat request, the MCP tool call/Unreal handshake and retry waits (they used to keep running until the server answered, up to 5 minutes). After the answer arrives the runner checks the stop flag before running any tool call and after every tool, so a stopped task does not write files or change the project. Long MCP tools (Blender headless: up to 300 s) now receive the task's cancel flag and kill their process at once. Local shell commands already killed their process; `kill_tree` now also falls back to `proc.kill()` if `taskkill` refuses/times out.
+* **The second-brain window no longer freezes («Not Responding»).** A task that worked while the window was hidden could have hundreds of transcript entries; opening the window (or Stop) drew all of them in one Tk call. The transcript is now drawn in slices (~60 entries / 35 ms per tick), one event is capped at 12 000 characters, and the UI shows **«Останавливаю…» / stopping** until the runner has really ended.
+* **The home-screen Stop button cannot freeze the dashboard.** `taskkill` now has timeouts (10 s) with a direct `TerminateProcess` fallback, and the agent is killed off the Tk thread.
+* **A bare word is not a task; «отменяю» means a real cancel.** Prompt rules: a single noun like «бочка» gets one clarifying question instead of inventing a 3D-model task; Pixie must call `background_tasks action=cancel` before saying she cancelled something, and must say exactly which task she started.
+* **Memory lifecycle:** a full uninstall now removes `{app}\memory` (normal in-app updates keep it), so a fresh install does not inherit conversations from an old installation. The earlier 1.9.4 uninstaller left `memory\long_term.jsonl` behind — that is why records appeared after a reinstall.
+* **Tests:** new `test_stop_fixes_195.py` (16); full suite 734 tests, OK.
+
 ## 1.9.4
 
 Fixes from the UE 5.8 checklist, Pixie's two-level memory and GDD improvements.

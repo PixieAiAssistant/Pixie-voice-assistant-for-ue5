@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "1.9.4"
+APP_VERSION = "1.9.5"
 
 
 # =========================================================================
@@ -2374,7 +2374,7 @@ def _build_router() -> ToolRouter:
     # Claude and background tasks
     r.register("claude_delegate", lambda a: claude_tools.delegate(a, config=load_config(), jobs=jobs,
                                                                   context=_claude_context, mcp=_MCP))
-    r.register("background_tasks", lambda a: claude_tools.background_tasks(a, jobs=jobs), inline)
+    r.register("background_tasks", lambda a: claude_tools.background_tasks(a, jobs=jobs))
     # System-level Windows tools for the second brain (MCP): processes, windows, screen, clipboard, system facts
     for _name in win_system.TOOL_NAMES:
         r.register(_name, lambda a, n=_name: win_system.call(n, a))

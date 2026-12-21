@@ -9,6 +9,7 @@ corners; the light/dark theme switches on the fly.
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -70,6 +71,7 @@ def _kill_agent_tree(pid: int) -> bool:
 
     Uses taskkill /PID <pid> /T /F, the most reliable way on Windows:
     it kills both the process and its whole tree (audio/video threads, subprocesses).
+    Bounded: a stuck taskkill must never freeze the dashboard; a direct kill is the fallback.
     """
     if not pid:
         return False
@@ -79,8 +81,15 @@ def _kill_agent_tree(pid: int) -> bool:
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=10,
         )
-        return proc.returncode == 0
+        if proc.returncode == 0:
+            return True
+    except Exception:
+        pass
+    try:
+        os.kill(int(pid), signal.SIGTERM)   # TerminateProcess on Windows
+        return True
     except Exception:
         return False
 
@@ -100,6 +109,7 @@ def _kill_all_pixie_agents() -> bool:
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=10,
         )
         if proc.returncode == 0:
             killed_any = True
@@ -114,6 +124,7 @@ def _kill_all_pixie_agents() -> bool:
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=10,
         )
         for line in (out.stdout or "").splitlines():
             if AGENT_ARG in line:
@@ -1147,12 +1158,13 @@ class Dashboard(ctk.CTk):
         self._poll_loading()
 
     def _stop_agent(self):
-        """Stops the agent (keeps the app running)."""
+        """Stops the agent (keeps the app running). Never blocks the dashboard's Tk loop."""
         self._hide_loading()
-        if self._agent_pid:
-            _kill_agent_tree(self._agent_pid)
+        pid = self._agent_pid
         self._agent_proc = None
         self._agent_pid = None
+        if pid:
+            threading.Thread(target=_kill_agent_tree, args=(pid,), name="pixie-agent-stop", daemon=True).start()
         self._refresh_agent_state()
 
     def _poll_agent(self):

@@ -27,6 +27,10 @@ from resource_locks import Conflict, LockManager
 
 PIXIE = "pixie"
 PIXIE_BUSY = "pixie:active"   # prefix of the transient lock owners while Pixie's modifying calls run
+# Tools (Blender, long imports…) can read this inside a worker thread to stop at once when the background task
+# that called them was cancelled; Pixie's own calls and unit tests get None.
+current_cancel: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar(
+    "pixie_tool_cancel", default=None)
 
 DEDUP_TOOLS = {
     "open_app", "open_url", "type_text", "execute_terminal_command", "manage_file", "window_control",
@@ -189,6 +193,14 @@ class ToolRouter:
             return False
         return not self.jobs.is_active_owner(owner)
 
+    def _owner_cancelled(self, owner: str) -> bool:
+        if owner == PIXIE or self.jobs is None:
+            return False
+        if self._owner_gone(owner):
+            return True
+        check = getattr(self.jobs, "is_cancelled_owner", None)
+        return bool(check(owner)) if callable(check) else False
+
     def _release_transient(self, transient: str) -> None:
         self.locks.release(transient)
         if self.jobs is not None:
@@ -257,6 +269,8 @@ class ToolRouter:
             label = _AGENT_LABELS.get(owner.split(":", 1)[0], "Claude")
             title = f"{label} task #{owner.split(':', 1)[-1]}: {name}"
         token = self.undo_title.set(title) if self.undo_title is not None else None
+        cancel_token = current_cancel.set(
+            (lambda: self._owner_cancelled(owner)) if owner != PIXIE else None)
         # A worker thread cannot be cancelled: it releases Pixie's transient lock itself when the edit really ends,
         # so a cancelled call (reconnect, stop) does not open its zone to Claude while Unreal is still being changed.
         thread_owned = bool(transient) and handler.mode == "thread"
@@ -265,6 +279,10 @@ class ToolRouter:
         except Exception as exc:  # a tool must never crash the session
             result = f"❌ {name}: Pixie internal error: {exc}"
         finally:
+            try:
+                current_cancel.reset(cancel_token)
+            except ValueError:
+                pass
             if token is not None:
                 try:
                     self.undo_title.reset(token)

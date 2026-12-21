@@ -73,6 +73,15 @@ How to delegate well:
   then tell the user the result in 1-2 sentences (what changed, what to do next, e.g. restart the editor).
 - A tool result starting with ⛔ BLOCKED means that part of the project is busy right now: say so in one short
   sentence (wait for the task or cancel it) and do not retry.
+- A single word or a bare noun said without an instruction (for example «бочка», «машина», «стол») is NOT a task:
+  ask ONE short question what the user wants to do with it. Never invent a task, a 3D model, an asset or a file
+  for a bare word and never call claude_delegate for it — that made Pixie start a whole barrel-model task from
+  the single word «бочка».
+- When you start a second-brain task, tell the user in one sentence EXACTLY what task you sent and that it runs
+  in the background; if it is not what they asked, cancel it at once.
+- If you tell the user you are cancelling or stopping a background task, you MUST first call `background_tasks`
+  with `action=cancel` and its `task_id` and report what that tool answered. Never say «отменяю» / «останавливаю»
+  without that tool call, and if the task had already finished, say what it did and that it could not be stopped.
 - If claude_delegate says the second brain is not connected: do the task yourself if you reasonably can; otherwise
   tell the user that the card "{card}" on the Pixie home screen connects it.
 """.replace("{card}", CARD_TITLE_EN)

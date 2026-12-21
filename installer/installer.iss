@@ -158,6 +158,9 @@ Type: files; Name: "{app}\script_library_index.json.tmp"
 Type: files; Name: "{app}\pixie_config.json"
 Type: files; Name: "{app}\pixie_config.example.json"
 Type: files; Name: "{app}\*.log"
+; v1.9.5: Pixie's long-term memory lives next to the exe; a full uninstall removes it so a fresh install
+; does not inherit conversations from an old installation. Normal in-app updates do not run this section.
+Type: filesandordirs; Name: "{app}\memory"
 Type: files; Name: "{app}\_internal\*"
 Type: dirifempty; Name: "{app}\_internal"
 Type: dirifempty; Name: "{app}\ue_versions"

@@ -57,9 +57,12 @@ AMBER = "#ffb340"
 RED = "#ff453a"
 CODE_BG = "#111113"
 
-STATE_COLORS = {"running": VIOLET, "queued": AMBER, "done": GREEN, "failed": RED, "cancelled": TEXT_FAINT}
+STATE_COLORS = {"running": VIOLET, "queued": AMBER, "stopping": AMBER, "done": GREEN, "failed": RED,
+                "cancelled": TEXT_FAINT}
 COLUMN = 760                # max width of the transcript column (logical px)
 POLL_MS = 180
+RENDER_MAX_EVENTS = 60      # transcript entries drawn per tick: opening a busy task never freezes the window
+RENDER_BUDGET_S = 0.035     # or at most this many seconds of drawing per tick, whichever comes first
 
 _LANG = "en"
 
@@ -829,6 +832,13 @@ class BrainConsole:
         job = self._job()
         return bool(job is not None and job.active)
 
+    @staticmethod
+    def _job_state_key(job) -> str:
+        """A stopped task stays 'stopping' until its runner has really ended."""
+        if job is not None and job.active and getattr(job, "cancel_requested", False):
+            return "stopping"
+        return job.state if job is not None else ""
+
     def _stop_hover(self, value: bool):
         self.stop_hover = value
         self.composer.configure(cursor="hand2" if value else "")
@@ -836,13 +846,15 @@ class BrainConsole:
 
     def _composer_caption(self) -> str:
         job = self._job()
+        if self.notice and time.time() < self.notice_until:
+            return self.notice
+        if job is not None and self._job_state_key(job) == "stopping":
+            return _t("brain_stopping")
         if job is not None:
             who = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}.get(job.kind) or "OpenRouter" + (
                 f" · {job.meta.get('model')}" if job.meta.get("model") else "")
         else:
             who = status.label or "…"
-        if self.notice and time.time() < self.notice_until:
-            return self.notice
         return f"{who}   ·   {_t('brain_enter_hint')}"
 
     # ------------------------------------------------------------------ data
@@ -890,14 +902,16 @@ class BrainConsole:
     def _refresh(self):
         status.refresh()
         jobs = self._jobs()
+        job = next((j for j in jobs if j.id == self.selected), None) if self.selected is not None else None
+        if self.notice and self.notice == _t("brain_stopping") and (job is None or not job.active):
+            self.notice_until = 0
         # sidebar
-        sig = tuple((j.id, j.state, j.title) for j in jobs) + (self.selected, int(time.time() // 30))
+        sig = tuple((j.id, self._job_state_key(j), j.title) for j in jobs) + (self.selected, int(time.time() // 30))
         if sig != self.list_sig:
             self.list_sig = sig
             self._render_list(jobs)
         self._set_lamp(lamp_state())
         self.provider_lbl.configure(text=status.label + ("" if status.ready else "  ·  " + _t("brain_not_ready")))
-        job = self._job()
         if self.selected is not None and job is None:
             self.selected = None
             self.rendered, self.rendered_version = 0, -1
@@ -911,7 +925,7 @@ class BrainConsole:
                                              who=status.label or "—"))
         else:
             self.empty.place_forget()
-            self._draw_chip(job.state)
+            self._draw_chip(self._job_state_key(job))
             # The header shares one row: the title gets what the chip and the meta leave. On a narrow window the
             # model name goes first.
             px = self.px
@@ -1014,7 +1028,8 @@ class BrainConsole:
             bg = SURFACE_HI if selected else SIDEBAR
             row = tk.Frame(self.list_frame, bg=bg, cursor="hand2")
             row.pack(fill="x", pady=1)
-            color = STATE_COLORS.get(job.state, TEXT_FAINT)
+            state_key = self._job_state_key(job)
+            color = STATE_COLORS.get(state_key, TEXT_FAINT)
             d = px(9)
             dot_img = self._dot(d, color, bg)
             if dot_img is not None:
@@ -1032,7 +1047,7 @@ class BrainConsole:
             t1 = tk.Label(texts, text=title, bg=bg, fg=TEXT if selected else "#cfcfd6", font=self.f_body, anchor="w")
             t1.pack(fill="x")
             who = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini CLI"}.get(job.kind, "OpenRouter")
-            sub = f"#{job.id} · {who} · " + (_t("brain_state_" + job.state) if job.active else
+            sub = f"#{job.id} · {who} · " + (_t("brain_state_" + state_key) if job.active else
                                               _ago(job.finished or job.created))
             t2 = tk.Label(texts, text=sub, bg=bg, fg=TEXT_FAINT, font=self.f_small, anchor="w")
             t2.pack(fill="x")
@@ -1078,18 +1093,32 @@ class BrainConsole:
         if self.rendered_version == -1 or self.rendered > len(events):
             t.delete("1.0", "end")
             self.rendered = 0
+            self.rendered_version = -2          # cleared; -1 alone means "rebuild from scratch"
             self._last_assistant = ""
             if job.meta.get("task") and not job.meta.get("direct") and (not events or events[0]["kind"] != "user"):
                 self._put_user(job.meta["task"], label=_t("brain_from_pixie"))
         if t.tag_ranges("pending_line"):
             t.delete("pending_line.first", "pending_line.last")
-        for ev in events[self.rendered:]:
-            self._put_event(job, ev)
-        self.rendered = len(events)
-        self.rendered_version = job.version
+        # Draw in slices: a task that ran while this window was hidden can have hundreds of entries, and
+        # inserting all of them in one Tk call froze the window (Not Responding) exactly when the user opened
+        # it to press Stop. The rest is drawn on the next poll ticks; clicks and Stop stay responsive.
+        deadline = time.monotonic() + RENDER_BUDGET_S
+        drawn = 0
+        total = len(events)
+        while self.rendered < total and drawn < RENDER_MAX_EVENTS:
+            self._put_event(job, events[self.rendered])
+            self.rendered += 1
+            drawn += 1
+            if time.monotonic() >= deadline:
+                break
+        if self.rendered >= total:
+            self.rendered_version = job.version
         if job.state == "running":
-            t.insert("end", "●  " + (job.progress[-1] if job.progress else _t("brain_thinking")) + "\n",
-                     ("pending", "pending_line"))
+            if getattr(job, "cancel_requested", False):
+                pending = "◌  " + _t("brain_stopping")
+            else:
+                pending = "●  " + (job.progress[-1] if job.progress else _t("brain_thinking"))
+            t.insert("end", pending + "\n", ("pending", "pending_line"))
         elif job.state == "queued":
             t.insert("end", "◌  " + _t("brain_state_queued") + "\n", ("pending", "pending_line"))
         if at_bottom:
@@ -1103,6 +1132,9 @@ class BrainConsole:
     def _put_event(self, job, ev):
         t = self.text
         kind, text = ev.get("kind"), str(ev.get("text") or "")
+        limit = int(getattr(job, "MAX_EVENT_CHARS", 12000) or 12000)
+        if len(text) > limit:
+            text = text[: limit - 1] + "…"
         if kind == "user":
             self._put_user(text)
         elif kind == "assistant":
@@ -1300,6 +1332,7 @@ class BrainConsole:
         job = self._job()
         if job is None:
             return
+        self._flash(_t("brain_stopping"))
         try:
             import claude_tools
             jobs = claude_tools._console.get("jobs")
