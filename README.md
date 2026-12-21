@@ -154,6 +154,12 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Codex to model a wooden barrel in Blender and bring it into the level."
 > "Make a coin pickup sound."
 
+## What's new in 1.9.7
+
+* **No more lag or blinking between screens:** Settings open inside the home window (no closing and reopening), every page appears whole in one paint, and the CustomTkinter slow-downs behind the 3–4 s settings load are fixed. «← Back» replaces «Close»; Save returns to the home screen.
+* **Compact second-brain card:** the home screen fits without scrolling — a one-line status with its button, details in tooltips.
+* **OpenRouter model on the home screen:** a searchable drop-down with prices right in the «Model» row; the connection page keeps only the API key.
+
 ## What's new in 1.9.6
 
 * **Stop button freeze fixed:** hovering Stop used to trigger an endless Tk hover-redraw loop (the click never got processed). Hover now only updates the existing button image, Stop cancels immediately, and the second-brain window stays responsive.

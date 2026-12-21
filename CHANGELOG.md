@@ -2,6 +2,21 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.9.7
+
+No more lag and blinking between screens, settings inside the home window, a compact second-brain card with the OpenRouter model chosen right there.
+
+* **Settings open inside the home window.** The Settings button used to destroy the home window, build a separate settings window (every control popping in one by one) and build the home window again on Close — the app looked like it closed and reopened. Settings are now a page of the same window, like the second-brain connection pages, and the built page is kept between visits: the first open takes ~1.3 s, every next one ~10 ms. **«← Back»** replaces «Close» at the bottom; **Save** writes the settings and returns to the home screen, redrawn with the new name/language/project in place. Esc = Back; unsaved edits are asked about first; a theme tried but not saved is rolled back.
+* **Root causes of the lag fixed:**
+  * CustomTkinter hid and re-showed the whole window (withdraw → deiconify) to recolour the title bar — on window creation, when the main loop started and on every light/dark switch. Pixie colours the title bar itself through DWM, so CTk's trick is switched off for every window and pop-up.
+  * `CTkOptionMenu._draw` and `CTkScrollbar._draw` ended with an app-wide `update_idletasks()`: inside a scrollable column every new drop-down re-laid out the whole column, which redrew the scrollbar, which flushed again. Building the settings page took 3–4 s (2.6 s of it in 8 drop-downs); the flush is skipped (Tk paints on its next idle pass anyway).
+  * Pages (settings, Claude / OpenRouter / Codex / Gemini connection pages) are built while the window still shows the old screen and appear complete in one paint (`ui_theme.freeze_redraw`, `WM_SETREDRAW`); the theme switch repaints the same way. The home window is shown only once built and fitted (no 760 px → fitted-height jump at launch). Measured: connection pages ~0.2 s, Back ~0.05 s, theme switch ~0.1 s.
+* **Compact second-brain card — the home screen no longer scrolls** (~700 px instead of ~830): one status row (lamp · a short status line · the provider's action button), the full explanation in its tooltip; the reasoning note and the image-generation details moved to ⓘ tooltips; the second-brain window capsule gets its own row only while Pixie runs; the model/reasoning rows hide while the selected brain is switched off and are rebuilt only when what they show changes (no flicker on status updates). The window may grow up to 880 px (screen permitting) instead of scrolling when the update banner is shown.
+* **OpenRouter model chosen on the home screen, not twice.** The model was picked both on the card and as step 2 of the connection page. The card's «Model» row is now a real drop-down (searchable, prices per 1M tokens, the current model first, «Update prices»); the connection page holds only the API key and says where the model is chosen.
+* **Second-brain logic fixes:** «Choose model» (key works, no model yet) opened the connection page without a model choice — it opens the drop-down now; the «no model» status text pointed to the connection page (fixed in 8 languages); an open model list vanished when the card redrew and the next click on «Model» did nothing; the settings page showed «Home» in the window title.
+* **Localization:** new short texts in all 8 UI languages.
+* **Tests:** new `test_ui_flow_197.py` (15); the OpenRouter picker source test follows the new design; full suite 769 tests, OK.
+
 ## 1.9.6
 
 Stop button freeze fixed for real, plus model and reasoning controls for every second brain.
