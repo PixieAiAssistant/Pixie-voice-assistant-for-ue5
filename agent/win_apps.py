@@ -173,6 +173,24 @@ def force_foreground(hwnd) -> bool:
     return user32.GetForegroundWindow() == hwnd
 
 
+def window_rect(hwnd) -> tuple[int, int, int, int] | None:
+    """(left, top, right, bottom) of a window in screen pixels (what the user sees: the DWM frame without the
+    invisible resize borders when Windows knows it), or None. Used to read the text of one window."""
+    rect = wintypes.RECT()
+    try:
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(int(hwnd)), 9, ctypes.byref(rect),
+                                                       ctypes.sizeof(rect)) == 0:
+            return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+    except Exception:
+        pass
+    try:
+        if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+    except Exception:
+        pass
+    return None
+
+
 # Windows Pixie opened (query/app name -> hwnd, title). A localized UWP app has a Russian title («Калькулятор»)
 # while the model asks for 'Calculator'; remembering the window it just opened makes focus/type/close find it.
 _recent_windows: dict[str, tuple[float, int, str]] = {}
@@ -193,13 +211,19 @@ def _remember_window(name: str, hwnd, title: str) -> None:
         _recent_windows[key] = (time.time(), int(hwnd), title or "")
 
 
-# What Pixie knows about each window it opened. Windows 11 Notepad (and Terminal, File Explorer) keep several
-# documents as TABS of one window: "открой блокнот" adds a tab to the user's own Notepad window (or a new window that
-# restores the user's previous tabs), so closing "Pixie's Notepad" with WM_CLOSE closed the user's documents too, and
-# typing could land in the user's tab (UE 5.6 stress run D-01, reproduced on Windows 11 26300).
-#   hwnd -> {"app", "tab" (the window title when Pixie's tab was active), "tabbed", "shared", "time"}
-_window_meta: dict[int, dict] = {}
-_TABBED_EXES = {"notepad", "windowsterminal", "explorer"}
+# What Pixie opened in this session — «закрой всё, что мы открывали» closes exactly that and nothing else:
+#   _opened_docs: hwnd -> title of the document Pixie opened there: the title of the window it opened, or the TAB it
+#                 added to a Notepad window that was already open. Windows 11 Notepad keeps several documents as tabs
+#                 of one window (the window title is the ACTIVE tab's name), so Ctrl+W closes the document the user
+#                 sees and the window's other tabs stay.
+#   _preexisting: windows that were ALREADY open before open_app (the program was only brought to the front, or Pixie
+#                 added a tab to its window): close_opened never closes such a window itself.
+# There is no «Pixie's own tab» anywhere: `type_text` writes into the ACTIVE tab of the window it is given. The old
+# ownership tracking (its-tab titles, foreign-tab snapshots, Ctrl+Tab hunting) was removed on 2026-12-22: it refused
+# to type after Notepad renamed the tab from the user's own pasted text, opened a second Notepad instead, and
+# closed the wrong tab of a shared window.
+_opened_docs: dict[int, str] = {}
+_TABBED_EXES = {"notepad"}
 # Launchers (Steam…) that were NOT running before Pixie started a game through them: "закрой всё, что мы открывали"
 # must stop them too (UE 5.6 run E3.7/E3.8: Steam kept running while Pixie said everything was closed).
 _launchers_started: set[str] = set()
@@ -226,24 +250,9 @@ def _exe_stem_of(hwnd) -> str:
         return ""
 
 
-def _note_opened(hwnd, title: str, app: str, reused: bool) -> dict:
-    stem = _exe_stem_of(hwnd)
-    tabbed = stem in _TABBED_EXES
-    meta = {"app": app, "tab": title or "", "tabbed": tabbed,
-            # Notepad restores the user's previous tabs even into a NEW window: always treat it as shared.
-            "shared": tabbed and (bool(reused) or stem == "notepad"), "time": time.time(), "exe": stem}
-    _window_meta[int(hwnd)] = meta
-    return meta
-
-
 def _tab_key(title: str) -> str:
     """A window title without the 'unsaved' marks: '*Без имени — Блокнот' == 'Без имени — Блокнот'."""
     return re.sub(r"^[\s*●•]+", "", str(title or "")).strip().lower()
-
-
-def own_tab_meta(hwnd) -> dict | None:
-    meta = _window_meta.get(int(hwnd or 0))
-    return meta if meta and meta.get("tabbed") and meta.get("shared") else None
 
 
 _VK = {"ctrl": 0x11, "tab": 0x09, "enter": 0x0D, "esc": 0x1B, "w": 0x57, "shift": 0x10, "n": 0x4E}
@@ -325,28 +334,6 @@ def _ensure_fresh_notepad_tab(hwnd, title: str, force_new: bool = False) -> str:
     return ""
 
 
-def note_own_tab_typed(hwnd) -> None:
-    """After typing into Pixie's untitled Notepad tab, Windows 11 renames it after the first line of the text
-    («*Привет, это проверка Пикси.»): remember the new name, or the tab is «gone» for close_by_name and Pixie says
-    «Блокнот уже закрыт» while it is open (UE 5.9 run E1.14, E2.8, E2.9)."""
-    meta = own_tab_meta(hwnd)
-    if not meta:
-        return
-    old = _tab_key(meta.get("tab"))
-    _wait_title(hwnd, lambda t: _tab_key(t) != old, 1.2)
-    now = _title(hwnd)
-    if now and _tab_key(now) != old and user32.GetForegroundWindow() == int(hwnd):
-        meta.setdefault("aliases", []).append(meta.get("tab") or "")
-        meta["tab"] = now
-
-
-def _own_tab_keys(meta: dict) -> set[str]:
-    keys = {_tab_key(meta.get("tab"))}
-    keys.update(_tab_key(a) for a in meta.get("aliases") or [])
-    keys.discard("")
-    return keys
-
-
 def _tap(*names: str) -> None:
     """Press a key combination (virtual keys: independent of the keyboard layout) and release it."""
     codes = [_VK[n] for n in names]
@@ -365,59 +352,35 @@ def _wait_title(hwnd, predicate, timeout: float) -> bool:
     return not _window_alive(hwnd) or predicate(_title(hwnd))
 
 
-def activate_own_tab(hwnd, meta: dict) -> bool:
-    """Make Pixie's tab the active one in a tabbed window (the window must be in front). Ctrl+Tab cycles the tabs;
-    stops when the tab is found or the cycle came back to the first title."""
-    wanted = _own_tab_keys(meta)
-    if not wanted:
-        return False
-    if _tab_key(_title(hwnd)) in wanted:
-        return True
-    first = _tab_key(_title(hwnd))
-    for _ in range(30):
-        if user32.GetForegroundWindow() != hwnd:
-            return False
-        _tap("ctrl", "tab")
-        time.sleep(0.15)
-        now = _tab_key(_title(hwnd))
-        if now in wanted:
-            return True
-        if now == first:
-            return False
-    return False
-
-
-def close_own_tab(hwnd, meta: dict, force: bool = False) -> str:
-    """Close ONLY the tab Pixie opened in a shared tabbed window (Ctrl+W on that tab), never the whole window."""
-    shown = meta.get("tab") or _title(hwnd)
+def close_notepad_tab(hwnd, force: bool = False) -> str:
+    """Close the ACTIVE tab of a Windows 11 Notepad window (Ctrl+W — the same as clicking the tab's ×) and verify.
+    A tab IS a document there: «закрой важно» with «важно.md» open closes that document, the window's other tabs
+    stay. No tab hunting with Ctrl+Tab: the old code looked for «Pixie's own tab», switched tabs and closed the
+    first one instead of the named document (2026-12-22 08:13 run: «закрой важно» closed the wrong tab twice)."""
+    title = _title(hwnd)
+    shown = title.lstrip("*●• ").strip() or "the document"
     if not _window_alive(hwnd):
-        _window_meta.pop(int(hwnd), None)
         return f"✅ «{shown}» is already closed."
     if not force_foreground(hwnd):
-        return (f"❌ Windows did not let Pixie switch to «{_title(hwnd)}», so nothing was closed (Pixie closes only "
-                "its own tab there, the other tabs are the user's). Ask the user to close that tab.")
-    if not activate_own_tab(hwnd, meta):
-        return (f"❌ Pixie's tab «{shown}» is not in that window any more (it may be closed already or renamed). "
-                "The window's other tabs are the user's documents: nothing was closed.")
-    want = _tab_key(_title(hwnd))   # the active tab now IS Pixie's (by its current name or an earlier one)
+        return (f"❌ Windows did not let Pixie switch to «{title}», so nothing was closed. Ask the user to close it.")
+    want = _tab_key(title)
     _tap("ctrl", "w")
     if _wait_title(hwnd, lambda t: _tab_key(t) != want, 1.5):
-        _window_meta.pop(int(hwnd), None)
-        rest = "" if not _window_alive(hwnd) else " The user's other tabs in that window stay open."
-        return f"✅ Closed only Pixie's tab «{shown}» (verified).{rest}"
+        rest = "" if not _window_alive(hwnd) else " The other tabs of that window stay open."
+        return f"✅ Closed «{shown}» (verified).{rest}"
     if not force:
-        return (f"⚠️ Pixie's tab «{shown}» is still open: the program asks whether to save it (the question is inside "
-                "its window). Ask the user: save, or close WITHOUT saving (then window_control action=close_by_name "
-                "with force=true — it answers «Don't save» for this tab only; the user's other tabs stay).")
-    # The save question is a dialog with Save (focused) / Don't save / Cancel: Tab moves to "Don't save".
+        return (f"⚠️ «{shown}» is still open: Notepad asks whether to save changes (the question is in its window). "
+                "Ask the user: save it, or close WITHOUT saving (then call window_control action=close_by_name or "
+                "close_active with force=true — it answers «Don't save» for this document only).")
+    # «Don't save»: the save prompt has Save focused, Tab moves to «Не сохранять» (Don't save).
     if user32.GetForegroundWindow() != hwnd or _tab_key(_title(hwnd)) != want:
         return f"❌ The save question of «{shown}» lost focus: nothing more was pressed. Ask the user to answer it."
     _tap("tab")
     time.sleep(0.15)
     _tap("enter")
     if _wait_title(hwnd, lambda t: _tab_key(t) != want, 1.5):
-        _window_meta.pop(int(hwnd), None)
-        return f"✅ Closed Pixie's tab «{shown}» WITHOUT saving (verified); the user's other tabs stay open."
+        rest = "" if not _window_alive(hwnd) else " The other tabs of that window stay open."
+        return f"✅ Closed «{shown}» WITHOUT saving (verified).{rest}"
     _tap("esc")
     return (f"❌ Could not answer the save question of «{shown}»: ask the user to click «Не сохранять» (Don't save) "
             "in that window.")
@@ -461,12 +424,29 @@ def window_pid(hwnd) -> int:
     return pid
 
 
+def _matches_program(hwnd, keys: set[str]) -> bool:
+    """True when the window's program (exe stem) is one of the localized/translit `keys`."""
+    pid = window_pid(hwnd)
+    exe = _norm(_exe(pid).rsplit(".", 1)[0]) if pid else ""
+    return bool(exe and any(k == exe or k in exe or exe in k for k in keys))
+
+
 def find_window(title_part: str) -> tuple[int, str] | None:
-    """Window by part of its title, by its program/exe name, or the window Pixie opened for this app a minute ago."""
+    """Window by part of its title, by its program/exe name, or the window Pixie opened for this app a minute ago.
+
+    The window that is in front comes FIRST when it matches: focus_window('Впервые в Unreal Engine') followed by
+    type_text(window='Блокнот') used to jump back to the Notepad Pixie had opened last, so the text went into
+    another document even though the right window had just been brought to the front (2026-12-22 run)."""
     needle = (title_part or "").strip().lower()
     if not needle:
         return None
     now = time.time()
+    keys = _variants(title_part)
+    fg = user32.GetForegroundWindow()
+    if fg and _window_alive(fg):
+        fg_title = _title(fg)
+        if needle in fg_title.lower() or _matches_program(fg, keys):
+            return fg, fg_title
     for key in {_norm(title_part), needle}:
         hit = _recent_windows.get(key)
         if hit and now - hit[0] < 1800 and _window_alive(hit[1]):
@@ -475,11 +455,8 @@ def find_window(title_part: str) -> tuple[int, str] | None:
     for hwnd, title in windows:
         if needle in title.lower():
             return hwnd, title
-    keys = _variants(title_part)
     for hwnd, title in windows:
-        pid = window_pid(hwnd)
-        exe = _norm(_exe(pid).rsplit(".", 1)[0]) if pid else ""
-        if exe and any(k == exe or k in exe or exe in k for k in keys):
+        if _matches_program(hwnd, keys):
             return hwnd, title
     return None
 
@@ -1442,7 +1419,8 @@ def open_app(name: str, files: list[str] | str | None = None) -> str:
         hit = _wait_window(before, "explorer", timeout=6.0, before_titles=dict(listing), fg_before=fg_before)
         if hit:
             _remember_window(name, hit[0], hit[1])
-            _note_opened(hit[0], hit[1], "File Explorer", reused=hit[0] in before)
+            _note_preexisting(hit[0], hit[0] in before)
+            _opened_docs[int(hit[0])] = "" if hit[0] in before else hit[1]
             force_foreground(hit[0])
             return f"✅ Opened the folder «{shown}» in File Explorer, window «{hit[1]}»."
         return f"✅ Opened the folder «{shown}» in File Explorer."
@@ -1521,9 +1499,9 @@ def _start_and_wait(app: dict, name: str) -> str | None:
             user32.PostMessageW(hit[0], WM_CLOSE, 0, 0)
             return None
         if not hit and is_note:
-            # Notepad was already running in front of the user's unsaved document: launching it only re-activated
-            # that window (1.9.2 bug: open_app said «started, window has not appeared yet» and typing went to the
-            # user's tab or was refused). Use that window and make Pixie's OWN new tab (Ctrl+N) in it.
+            # Notepad was already running in front of the user's document: launching it only re-activated that
+            # window (1.9.2 bug: open_app said «started, window has not appeared yet»). Use that window and add a
+            # new empty tab (Ctrl+N) to it — a new note, the user's document stays where it is.
             notes = [(h, t) for h, t in top_windows() if _exe_stem_of(h) == "notepad"]
             if notes:
                 hwnd = next((h for h, _t in notes if user32.GetForegroundWindow() == h), notes[0][0])
@@ -1535,38 +1513,41 @@ def _start_and_wait(app: dict, name: str) -> str | None:
         return (f"✅ «{app['name']}» started, but its window has not appeared yet (the program may still be loading "
                 "or went to the tray). Call focus_window before typing.")
     hwnd, title = hit
+    window_existed = hwnd in before
+    is_notepad = _exe_stem_of(hwnd) == "notepad"
     fresh_note = ""
-    if _exe_stem_of(hwnd) == "notepad" and not fresh_ready:
-        fresh = _ensure_fresh_notepad_tab(hwnd, title, force_new=hwnd in before)
+    if is_notepad and not fresh_ready:
+        fresh = _ensure_fresh_notepad_tab(hwnd, title, force_new=window_existed)
         if fresh:
             title = fresh
         else:
-            fresh_note = (" WARNING: the active tab of this Notepad window is a document Windows restored from an "
-                          "earlier session (or has the user's unsaved changes), and Pixie could not make its own new "
-                          "tab: do NOT type there; tell the user, or try open_app again.")
+            fresh_note = (" WARNING: Notepad is open on an existing document (or on a tab restored from an earlier "
+                          "session) and Pixie could not make a new empty tab: `type_text` will write into the tab "
+                          "that is active now. Tell the user.")
     _remember_window(app["name"], hwnd, title)
     _remember_window(name, hwnd, title)
-    meta = _note_opened(hwnd, title if not fresh_note else "", app["name"], reused=hwnd in before)
-    # An existing window of a non-tabbed program was only re-activated (the program was already running): it is the
-    # user's window, not something Pixie opened. A tabbed one got Pixie's own tab, which close_opened closes alone.
-    _note_preexisting(hwnd, hwnd in before and not meta.get("tabbed"))
-    shared = ""
-    if meta.get("shared"):
-        shared = (f" It is a new TAB «{title}» in a {app['name']} window that may also hold the user's own documents: "
-                  "type only with window=" + json.dumps(app["name"], ensure_ascii=False) + " (Pixie checks its tab "
-                  "is active) and close it with close_by_name — Pixie closes only its own tab.")
+    # A window that was already open is not Pixie's own: close_opened leaves it (the title of the tab Pixie added
+    # is remembered in _opened_docs, so close_opened can close that tab while it is the one on screen).
+    _note_preexisting(hwnd, window_existed)
+    _opened_docs[int(hwnd)] = "" if fresh_note else title
+    extra = ""
+    if is_notepad and not fresh_note:
+        extra = (f" It is a new TAB «{title}» of a Notepad window that may also hold other documents: `type_text` with "
+                 "window=" + json.dumps(app["name"], ensure_ascii=False) + " writes into the tab that is ACTIVE in "
+                 "that window (this new one, unless the user clicks another), and `window_control "
+                 "action=close_active` closes that one tab.")
     if app.get("browser_app"):
-        shared += (" Note: this «app» is a website the user installed from their browser (a web app), so it opens in a "
-                   "browser-style window — there is no desktop program of this name. Say so if the user expected one.")
+        extra += (" Note: this «app» is a website the user installed from their browser (a web app), so it opens in "
+                  "a browser-style window — there is no desktop program of this name. Say so if the user expected one.")
     if fresh_note:
-        shared = fresh_note
-    if hwnd in before and not meta.get("tabbed") and force_foreground(hwnd):
+        extra = fresh_note
+    if window_existed and not is_notepad and force_foreground(hwnd):
         # It was already open (Discord with the user's chat): say so, it is the user's window, not a new one.
         return (f"✅ «{app['name']}» was already running: its window «{title}» is now in front (nothing new was "
                 "opened; «закрой всё, что открывала» leaves it alone).")
     if force_foreground(hwnd):
-        return f"✅ Opened «{app['name']}», active window «{title}»: you can type right away.{shared}"
-    return f"✅ Opened «{app['name']}» (window «{title}»), but Windows did not let it become active.{shared}"
+        return f"✅ Opened «{app['name']}», active window «{title}»: you can type right away.{extra}"
+    return f"✅ Opened «{app['name']}» (window «{title}»), but Windows did not let it become active.{extra}"
 
 
 def terminal_start_redirect(command: str) -> str | None:
@@ -1797,18 +1778,6 @@ def close_windows(hits: list[tuple[int, str, int, str]], force: bool = False) ->
     hits = [h for h in hits if h[2] != os.getpid()]
     if not hits:
         return "❌ Nothing to close (that is Pixie's own window)."
-    # A tab Pixie opened inside a window shared with the user's documents: close that tab only.
-    tab_results: list[str] = []
-    plain: list[tuple[int, str, int, str]] = []
-    for hit in hits:
-        meta = own_tab_meta(hit[0])
-        if meta:
-            tab_results.append(close_own_tab(hit[0], meta, force=force))
-        else:
-            plain.append(hit)
-    if not plain:
-        return " ".join(tab_results)
-    hits = plain
     hwnds = [h[0] for h in hits]
     denied: set[int] = set()
     for hwnd in hwnds:
@@ -1863,14 +1832,23 @@ def close_windows(hits: list[tuple[int, str, int, str]], force: bool = False) ->
         parts.append("⚠️ Not force-closed: " + "; ".join(shared_proc) + ". Stopping that process would close the "
                      "user's other windows and lose their unsaved text: ask the user to answer the save question in "
                      "that window themselves.")
-    if tab_results:
-        parts = tab_results + parts
     return " ".join(parts) or "❌ Nothing was closed."
+
+
+def _names_document(name: str, title: str) -> bool:
+    """«важно» / «важно.md» names the document open in this window, not the program: the document part of
+    «*важно.md — Блокнот» is «важно.md», of «notes.txt — Notepad» — «notes.txt». «блокнот» / «notepad» name the
+    program instead and close its window."""
+    low = (name or "").strip().lower()
+    return bool(low) and low in _doc_part(title)
 
 
 def close_by_name(name: str, force: bool = False) -> str:
     """Close a program's window(s) by exe name, title or app name (localized UWP apps too) and verify it closed.
-    When Pixie itself opened a window for this name, only that window is closed (the user's own windows stay)."""
+    A DOCUMENT named by its title in Notepad («закрой важно» with «важно.md» open) is the ACTIVE TAB of its window:
+    that tab is closed (Ctrl+W) and the window's other tabs stay. A program name ('notepad', 'Блокнот') or any
+    other program closes the window itself. When Pixie itself opened a window for this name, only that window is
+    closed (the user's own windows stay)."""
     name = (name or "").strip()
     if not name:
         return "❌ Give a program or window name (e.g. notepad, Calculator, Блокнот)."
@@ -1880,8 +1858,7 @@ def close_by_name(name: str, force: bool = False) -> str:
         # 'Notepad' after open_app('Блокнот'): any name of the same program finds the window Pixie opened.
         keys = {_norm(t) for t in [name, *_alias_targets(name)]}
         for key, hit in _recent_windows.items():
-            meta = _window_meta.get(hit[1]) or {}
-            if _window_alive(hit[1]) and (key in keys or _norm(meta.get("app", "")) in keys):
+            if _window_alive(hit[1]) and (key in keys or _norm(_title(hit[1]) or hit[2]) in keys):
                 remembered = hit
                 break
     if remembered and _window_alive(remembered[1]):
@@ -1894,14 +1871,19 @@ def close_by_name(name: str, force: bool = False) -> str:
         if killed:
             return f"✅ Closed the process «{killed}»"
         return (f"❌ Window/process «{name}» was not found: nothing was closed (it may already be closed or named "
-                "differently). open_app opens programs; focus_window lists the exact window title.")
+                "differently). A Notepad document that is an INACTIVE tab is not found by its name either — switch "
+                "to that tab and ask again. open_app opens programs; focus_window lists the exact window title.")
+    if all(_exe_stem_of(h[0]) == "notepad" and _names_document(name, h[1]) for h in hits):
+        # The named document is the active tab of its Notepad window: close that tab, not the whole window.
+        return " ".join(close_notepad_tab(h[0], force=force) for h in hits)
     return close_windows(hits, force=force)
 
 
 def close_opened(force: bool = False) -> str:
-    """'Закрой всё, что мы открывали': every window Pixie opened in this session (its own tab only in a window shared
-    with the user's documents) and the launchers it started (Steam). The model used to close by guessed names, missed
-    Task Manager / Steam, closed the user's Notepad and said 'всё закрыто' (UE 5.6 run E1.12, E3.7, E3.8)."""
+    """'Закрой всё, что мы открывали': every window Pixie opened in this session and the launchers it started
+    (Steam). A window that was already open before open_app is left as it is; when Pixie only added a tab to it
+    (Notepad) and that tab is the one on screen, the tab is closed. The model used to close by guessed names,
+    missed Task Manager / Steam, closed the user's Notepad and said 'всё закрыто' (UE 5.6 run E1.12, E3.7, E3.8)."""
     done: list[str] = []
     seen: set[int] = set()
     kept: list[str] = []
@@ -1911,12 +1893,17 @@ def close_opened(force: bool = False) -> str:
         seen.add(hwnd)
         if not _window_alive(hwnd):
             continue
+        current = _title(hwnd) or title
         if int(hwnd) in _preexisting:
-            kept.append(_title(hwnd) or title)
+            opened = _opened_docs.get(int(hwnd)) or ""
+            if _exe_stem_of(hwnd) == "notepad" and opened and _tab_key(opened) == _tab_key(current):
+                done.append(close_notepad_tab(hwnd, force=force))
+            else:
+                kept.append(current)
             continue
         pid = window_pid(hwnd)
         exe = _exe(pid).rsplit(".", 1)[0] if pid else ""
-        done.append(close_windows([(hwnd, _title(hwnd) or title, pid, exe)], force=force))
+        done.append(close_windows([(hwnd, current, pid, exe)], force=force))
     for launcher in sorted(_launchers_started):
         if launcher == "steam" and "steam" in _running_exe_stems():
             try:

@@ -26,13 +26,14 @@ import win_apps
 class CloseOpenedKeepsFocusedWindowsTest(unittest.TestCase):
     def setUp(self):
         win_apps._recent_windows.clear()
-        win_apps._window_meta.clear()
+        win_apps._opened_docs.clear()
         win_apps._launchers_started.clear()
         win_apps._preexisting.clear()
 
     def tearDown(self):
         win_apps._preexisting.clear()
         win_apps._recent_windows.clear()
+        win_apps._opened_docs.clear()
 
     def test_focused_unreal_is_not_closed(self):
         """E3.7: 'открой анрил' focused the running editor; 'закрой всё, что мы открывали' closed it."""
@@ -67,18 +68,21 @@ class CloseOpenedKeepsFocusedWindowsTest(unittest.TestCase):
                 win_apps._start_and_wait(app, "калькулятор")
             self.assertEqual(hwnd in win_apps._preexisting, existed)
 
-    def test_a_reused_notepad_window_is_not_preexisting(self):
-        """A tabbed program got Pixie's own tab: close_opened closes that tab (not skipped)."""
+    def test_a_reused_notepad_window_is_preexisting_and_its_new_tab_is_remembered(self):
+        """Notepad was already open: the window is the user's (close_opened leaves it), the TAB Pixie added is
+        remembered, so close_opened can close that tab while it is the one on screen."""
         app = {"name": "Notepad", "target": "notepad.exe"}
         with mock.patch.object(win_apps, "top_windows", return_value=[(41, "doc — Блокнот")]), \
                 mock.patch.object(win_apps, "_launch"), \
                 mock.patch.object(win_apps, "_wait_window", return_value=(41, "Без имени — Блокнот")), \
                 mock.patch.object(win_apps, "_is_shell_error", return_value=False), \
                 mock.patch.object(win_apps, "_exe_stem_of", return_value="notepad"), \
+                mock.patch.object(win_apps, "_ensure_fresh_notepad_tab", return_value="Без имени — Блокнот"), \
                 mock.patch.object(win_apps, "force_foreground", return_value=True), \
                 mock.patch.object(win_apps.user32, "GetForegroundWindow", return_value=0):
             win_apps._start_and_wait(app, "блокнот")
-        self.assertNotIn(41, win_apps._preexisting)
+        self.assertIn(41, win_apps._preexisting)
+        self.assertEqual(win_apps._opened_docs.get(41), "Без имени — Блокнот")
 
 
 class WebVersionOfInstalledProgramTest(unittest.TestCase):

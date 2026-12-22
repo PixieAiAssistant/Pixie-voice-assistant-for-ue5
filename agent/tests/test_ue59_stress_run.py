@@ -211,11 +211,10 @@ class NotepadTabTests(unittest.TestCase):
         self.assertTrue(win_apps._is_untitled("Untitled - Notepad"))
         self.assertFalse(win_apps._is_untitled("*UE5 not found — Блокнот"))
 
-    def test_renamed_tab_is_still_ours(self):
-        meta = {"tab": "Без имени — Блокнот", "aliases": ["Привет — Блокнот"]}
-        keys = win_apps._own_tab_keys(meta)
-        self.assertIn(win_apps._tab_key("Привет — Блокнот"), keys)
-        self.assertIn(win_apps._tab_key("Без имени — Блокнот"), keys)
+    def test_renamed_tab_title_names_the_document(self):
+        # Notepad names an untitled tab after its first line: «закрой привет» finds the tab by that name.
+        self.assertTrue(win_apps._names_document("привет", "*Привет — Блокнот"))
+        self.assertFalse(win_apps._names_document("блокнот", "*Привет — Блокнот"))
 
     def test_ctrl_n_key_known(self):
         self.assertEqual(win_apps._VK["n"], 0x4E)
@@ -262,7 +261,7 @@ class SourceWiringTests(unittest.TestCase):
     def test_main_wires_watch_and_tab_tracking(self):
         src = open(os.path.join(AGENT, "main.py"), encoding="utf-8").read()
         self.assertIn("PROMISE_WATCH.turn_complete()", src)
-        self.assertIn("win_apps.note_own_tab_typed(", src)
+        self.assertIn("win_apps.close_notepad_tab(", src)
         self.assertIn('str(a.get("placement") or "")', src)
 
     def test_import_rebuilds_material_in_place(self):

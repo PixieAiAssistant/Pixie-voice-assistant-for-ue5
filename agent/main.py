@@ -890,7 +890,10 @@ def type_text(text: str, window: str = "") -> str:
     """Pastes text through the clipboard + Ctrl+V (scan codes, independent of the layout).
 
     Before pasting we check WHERE it will land: if the desktop, the taskbar or Pixie itself
-    is active, the text would go nowhere, and the model would think it was all typed."""
+    is active, the text would go nowhere, and the model would think it was all typed.
+    In Notepad the text goes into the ACTIVE tab of the window (the window title names it): there is no
+    «Pixie's own tab» bookkeeping — Notepad renames an untitled tab after its first line, also when the user pasted
+    that line, and the old title-based guard refused to type after that (2026-12-22 run)."""
     try:
         if window.strip():
             focused = win_apps.focus(window)
@@ -901,20 +904,10 @@ def type_text(text: str, window: str = "") -> str:
         if not fg["hwnd"] or fg["shell"] or fg["ours"]:
             return ("❌ No active window to type into (the desktop or the taskbar is in front). "
                     "Give window=<window title> or open the program with open_app first.")
-        meta = win_apps.own_tab_meta(fg["hwnd"])
-        if meta and not win_apps.activate_own_tab(fg["hwnd"], meta):
-            # Windows 11 Notepad keeps the user's documents as tabs of the window Pixie's new tab opened in: the
-            # active tab may be the user's file (UE 5.6 stress run E1.3/E1.4).
-            return (f"❌ Not typed: Pixie's own tab «{meta.get('tab')}» is not active in «{fg['title']}» and was not "
-                    "found — the active tab is the user's document. Open a new one with open_app, or ask the user.")
-        fg = win_apps.foreground_info()
         pyperclip.copy(text)
         time.sleep(0.05)
         _send_key_combo(['ctrl', 'v'])
         time.sleep(0.05)
-        if meta:
-            # Windows 11 Notepad renames an untitled tab after its first line: keep tracking it by the new name.
-            win_apps.note_own_tab_typed(fg["hwnd"])
         return f"✅ Text typed into the window «{fg['title']}»: {text[:50]}"
     except Exception as e:
         return f"❌ Typing error: {str(e)}"
@@ -960,10 +953,10 @@ def minimize_current_window() -> str:
     except Exception as e: return f"Error: {str(e)}"
 
 def close_current_window(force: bool = False) -> str:
-    """Close the active foreground Windows window through taskkill.
-    Alt+F4 is NOT used: it may close the wrong window.
-    Works through GetForegroundWindow + GetWindowThreadProcessId + taskkill /pid.
-    Protection: does not allow closing the agent's own process."""
+    """Close the document/window the user sees (the active foreground window), verified.
+    Alt+F4 is NOT used: it may close the wrong window. A Notepad window keeps several documents as tabs, so there
+    the ACTIVE TAB is closed (Ctrl+W): the other tabs and their text stay. Any other window gets the polite
+    WM_CLOSE (what the X button does). Protection: never closes the agent's own window."""
     try:
         user32 = ctypes.windll.user32
         hwnd = user32.GetForegroundWindow()
@@ -989,6 +982,8 @@ def close_current_window(force: bool = False) -> str:
         # The polite close of THIS window (not taskkill of the whole program) and a verified result.
         real_pid = win_apps.window_pid(hwnd) or pid.value
         exe = win_apps._exe(real_pid).rsplit(".", 1)[0] if real_pid else ""
+        if exe.lower() == "notepad":
+            return win_apps.close_notepad_tab(hwnd, force=force)
         return win_apps.close_windows([(hwnd, title, real_pid, exe)], force=force)
     except Exception as e:
         return f"❌ close_current_window: {e}"
@@ -1024,6 +1019,92 @@ def window_control(action: str, name: str = "", force: bool = False) -> str:
         except Exception as e:
             return f"❌ close_opened: {e}"
     return "❌ action: minimize | close_active | close_by_name | close_opened | show_desktop"
+
+# ---------- READING TEXT FROM THE SCREEN (vision) ----------
+# Text that cannot be copied — a picture, a PDF viewer, a video frame, a game, an app that blocks selection — is read
+# from a FRESH, sharp screenshot by a vision model and comes back as text; Pixie then types it where the user wants
+# (type_text into Notepad, manage_file write into a file). The 3-second stream frames are 1280x720 and too small for
+# exact text, so this tool takes its own full-resolution picture. A model that is gone for this key (404) is skipped.
+SCREEN_TEXT_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash", "gemini-flash-latest", "gemini-3.1-flash-lite",
+                      "gemini-2.5-flash")
+_SCREEN_TEXT_MODEL = {"working": ""}
+_SCREEN_TEXT_MAX_CHARS = 8000
+
+
+def _grab_screen_jpeg(region: tuple[int, int, int, int] | None = None, max_width: int = 1920) -> bytes:
+    """One sharp JPEG of the primary screen (or of the window rect `region`) for reading text."""
+    import mss
+    from PIL import Image
+    with win_display._dpi_scope():
+        with mss.mss() as sct:
+            monitor = sct.monitors[1]
+            if region:
+                left, top, right, bottom = region
+                monitor = {"left": int(left), "top": int(top), "width": max(1, int(right - left)),
+                           "height": max(1, int(bottom - top))}
+            shot = sct.grab(monitor)
+        image = Image.frombytes("RGB", shot.size, shot.rgb)
+    if image.width > max_width:
+        ratio = max_width / float(image.width)
+        image = image.resize((int(image.width * ratio), int(image.height * ratio)), Image.LANCZOS)
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=85)
+    return buffer.getvalue()
+
+
+def read_screen_text(window: str = "", hint: str = "") -> str:
+    """Transcribe the text visible on the screen right now (a fresh screenshot → vision model) and return it.
+    The comfort feature for text that cannot be copied (a picture, a PDF, a video, an app without selection):
+    read it here, then `type_text` it into Notepad or write it to a file with `manage_file`."""
+    try:
+        region = None
+        where = "the screen"
+        if window.strip():
+            hit = win_apps.find_window(window)
+            if not hit:
+                return (f"❌ Window «{window}» not found, nothing was read. focus_window lists the exact window "
+                        "title; leave window empty to read the whole screen.")
+            hwnd, title = hit
+            win_apps.force_foreground(hwnd)
+            time.sleep(0.3)
+            region = win_apps.window_rect(hwnd)
+            where = f"the window «{title}»"
+        data = _grab_screen_jpeg(region)
+        prompt = ("Transcribe ALL text visible in this screenshot exactly as it is, keeping the line breaks and the "
+                  "reading order. Reply with the text only: no comments, no markdown fences.")
+        if hint.strip():
+            prompt += f" The user wants: {hint.strip()}."
+        client = genai.Client(api_key=_clean_key)
+        working = _SCREEN_TEXT_MODEL["working"]
+        models = ([working] if working else []) + [m for m in SCREEN_TEXT_MODELS if m != working]
+        last, text = "", ""
+        for model in models:
+            try:
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=[types.Part.from_bytes(data=data, mime_type="image/jpeg"), prompt])
+            except Exception as exc:
+                last = f"{type(exc).__name__}: {exc}"
+                low = last.lower()
+                if any(s in low for s in ("not found", "404", "no longer available", "not supported", "503",
+                                          "unavailable", "high demand")):
+                    continue                      # try the next model name
+                if any(s in low for s in ("429", "quota", "resource_exhausted")):
+                    return ("❌ Google refused the text recognition: this API key has no quota for it right now. "
+                            "Details: " + last[:200])
+                return "❌ Text recognition failed: " + last[:300]
+            _SCREEN_TEXT_MODEL["working"] = model
+            text = (getattr(resp, "text", "") or "").strip()
+            break
+        if not text:
+            return "❌ Could not read any text: " + (last[:250] or "the vision model returned no text")
+        cut = len(text) > _SCREEN_TEXT_MAX_CHARS
+        if cut:
+            text = text[:_SCREEN_TEXT_MAX_CHARS]
+        note = " (cut at 8000 characters — read a part with hint to get the rest)" if cut else ""
+        return f"✅ Text read from {where}{note}:\n{text}"
+    except Exception as e:
+        return f"❌ read_screen_text: {e}"
 
 
 from ue_bridge import (
@@ -1652,8 +1733,10 @@ tools_list = [
             description=(
                 "Paste text into the active window (via clipboard). Pass window=<title or program name> to activate that "
                 "window first — do this whenever the text must go into a specific app (program name like 'Calculator' "
-                "works for localized apps; the window Pixie opened is remembered). The result names the window the "
-                "text went into; ❌ means nothing was typed."
+                "works for localized apps; the window Pixie opened is remembered, and a matching window that is already "
+                "in front wins). It opens nothing: the text goes where the cursor is — in a Notepad window into the "
+                "ACTIVE tab (the result names it). The result names the window the text went into; ❌ means nothing "
+                "was typed."
             ),
             parameters=types.Schema(
                 type="OBJECT",
@@ -1686,26 +1769,52 @@ tools_list = [
         types.FunctionDeclaration(
             name="window_control",
             description=(
-                "Windows window control. minimize: minimize the active window; close_active: close the active window; "
+                "Windows window control. minimize: minimize the active window; close_active: close what the user "
+                "sees — the active window, or in Windows 11 Notepad the active TAB (the other tabs stay); "
                 "close_by_name: close a program's window by exe name, window title or app name, e.g. 'notepad', "
                 "'Calculator', 'Блокнот' (a window you opened with open_app is closed alone, the user's other windows "
-                "stay). It closes politely like the X button and checks the window is gone (❌ = nothing closed; "
-                "⚠️ still open = the program asks whether to save: ask the user). force=true stops the WHOLE program "
-                "without saving — only when the user said 'без сохранения' / 'закрой полностью' or answered the save "
-                "question with 'не сохраняй'. A browser (chrome, msedge, firefox, yandex, opera) only when the user "
-                "explicitly asked to close the browser — a tab opened with open_url is not a reason to close their "
-                "windows. close_opened: close EVERYTHING you opened in this session ('закрой всё, что мы "
-                "открывали') — your windows, only your own tab in a Notepad window shared with the user's documents, "
-                "and Steam if you started it for a game; it reports what is still open. show_desktop: the desktop (Win+D)."
+                "stay) — with a DOCUMENT name ('важно', 'важно.md') in Notepad it closes that document's tab when it "
+                "is the shown one. It closes politely like the X button and checks the window is gone (❌ = nothing "
+                "closed; ⚠️ still open = the program asks whether to save: ask the user). force=true stops the WHOLE "
+                "program without saving — only when the user said 'без сохранения' / 'закрой полностью' or answered "
+                "the save question with 'не сохраняй' (for a Notepad document it answers «Don't save» for that tab "
+                "only). A browser (chrome, msedge, firefox, yandex, opera) only when the user explicitly asked to "
+                "close the browser — a tab opened with open_url is not a reason to close their windows. close_opened: "
+                "close EVERYTHING you opened in this session ('закрой всё, что мы открывали') — your windows, the tab "
+                "you added to an already open Notepad window, and Steam if you started it for a game; it reports "
+                "what is still open. show_desktop: the desktop (Win+D)."
             ),
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
                     "action": types.Schema(type="STRING", format="enum", enum=["minimize", "close_active", "close_by_name", "close_opened", "show_desktop"]),
                     "name": types.Schema(type="STRING", description="For close_by_name: notepad.exe or part of the title"),
-                    "force": types.Schema(type="BOOLEAN", description="Close WITHOUT saving. For your own Notepad tab it answers «Don't save» for that tab only; otherwise it stops the program (refused when the same process also shows the user's other windows). Default false."),
+                    "force": types.Schema(type="BOOLEAN", description="Close WITHOUT saving. For a Notepad document it answers «Don't save» for that tab only; otherwise it stops the program (refused when the same process also shows the user's other windows). Default false."),
                 },
                 required=["action"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="read_screen_text",
+            description=(
+                "Read (transcribe) the text the user sees on the screen — for text that cannot be COPIED: a picture, "
+                "a PDF or a page that blocks selection, a video frame, a game or an app without text selection. Takes "
+                "a FRESH full-resolution screenshot right now and returns that text with its line breaks (a vision "
+                "model reads it; the 3-second stream frames are too small for exact text — never retype from them). "
+                "To move text: read it here, then put it where the user wants — `type_text` into Notepad or "
+                "`manage_file` action=write into a file. Pass window=<part of the title> to read only that window "
+                "(it is brought to the front), hint=<what to read, e.g. 'только адрес' or 'первые 3 абзаца'>. Say "
+                "in one short sentence what you read; the text itself is in the tool result."
+            ),
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "window": types.Schema(type="STRING",
+                                           description="Optional: part of a window title — read only that window"),
+                    "hint": types.Schema(type="STRING",
+                                         description="Optional: what to read or focus on, in the user's words"),
+                },
+                required=[],
             ),
         ),
         types.FunctionDeclaration(
@@ -2282,6 +2391,8 @@ def _build_router() -> ToolRouter:
     r.register("show_desktop", lambda a: show_desktop(), inline)
     r.register("window_control", lambda a: window_control(a.get("action", ""), a.get("name", ""),
                                                           _truthy(a.get("force"))), inline)
+    # A screenshot + a vision model call: runs in a worker thread (not inline).
+    r.register("read_screen_text", lambda a: read_screen_text(str(a.get("window", "")), str(a.get("hint", ""))))
     r.register("manage_file", lambda a: manage_file(a.get("action", ""), a.get("path", ""), a.get("content", ""),
                                                     str(a.get("new_path") or "")))
     r.register("current_time", lambda a: current_time(), inline)
@@ -2570,10 +2681,11 @@ def _build_system_instruction() -> str:
         "- Key presses via `press_key` (Win+R for Run, enter, 'win+space' — switch language, f, Ctrl+Shift+Esc, Alt+Tab, Win+D, Win+E — any combination).\n"
         "- Text input via `type_text` (paste via clipboard). Pass window=<program or title> when the text is meant for a specific app "
         "(after open_app the app is already active). The result names the window the text went into; if it is the wrong window or ❌, fix focus first — do not paste again blindly.\n"
+        "- READING TEXT THAT CANNOT BE COPIED: `read_screen_text` takes a fresh sharp screenshot right now and returns the text (a picture, a PDF or a page without selection, a video frame, a game, an app that blocks copying). Then put that text where the user wants: `type_text` into Notepad / a window, or `manage_file` action=write into a file. Pass window=<title part> to read one window, hint=<what to read>. Never retype long text from the 3-second stream frames — they are too small for exact text.\n"
         "- Window switching via `focus_window` (find a window by part of its title and bring it to focus).\n"
         "- Windows: `window_control` — minimize, close_active (the foreground window), close_by_name ('notepad', 'Calculator' — works without focus, the most reliable way to close an app), show_desktop.\n"
-        "  close_by_name closes politely like the X button (a window YOU opened is closed alone). '⚠️ Still open' means the program asks whether to save: ask the user; 'закрой без сохранения' / 'не сохраняй' → close_by_name with force=true (for your own Notepad tab it answers «Не сохранять» for that tab only; other programs are stopped). Never use force on your own. Windows 11 Notepad opens your new document as a TAB next to the user's own documents: type only with window='Notepad'/'Блокнот' (Pixie checks that its own tab is active) and never close the whole Notepad window. 'закрой всё, что мы открывали' → ONE call window_control action=close_opened (it closes exactly what YOU opened, your own Notepad tab only, and Steam if you started it) and then say what its result lists as closed and as still open — never 'всё закрыто' while something is listed as open. A window that 'runs as administrator' (Task Manager) cannot be closed by you: say so; never call close_by_name on a browser (chrome, msedge, firefox, yandex, opera) after open_url — the user has their own tabs there: say the website was opened in their browser tab and they can close that tab themselves (only close the browser itself if the user explicitly asks to close the browser).\n"
-        "- WRITING A NEW TEXT IN NOTEPAD: first call `open_app` name='Notepad' (or 'Блокнот') — it makes Pixie's OWN clean tab/window even when Notepad already has the user's document with unsaved changes; then `type_text` with window='Notepad'/'Блокнот'. Never press Ctrl+N or focus_window yourself before writing, and never type into the user's existing tab — if type_text says the own tab is not active, call open_app again and continue there.\n"
+        "  close_by_name closes politely like the X button (a window YOU opened is closed alone). '⚠️ Still open' means the program asks whether to save: ask the user; 'закрой без сохранения' / 'не сохраняй' → close_by_name with force=true (for a Notepad document it answers «Не сохранять» for that tab only; other programs are stopped). Never use force on your own. Windows 11 Notepad keeps documents as TABS of one window: `type_text` with window='Notepad'/'Блокнот' writes into the ACTIVE tab (the window title names it and type_text's result says which tab got the text), close_active closes that one tab (the other tabs stay), and close_by_name with a DOCUMENT name ('важно', 'важно.md') closes the tab that shows that document — a PROGRAM name ('notepad', 'Блокнот') closes the Notepad window. 'закрой всё, что мы открывали' → ONE call window_control action=close_opened (it closes exactly what YOU opened — the windows and the Notepad tab you added — and Steam if you started it) and then say what its result lists as closed and as still open — never 'всё закрыто' while something is listed as open. A window that 'runs as administrator' (Task Manager) cannot be closed by you: say so; never call close_by_name on a browser (chrome, msedge, firefox, yandex, opera) after open_url — the user has their own tabs there: say the website was opened in their browser tab and they can close that tab themselves (only close the browser itself if the user explicitly asks to close the browser).\n"
+        "- WRITING A NEW TEXT IN NOTEPAD (and adding to an open one): `open_app` name='Notepad' (or 'Блокнот') opens a NEW empty tab, also when Notepad already holds other documents; then `type_text` with window='Notepad'/'Блокнот' writes into the ACTIVE tab of that window — that new one, unless the user clicks another (the result names the tab that got the text). Notepad renames an untitled tab after its first line («*Впервые в Unreal Engine! — Блокнот»): the text is there, keep typing with the same call. Call `open_app` ONLY for a new note or when no Notepad is open: when the user says you already work in the open Notepad ('работаем в этом блокноте', 'поставь 1.', 'напиши первый пункт') just `type_text` with window='Блокнот' — it opens nothing and creates no file. Moving text between two tabs: press_key ctrl+a, ctrl+c in the source, focus_window on the target, press_key ctrl+v. Text that cannot be copied (a picture, a PDF, a video, an app without selection) is read by `read_screen_text` first and then typed or written where the user wants it.\n"
 
         "- FILE PATHS: never invent a user name like C:\\Users\\username. Use the exact folders from WINDOWS SYSTEM below, "
         "~ or %USERPROFILE%, or a path relative to the profile like Downloads/plan.txt (manage_file resolves it).\n"

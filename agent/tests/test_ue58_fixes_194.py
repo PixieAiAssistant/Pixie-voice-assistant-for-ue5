@@ -66,7 +66,7 @@ class SpawnActorTransformTest(unittest.TestCase):
 
 class NotepadFreshTabTest(unittest.TestCase):
     def setUp(self):
-        win_apps._window_meta.clear()
+        win_apps._opened_docs.clear()
         win_apps._recent_windows.clear()
 
     def test_dirty_and_bare_program_titles(self):
@@ -134,7 +134,7 @@ class NotepadFreshTabTest(unittest.TestCase):
 
 class OpenDocumentsTest(unittest.TestCase):
     def setUp(self):
-        win_apps._window_meta.clear()
+        win_apps._opened_docs.clear()
         win_apps._recent_windows.clear()
         self.desktop = _boot.tmpdir("desktop")
         self.file_a = self.desktop / "важно.md"
@@ -162,7 +162,7 @@ class OpenDocumentsTest(unittest.TestCase):
         self.assertIn("важно.md", result)
         self.assertIn("план.txt", result)
         self.assertIn("Not found", result)
-        self.assertEqual(win_apps._window_meta, {}, "the user's documents are not marked as Pixie tabs")
+        self.assertEqual(win_apps._opened_docs, {}, "the user's documents are not marked as something Pixie opened")
         self.assertEqual(win_apps._recent_windows, {}, "close_opened must leave the user's documents open")
 
     def test_a_single_file_path_can_be_the_name(self):

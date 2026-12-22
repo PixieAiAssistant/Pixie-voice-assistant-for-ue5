@@ -27,71 +27,66 @@ import win_apps
 
 
 class NotepadTabsTest(unittest.TestCase):
+    """Windows 11 Notepad keeps its documents as tabs of one window. Since 2026-12-22 there is no «Pixie's own tab»
+    tracking: a named document is closed as the active tab (Ctrl+W), the program name closes the window."""
+
     def setUp(self):
-        win_apps._window_meta.clear()
+        win_apps._opened_docs.clear()
         win_apps._recent_windows.clear()
 
     def test_tab_key_ignores_unsaved_marks(self):
         self.assertEqual(win_apps._tab_key("*Без имени — Блокнот"), win_apps._tab_key("Без имени — Блокнот"))
         self.assertEqual(win_apps._tab_key("● notes.txt - Notepad"), "notes.txt - notepad")
 
-    def test_notepad_is_always_shared_even_in_a_new_window(self):
-        with mock.patch.object(win_apps, "_exe_stem_of", return_value="notepad"):
-            meta = win_apps._note_opened(501, "Без имени — Блокнот", "Блокнот", reused=False)
-        self.assertTrue(meta["tabbed"] and meta["shared"])
-        self.assertIs(win_apps.own_tab_meta(501), meta)
+    def test_document_name_vs_program_name(self):
+        self.assertTrue(win_apps._names_document("важно", "*важно.md — Блокнот"))
+        self.assertTrue(win_apps._names_document("важно.md", "важно.md — Блокнот"))
+        self.assertFalse(win_apps._names_document("блокнот", "важно.md — Блокнот"))
+        self.assertFalse(win_apps._names_document("notepad", "notes.txt - Notepad"))
+        self.assertTrue(win_apps._names_document("notes.txt", "notes.txt - Notepad"))
 
-    def test_new_explorer_window_is_not_shared_but_a_reused_one_is(self):
-        with mock.patch.object(win_apps, "_exe_stem_of", return_value="explorer"):
-            self.assertFalse(win_apps._note_opened(601, "Загрузки", "File Explorer", reused=False)["shared"])
-            self.assertTrue(win_apps._note_opened(602, "Загрузки", "File Explorer", reused=True)["shared"])
-        with mock.patch.object(win_apps, "_exe_stem_of", return_value="calculatorapp"):
-            self.assertIsNone(win_apps.own_tab_meta(win_apps._note_opened(603, "Калькулятор", "Calc", False) and 603))
-
-    def test_close_windows_closes_only_the_own_tab(self):
-        win_apps._window_meta[701] = {"tab": "Без имени — Блокнот", "tabbed": True, "shared": True}
-        with mock.patch.object(win_apps, "close_own_tab", return_value="✅ Closed only Pixie's tab") as tab, \
-                mock.patch.object(win_apps._u32e, "PostMessageW") as post:
+    def test_close_windows_closes_the_window_with_wm_close(self):
+        with mock.patch.object(win_apps._u32e, "PostMessageW") as post, \
+                mock.patch.object(win_apps, "_wait_until_gone"), \
+                mock.patch.object(win_apps, "_window_alive", return_value=False):
             res = win_apps.close_windows([(701, "Без имени — Блокнот", 9, "Notepad")])
-        tab.assert_called_once()
-        post.assert_not_called()   # never WM_CLOSE on the whole shared window
-        self.assertIn("only Pixie's tab", res)
+        post.assert_called_once_with(701, win_apps.WM_CLOSE, 0, 0)
+        self.assertIn("Closed", res)
 
-    def test_close_own_tab_presses_ctrl_w_on_the_own_tab_only(self):
-        titles = iter(["Без имени — Блокнот", "Без имени — Блокнот", "USER.txt — Блокнот", "USER.txt — Блокнот"])
-        meta = {"tab": "Без имени — Блокнот", "tabbed": True, "shared": True}
-        win_apps._window_meta[801] = meta
+    def test_close_notepad_tab_presses_ctrl_w_once_on_the_active_tab(self):
+        titles = iter(["важно.md — Блокнот", "другой.md — Блокнот"])
         with mock.patch.object(win_apps, "_window_alive", return_value=True), \
                 mock.patch.object(win_apps, "force_foreground", return_value=True), \
-                mock.patch.object(win_apps, "_title", side_effect=lambda h: next(titles, "USER.txt — Блокнот")), \
+                mock.patch.object(win_apps, "_title", side_effect=lambda h: next(titles, "другой.md — Блокнот")), \
                 mock.patch.object(win_apps, "_tap") as tap:
-            res = win_apps.close_own_tab(801, meta)
+            res = win_apps.close_notepad_tab(801)
         tap.assert_called_once_with("ctrl", "w")
-        self.assertTrue(res.startswith("✅ Closed only Pixie's tab"), res)
+        self.assertTrue(res.startswith("✅ Closed «важно.md — Блокнот»"), res)
         self.assertIn("other tabs", res)
 
-    def test_close_own_tab_asks_when_the_tab_wants_to_save(self):
-        meta = {"tab": "Без имени — Блокнот", "tabbed": True, "shared": True}
+    def test_close_notepad_tab_asks_when_the_document_wants_to_save(self):
         with mock.patch.object(win_apps, "_window_alive", return_value=True), \
                 mock.patch.object(win_apps, "force_foreground", return_value=True), \
                 mock.patch.object(win_apps, "_title", return_value="*Без имени — Блокнот"), \
-                mock.patch.object(win_apps, "_tap") as tap, \
-                mock.patch.object(win_apps.time, "sleep"):
-            res = win_apps.close_own_tab(802, meta, force=False)
+                mock.patch.object(win_apps, "_wait_title", return_value=False), \
+                mock.patch.object(win_apps, "_tap") as tap:
+            res = win_apps.close_notepad_tab(802, force=False)
         self.assertTrue(res.startswith("⚠️"), res)
         self.assertIn("force=true", res)
         tap.assert_called_once_with("ctrl", "w")   # no Tab/Enter without the user's "don't save"
 
-    def test_close_own_tab_refuses_when_its_tab_is_gone(self):
-        meta = {"tab": "Без имени — Блокнот", "tabbed": True, "shared": True}
+    def test_close_notepad_tab_with_force_answers_dont_save(self):
         with mock.patch.object(win_apps, "_window_alive", return_value=True), \
                 mock.patch.object(win_apps, "force_foreground", return_value=True), \
-                mock.patch.object(win_apps, "activate_own_tab", return_value=False), \
-                mock.patch.object(win_apps, "_tap") as tap:
-            res = win_apps.close_own_tab(803, meta)
-        self.assertTrue(res.startswith("❌"), res)
-        self.assertIn("user's documents", res)
-        tap.assert_not_called()
+                mock.patch.object(win_apps, "_title", return_value="*Без имени — Блокнот"), \
+                mock.patch.object(win_apps.user32, "GetForegroundWindow", return_value=803), \
+                mock.patch.object(win_apps, "_wait_title", side_effect=[False, True]), \
+                mock.patch.object(win_apps, "_tap") as tap, \
+                mock.patch.object(win_apps.time, "sleep"):
+            res = win_apps.close_notepad_tab(803, force=True)
+        self.assertTrue(res.startswith("✅ Closed «Без имени — Блокнот» WITHOUT saving"), res)
+        self.assertEqual([c[0] for c in tap.call_args_list],
+                         [("ctrl", "w"), ("tab",), ("enter",)])
 
 
 class WaitWindowTest(unittest.TestCase):
@@ -123,7 +118,7 @@ class WaitWindowTest(unittest.TestCase):
 
 class ElevatedAndSharedProcessTest(unittest.TestCase):
     def setUp(self):
-        win_apps._window_meta.clear()
+        win_apps._opened_docs.clear()
 
     def test_elevated_window_is_reported_honestly(self):
         with mock.patch.object(win_apps._u32e, "PostMessageW", return_value=0), \
@@ -151,7 +146,8 @@ class ElevatedAndSharedProcessTest(unittest.TestCase):
 class CloseOpenedTest(unittest.TestCase):
     def setUp(self):
         win_apps._recent_windows.clear()
-        win_apps._window_meta.clear()
+        win_apps._opened_docs.clear()
+        win_apps._preexisting.clear()
         win_apps._launchers_started.clear()
 
     def test_nothing_open(self):
