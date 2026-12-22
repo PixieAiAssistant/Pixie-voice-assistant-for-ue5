@@ -115,20 +115,24 @@ def brain_status_line(config: dict | None) -> str:
             reasons.append("OpenRouter has no API key")
     else:
         reasons.append("OpenRouter is turned off")
-    oc_ok = bool(cfg.get("opencode_enabled", True))
-    if oc_ok:
+    ready = [n for n, on in (("Claude", claude_ok), ("OpenRouter", or_ok)) if on]
+    for provider in ("opencode", "codex", "gemini"):
+        label = {"opencode": "OpenCode", "codex": "Codex", "gemini": "Gemini CLI"}[provider]
+        if not bool(cfg.get(f"{provider}_enabled", True)):
+            reasons.append(f"{label} is turned off")
+            continue
         try:
             import cli_brains
-            oc_ok = bool(cli_brains.find_cli("opencode", cfg))
+            found = bool(cli_brains.find_cli(provider, cfg))
         except Exception:
-            oc_ok = False
-        if not oc_ok:
-            reasons.append("OpenCode is not installed")
-    else:
-        reasons.append("OpenCode is turned off")
-    if claude_ok or or_ok or oc_ok:
-        which = " and ".join(n for n, on in (("Claude", claude_ok), ("OpenRouter", or_ok), ("OpenCode", oc_ok)) if on)
-        return f"SECOND BRAIN RIGHT NOW: set up ({which}); claude_delegate's result says whether the task started."
+            found = False
+        if found:
+            ready.append(label)
+        else:
+            reasons.append(f"{label} is not installed")
+    if ready:
+        return (f"SECOND BRAIN RIGHT NOW: set up ({' and '.join(ready)}); claude_delegate's result says whether the task "
+                "started.")
     return ("SECOND BRAIN RIGHT NOW: NOT CONNECTED (" + "; ".join(reasons) + "). Do not call claude_delegate and never "
             "say that something runs 'in the background' or that you handed it over. When the user asks for Claude, "
             "OpenRouter, DeepSeek or 'второй мозг', say at once in one sentence that it is not connected and that the "

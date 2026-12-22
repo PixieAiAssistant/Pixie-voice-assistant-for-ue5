@@ -138,6 +138,8 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: IsRelaunch
 ; on disk (the user can reinstall and activate again).
 Type: files; Name: "{app}\pixie_license_state.json"
 Type: files; Name: "{app}\config.json"
+; A damaged settings file kept for the user, and an unfinished save: both hold the API and licence keys.
+Type: files; Name: "{app}\config.json.*"
 ; --- v1.2.8: full cleanup of Pixie's runtime artifacts ---
 ; The uninstaller used to leave pixie_agent.log, pixie_debug.log,
 ; script_library_index.json and the contents of the _internal folder behind, so

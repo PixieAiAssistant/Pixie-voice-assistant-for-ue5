@@ -307,7 +307,7 @@ class ProviderStatus:
                 model = str(cfg.get("claude_model") or "")
                 self.label = "Claude Code" + (f" · {model}" if model else "")
                 self.ready, self.detail = st.ready, st.code
-            self.provider = provider if provider in ("openrouter", "codex", "gemini", "opencode") else "opencode"
+            self.provider = provider if provider in ("openrouter", "codex", "gemini", "opencode") else "claude"
         except Exception as exc:
             logger.debug("brain status: %s", exc)
             self.ready, self.detail = False, "error"

@@ -41,7 +41,7 @@ READ_ONLY_TOOLS = frozenset({
     "ue_list_assets", "ue_find_assets", "ue_list_actor_components", "ue_get_blueprint_info", "ue_get_project_context",
     "ue_bp_describe", "ue_bp_graph_read", "ue_bp_find_nodes", "ue_material_read", "ue_material_find_nodes",
     "ue_api_lookup", "ue_library_search", "ue_library_load_snippet", "ue_library_reindex", "current_time",
-    "gdd_search", "background_tasks", "ue_compile_blueprint", "focus_window", "see_screen",
+    "gdd_search", "background_tasks", "ue_compile_blueprint", "focus_window", "see_screen", "read_screen_text",
     "ue_output_log", "ue_project_files", "ue_viewport",
     "memory_search", "memory_recent", "memory_recall", "memory_remember", "memory_forget",
 })

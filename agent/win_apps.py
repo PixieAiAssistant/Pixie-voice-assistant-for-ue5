@@ -124,6 +124,80 @@ def top_windows() -> list[tuple[int, str]]:
     return found
 
 
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+
+def process_table() -> dict[int, tuple[int, str]]:
+    """{pid: (parent pid, exe name in lower case)} of every running process; {} when Windows did not answer."""
+    table: dict[int, tuple[int, str]] = {}
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k32.Process32FirstW.argtypes = k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        snap = k32.CreateToolhelp32Snapshot(2, 0)      # TH32CS_SNAPPROCESS
+        if not snap or snap == ctypes.c_void_p(-1).value:
+            return {}
+        try:
+            entry = _PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(entry)
+            more = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while more:
+                table[int(entry.th32ProcessID)] = (int(entry.th32ParentProcessID), entry.szExeFile.lower())
+                more = k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+    except Exception as exc:
+        logger.warning("process table: %s", exc)
+    return table
+
+
+# Programs Pixie runs for herself (the second brain, commands, content tools). Everything else under her process is a
+# program she opened FOR THE USER.
+_HELPER_EXES = {"claude", "codex", "gemini", "opencode", "node", "npm", "npx", "bun", "cmd", "powershell", "pwsh",
+                "conhost", "openconsole", "python", "pythonw", "py", "git", "blender", "ffmpeg", "taskkill"}
+
+
+def own_process_tree(root: int, table: dict[int, tuple[int, str]] | None = None,
+                     with_windows: set[int] | None = None) -> list[int]:
+    """The agent process `root` and the helpers under it, WITHOUT the programs she opened for the user.
+
+    Windows makes every program Pixie starts (Unreal Editor, Notepad, a game) a child of her process, so
+    `taskkill /T` on her closed all of them without saving when the user only pressed Stop."""
+    table = process_table() if table is None else table
+    if with_windows is None:
+        try:
+            with_windows = {window_pid(hwnd) for hwnd, _title_ in top_windows()}
+        except Exception:
+            with_windows = set()
+    children: dict[int, list[int]] = {}
+    for pid, (parent, _exe_name) in table.items():
+        if pid and pid != parent:
+            children.setdefault(parent, []).append(pid)
+    root_exe = table.get(root, (0, ""))[1]
+    me = os.getpid()
+    found, seen = [root], {root, me}
+    queue = [(root, True)]
+    while queue:
+        parent, is_pixie = queue.pop()
+        for pid in children.get(parent, []):
+            if pid in seen:
+                continue
+            seen.add(pid)
+            exe = table[pid][1]
+            same = is_pixie and exe == root_exe          # python.exe of a venv starts the real python.exe
+            if not same and (pid in with_windows or (is_pixie and exe.rsplit(".", 1)[0] not in _HELPER_EXES)):
+                continue                                 # the user's program with everything it started
+            found.append(pid)
+            queue.append((pid, same))
+    return found
+
+
 def _cloaked(hwnd) -> bool:
     try:
         value = ctypes.c_int(0)
@@ -237,9 +311,50 @@ def _note_preexisting(hwnd, existed: bool) -> None:
     if not hwnd:
         return
     if existed:
-        _preexisting.add(int(hwnd))
+        # A second open_app for a window Pixie itself opened earlier only re-activates it: it is still Pixie's.
+        if not _opened_by_pixie(hwnd):
+            _preexisting.add(int(hwnd))
     else:
         _preexisting.discard(int(hwnd))
+
+
+def _opened_by_pixie(hwnd) -> bool:
+    """True for a window Pixie opened in this session (not one it only brought to the front)."""
+    return bool(hwnd) and int(hwnd) in _opened_docs and int(hwnd) not in _preexisting
+
+
+# Tabs Pixie added to Notepad windows: hwnd -> tab keys, newest last. close_opened closes them one after another while
+# the tab on screen is one of them; _opened_docs keeps only the newest title.
+_opened_tabs: dict[int, list[str]] = {}
+
+
+def _track_tab(hwnd, title: str) -> None:
+    key = _tab_key(title)
+    if hwnd and key:
+        _opened_tabs.setdefault(int(hwnd), []).append(key)
+
+
+def _is_tracked_tab(hwnd, title: str) -> bool:
+    key = _tab_key(title)
+    return bool(key) and (key in _opened_tabs.get(int(hwnd), []) or key == _tab_key(_opened_docs.get(int(hwnd)) or ""))
+
+
+def follow_renamed_document(hwnd, before: str, timeout: float = 0.8) -> None:
+    """After typing: Notepad renames an untitled tab from its first line, so the title remembered for the tab Pixie
+    added stopped matching and close_opened left the note open. Only the remembered title follows the rename — nothing
+    is refused or switched because of it."""
+    if not hwnd or _exe_stem_of(hwnd) != "notepad" or not _is_tracked_tab(hwnd, before):
+        return
+    old = _tab_key(before)
+    if not _wait_title(hwnd, lambda t: _tab_key(t) != old, timeout) or not _window_alive(hwnd):
+        return
+    now = _title(hwnd)
+    tabs = _opened_tabs.setdefault(int(hwnd), [])
+    if old in tabs:
+        tabs.remove(old)
+    tabs.append(_tab_key(now))
+    if _tab_key(_opened_docs.get(int(hwnd)) or "") == old:
+        _opened_docs[int(hwnd)] = now
 
 
 def _exe_stem_of(hwnd) -> str:
@@ -352,38 +467,89 @@ def _wait_title(hwnd, predicate, timeout: float) -> bool:
     return not _window_alive(hwnd) or predicate(_title(hwnd))
 
 
+# The save question of Windows 11 Notepad lives INSIDE its window (a XAML ContentDialog: no separate window, no owned
+# popup), so UI Automation is the only way to know whether it is there. Checked live on Windows 11 (2026-12-22):
+# PrimaryButton = Save, SecondaryButton = Don't save, CloseButton = Cancel in every UI language; the classic Notepad
+# uses a task dialog with CommandButton_7 (IDNO). The button is pressed through InvokePattern: no keyboard, no focus.
+_SAVE_PROMPT_PS = r"""
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$A=[System.Windows.Automation.AutomationElement];$D=[System.Windows.Automation.TreeScope]::Descendants
+$w=$A::FromHandle([IntPtr]__HWND__)
+$n=$null
+foreach($id in 'SecondaryButton','CommandButton_7'){
+  $c=New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty,$id)
+  $n=$w.FindFirst($D,$c); if($n){break}
+}
+if(-not $n){'NONE';exit}
+if(__CLICK__){$n.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke();'CLICKED'}else{'ASKING'}
+"""
+
+
+def _save_prompt(hwnd, dont_save: bool = False) -> str:
+    """'asking' | 'none' | 'clicked' (Don't save was pressed) | '' when Windows could not tell."""
+    script = _SAVE_PROMPT_PS.replace("__HWND__", str(int(hwnd))).replace("__CLICK__", "$true" if dont_save else "$false")
+    try:
+        proc = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
+                              timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+        lines = decode_console_output(proc.stdout or b"").split()
+    except Exception as exc:
+        logger.warning("Notepad save question: %s", exc)
+        return ""
+    word = lines[-1].lower() if lines else ""
+    return word if word in ("asking", "none", "clicked") else ""
+
+
 def close_notepad_tab(hwnd, force: bool = False) -> str:
     """Close the ACTIVE tab of a Windows 11 Notepad window (Ctrl+W — the same as clicking the tab's ×) and verify.
     A tab IS a document there: «закрой важно» with «важно.md» open closes that document, the window's other tabs
     stay. No tab hunting with Ctrl+Tab: the old code looked for «Pixie's own tab», switched tabs and closed the
-    first one instead of the named document (2026-12-22 08:13 run: «закрой важно» closed the wrong tab twice)."""
+    first one instead of the named document (2026-12-22 08:13 run: «закрой важно» closed the wrong tab twice).
+    The next tab may have the very same title («Без имени»), so an unchanged title proves nothing: the save question
+    itself is looked up, and «Don't save» is pressed only on that question — never blind keys, which used to land in
+    the user's next document."""
     title = _title(hwnd)
     shown = title.lstrip("*●• ").strip() or "the document"
     if not _window_alive(hwnd):
         return f"✅ «{shown}» is already closed."
-    if not force_foreground(hwnd):
-        return (f"❌ Windows did not let Pixie switch to «{title}», so nothing was closed. Ask the user to close it.")
-    want = _tab_key(title)
-    _tap("ctrl", "w")
-    if _wait_title(hwnd, lambda t: _tab_key(t) != want, 1.5):
+
+    def closed(how: str = "") -> str:
+        _forget_tab(hwnd, title)
         rest = "" if not _window_alive(hwnd) else " The other tabs of that window stay open."
-        return f"✅ Closed «{shown}» (verified).{rest}"
+        return f"✅ Closed «{shown}»{how} (verified).{rest}"
+
+    dirty = _title_dirty(title)
+    # The question may already be on screen from the previous call («close» → «don't save»).
+    prompt = _save_prompt(hwnd) if force and dirty else "none"
+    if prompt != "asking":
+        if not force_foreground(hwnd) or _title(hwnd) != title:
+            return (f"❌ Windows did not let Pixie switch to «{title}», so nothing was closed. Ask the user to close it.")
+        _tap("ctrl", "w")
+        if _wait_title(hwnd, lambda t: t != title, 1.5):
+            return closed()
+        prompt = _save_prompt(hwnd)
+        if prompt == "none" or (not prompt and not dirty):
+            return closed()       # no question: the tab is gone and the next one has the same title
     if not force:
         return (f"⚠️ «{shown}» is still open: Notepad asks whether to save changes (the question is in its window). "
                 "Ask the user: save it, or close WITHOUT saving (then call window_control action=close_by_name or "
                 "close_active with force=true — it answers «Don't save» for this document only).")
-    # «Don't save»: the save prompt has Save focused, Tab moves to «Не сохранять» (Don't save).
-    if user32.GetForegroundWindow() != hwnd or _tab_key(_title(hwnd)) != want:
-        return f"❌ The save question of «{shown}» lost focus: nothing more was pressed. Ask the user to answer it."
-    _tap("tab")
-    time.sleep(0.15)
-    _tap("enter")
-    if _wait_title(hwnd, lambda t: _tab_key(t) != want, 1.5):
-        rest = "" if not _window_alive(hwnd) else " The other tabs of that window stay open."
-        return f"✅ Closed «{shown}» WITHOUT saving (verified).{rest}"
-    _tap("esc")
+    if prompt == "asking" and _save_prompt(hwnd, dont_save=True) == "clicked":
+        _wait_title(hwnd, lambda t: t != title, 1.5)
+        if not _window_alive(hwnd) or _title(hwnd) != title or _save_prompt(hwnd) == "none":
+            return closed(" WITHOUT saving")
     return (f"❌ Could not answer the save question of «{shown}»: ask the user to click «Не сохранять» (Don't save) "
             "in that window.")
+
+
+def _forget_tab(hwnd, title: str) -> None:
+    key = _tab_key(title)
+    tabs = _opened_tabs.get(int(hwnd), [])
+    if key in tabs:
+        tabs.remove(key)
+    if _tab_key(_opened_docs.get(int(hwnd)) or "") == key and int(hwnd) in _opened_docs:
+        _opened_docs[int(hwnd)] = ""
 
 
 def _uwp_child_pid(hwnd) -> int:
@@ -424,11 +590,45 @@ def window_pid(hwnd) -> int:
     return pid
 
 
-def _matches_program(hwnd, keys: set[str]) -> bool:
-    """True when the window's program (exe stem) is one of the localized/translit `keys`."""
+def _program_matches(exe: str, keys: set[str]) -> bool:
+    """Does a normalised exe stem mean the program the user named? 'word' -> winword, 'obs' -> obs64, 'vscode' -> code;
+    a short exe name inside a longer request is another program ('code notes' is not Code.exe)."""
+    if not exe:
+        return False
+    for k in keys:
+        if not k:
+            continue
+        if k == exe or (len(k) >= 4 and k in exe) or (len(k) == 3 and exe.startswith(k)):
+            return True
+        if len(exe) >= 3 and exe in k and len(exe) >= 0.6 * len(k):
+            return True
+    return False
+
+
+def _program_part(title: str) -> str:
+    """'важно.md — Блокнот' -> 'блокнот'; a title without a separator is the program's own name."""
+    text = _tab_key(title)
+    for sep in (" — ", " – ", " - "):
+        if sep in text:
+            text = text.rsplit(sep, 1)[1]
+            break
+    return _norm(text)
+
+
+def _program_keys(name: str) -> set[str]:
+    keys = set(_variants(name))
+    for target in _alias_targets(name):
+        keys |= _variants(target)
+    return keys
+
+
+def _matches_program(hwnd, keys: set[str], title: str | None = None) -> bool:
+    """True when the window belongs to the program named by the localized/translit `keys` (its exe, or the program
+    name at the end of the title: «важно.md — Блокнот»)."""
+    if title is not None and _program_part(title) in keys:
+        return True
     pid = window_pid(hwnd)
-    exe = _norm(_exe(pid).rsplit(".", 1)[0]) if pid else ""
-    return bool(exe and any(k == exe or k in exe or exe in k for k in keys))
+    return _program_matches(_norm(_exe(pid).rsplit(".", 1)[0]) if pid else "", keys)
 
 
 def find_window(title_part: str) -> tuple[int, str] | None:
@@ -436,27 +636,37 @@ def find_window(title_part: str) -> tuple[int, str] | None:
 
     The window that is in front comes FIRST when it matches: focus_window('Впервые в Unreal Engine') followed by
     type_text(window='Блокнот') used to jump back to the Notepad Pixie had opened last, so the text went into
-    another document even though the right window had just been brought to the front (2026-12-22 run)."""
+    another document even though the right window had just been brought to the front (2026-12-22 run).
+    A window of the named PROGRAM beats one that only mentions the word in its title: with a browser tab
+    «How to use Notepad - Google Chrome» in front, type_text(window='Notepad') typed into the browser."""
     needle = (title_part or "").strip().lower()
     if not needle:
         return None
     now = time.time()
-    keys = _variants(title_part)
+    keys = _program_keys(title_part)
+    windows = top_windows()
     fg = user32.GetForegroundWindow()
+    fg_hit = None
     if fg and _window_alive(fg):
         fg_title = _title(fg)
-        if needle in fg_title.lower() or _matches_program(fg, keys):
+        if _matches_program(fg, keys, fg_title):
             return fg, fg_title
+        if needle in fg_title.lower():
+            fg_hit = (fg, fg_title)
     for key in {_norm(title_part), needle}:
         hit = _recent_windows.get(key)
         if hit and now - hit[0] < 1800 and _window_alive(hit[1]):
             return hit[1], _title(hit[1]) or hit[2]
-    windows = top_windows()
     for hwnd, title in windows:
-        if needle in title.lower():
+        if title.strip().lower() == needle:
             return hwnd, title
     for hwnd, title in windows:
-        if _matches_program(hwnd, keys):
+        if _matches_program(hwnd, keys, title):
+            return hwnd, title
+    if fg_hit:
+        return fg_hit
+    for hwnd, title in windows:
+        if needle in title.lower():
             return hwnd, title
     return None
 
@@ -851,7 +1061,6 @@ _ALIASES: dict[str, tuple[str, ...]] = {
     "ножницы": ("Snipping Tool", "ScreenSketch"), "snipping tool": ("Snipping Tool", "ScreenSketch"),
     "фотографии": ("Photos", "Фотографии"), "фото": ("Photos", "Фотографии"), "photos": ("Photos", "Фотографии"),
     "погода": ("Weather", "Погода"), "weather": ("Weather", "Погода"),
-    "панель управления": ("Control Panel",), "control panel": ("Control Panel",),
     "ворд": ("Microsoft Word", "Word"), "word": ("Microsoft Word", "Word"),
     "эксель": ("Microsoft Excel", "Excel"), "excel": ("Microsoft Excel", "Excel"),
     "обсидиан": ("Obsidian",), "obsidian": ("Obsidian",),
@@ -1420,7 +1629,8 @@ def open_app(name: str, files: list[str] | str | None = None) -> str:
         if hit:
             _remember_window(name, hit[0], hit[1])
             _note_preexisting(hit[0], hit[0] in before)
-            _opened_docs[int(hit[0])] = "" if hit[0] in before else hit[1]
+            if not _opened_by_pixie(hit[0]):
+                _opened_docs[int(hit[0])] = "" if hit[0] in before else hit[1]
             force_foreground(hit[0])
             return f"✅ Opened the folder «{shown}» in File Explorer, window «{hit[1]}»."
         return f"✅ Opened the folder «{shown}» in File Explorer."
@@ -1528,8 +1738,11 @@ def _start_and_wait(app: dict, name: str) -> str | None:
     _remember_window(name, hwnd, title)
     # A window that was already open is not Pixie's own: close_opened leaves it (the title of the tab Pixie added
     # is remembered in _opened_docs, so close_opened can close that tab while it is the one on screen).
+    ours_before = window_existed and _opened_by_pixie(hwnd)
     _note_preexisting(hwnd, window_existed)
     _opened_docs[int(hwnd)] = "" if fresh_note else title
+    if is_notepad and not fresh_note:
+        _track_tab(hwnd, title)
     extra = ""
     if is_notepad and not fresh_note:
         extra = (f" It is a new TAB «{title}» of a Notepad window that may also hold other documents: `type_text` with "
@@ -1543,8 +1756,9 @@ def _start_and_wait(app: dict, name: str) -> str | None:
         extra = fresh_note
     if window_existed and not is_notepad and force_foreground(hwnd):
         # It was already open (Discord with the user's chat): say so, it is the user's window, not a new one.
-        return (f"✅ «{app['name']}» was already running: its window «{title}» is now in front (nothing new was "
-                "opened; «закрой всё, что открывала» leaves it alone).")
+        return (f"✅ «{app['name']}» was already running: its window «{title}» is now in front (nothing new was opened"
+                + ("; Pixie opened it earlier in this session)." if ours_before
+                   else "; «закрой всё, что открывала» leaves it alone)."))
     if force_foreground(hwnd):
         return f"✅ Opened «{app['name']}», active window «{title}»: you can type right away.{extra}"
     return f"✅ Opened «{app['name']}» (window «{title}»), but Windows did not let it become active.{extra}"
@@ -1638,23 +1852,37 @@ def open_url(url: str, web_version: bool = False) -> str:
 # Closing apps (verified)
 # ---------------------------------------------------------------------------
 
+_BROWSER_EXES = {"chrome", "msedge", "firefox", "opera", "brave", "browser", "yandex", "vivaldi", "chromium", "iexplore",
+                 "arc", "zen", "librewolf", "waterfox"}
+
+
 def _windows_matching(name: str) -> list[tuple[int, str, int, str]]:
-    """[(hwnd, title, pid, exe)] of visible windows whose title or program name matches."""
+    """[(hwnd, title, pid, exe)] of visible windows of this program; without one, windows whose title has the name.
+    A title match alone is weak: «закрой дискорд» used to close the browser window whose tab was called Discord too."""
     needle = (name or "").strip().lower()
     if not needle:
         return []
-    keys = _variants(name)
-    hits: list[tuple[int, str, int, str]] = []
-    seen: set[int] = set()
+    keys = _program_keys(name)
+    strong: list[tuple[int, str, int, str]] = []
+    weak: list[tuple[int, str, int, str]] = []
     for hwnd, title in top_windows():
         pid = window_pid(hwnd)
         exe_stem = _exe(pid).rsplit(".", 1)[0] if pid else ""
-        exe = _norm(exe_stem)
-        if needle in title.lower() or (exe and any(k == exe or k in exe or exe in k for k in keys)):
-            if hwnd not in seen:
-                seen.add(hwnd)
-                hits.append((hwnd, title, pid, exe_stem))
-    return hits
+        if _program_matches(_norm(exe_stem), keys) or _program_part(title) in keys:
+            strong.append((hwnd, title, pid, exe_stem))
+        elif needle in title.lower():
+            weak.append((hwnd, title, pid, exe_stem))
+    return strong or weak
+
+
+def _only_a_browser_tab(name: str, hit: tuple[int, str, int, str]) -> bool:
+    """The name is just the page shown in a browser window: closing the window would close all its tabs."""
+    _hwnd, title, _pid_, exe = hit
+    exe = _norm(exe)
+    if exe not in _BROWSER_EXES:
+        return False
+    keys = _program_keys(name)
+    return not (_program_matches(exe, keys) or _program_part(title) in keys)
 
 
 def pid_alive(pid: int) -> bool:
@@ -1719,7 +1947,9 @@ def _wait_until_gone(hwnds: list[int], timeout: float = 2.0) -> bool:
 
 def _kill_processes_by_name(name: str) -> str:
     """Kill processes whose image name matches (English name or translit); returns their exe names."""
-    keys = _variants(name)
+    # Exact program names only: this is a forced kill of something that shows no window, and a loose match stopped
+    # other programs («close Code Notes» → Code.exe with every unsaved file).
+    keys = _program_keys(name)
     try:
         proc = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True,
                               creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
@@ -1733,7 +1963,8 @@ def _kill_processes_by_name(name: str) -> str:
             continue
         exe, raw_pid = parts[0], parts[1]
         stem = _norm(exe.rsplit(".", 1)[0])
-        if stem and any(k == stem or (len(k) >= 4 and (k in stem or stem in k)) for k in keys):
+        if stem and any(k == stem or (len(k) >= 4 and stem.startswith(k) and len(k) >= 0.7 * len(stem))
+                        for k in keys):
             pid = int(raw_pid) if raw_pid.isdigit() else 0
             if pid == os.getpid() or stem in _NEVER_KILL:
                 continue
@@ -1791,6 +2022,7 @@ def close_windows(hits: list[tuple[int, str, int, str]], force: bool = False) ->
     left = [hit for hit in hits if _window_alive(hit[0])]
     asking: list[str] = []
     killed: list[str] = []
+    discarded: list[str] = []
     stuck: list[str] = []
     elevated: list[str] = []
     shared_proc: list[str] = []
@@ -1799,6 +2031,15 @@ def close_windows(hits: list[tuple[int, str, int, str]], force: bool = False) ->
             # Task Manager, Registry Editor and programs started "as administrator": Windows blocks both the polite
             # close and taskkill from Pixie. It used to be reported as "asking whether to save" (UE 5.6 run E1.12).
             elevated.append(title or exe)
+            continue
+        if force and _norm(exe) == "notepad":
+            # One Notepad process shows several windows and keeps the user's tabs: it is never killed. The user said
+            # «without saving», so every save question of THIS window is answered «Don't save».
+            for _ in range(20):
+                if not _window_alive(hwnd) or _save_prompt(hwnd, dont_save=True) != "clicked":
+                    break
+                _wait_until_gone([hwnd], timeout=0.6)
+            (stuck if _window_alive(hwnd) else discarded).append(title or exe)
             continue
         if force and _norm(exe) not in _NEVER_KILL:
             others = [t for h, t in top_windows() if h not in hwnds and window_pid(h) == pid]
@@ -1819,12 +2060,14 @@ def close_windows(hits: list[tuple[int, str, int, str]], force: bool = False) ->
         parts.append(f"✅ Closed «{', '.join(closed)}» (verified: the window is gone)")
     if killed:
         parts.append(f"✅ Force-closed «{', '.join(killed)}» (the process was stopped; unsaved changes are lost)")
+    if discarded:
+        parts.append(f"✅ Closed «{', '.join(discarded)}» WITHOUT saving (verified: the window is gone)")
     if asking:
         parts.append("⚠️ Still open: " + "; ".join(asking) + ". It is most likely asking whether to save changes "
                      "(or is busy). Ask the user: save, or close WITHOUT saving (then call window_control "
                      "action=close_by_name with force=true — that stops the whole program).")
     if stuck:
-        parts.append(f"❌ Could not stop «{', '.join(stuck)}».")
+        parts.append(f"❌ Could not close «{', '.join(stuck)}»: it is still open. Ask the user to close it.")
     if elevated:
         parts.append(f"❌ «{', '.join(elevated)}» runs as administrator: Windows does not let Pixie close it, so it is "
                      "still open. Tell the user to close it themselves (do not say it is closed).")
@@ -1840,7 +2083,9 @@ def _names_document(name: str, title: str) -> bool:
     «*важно.md — Блокнот» is «важно.md», of «notes.txt — Notepad» — «notes.txt». «блокнот» / «notepad» name the
     program instead and close its window."""
     low = (name or "").strip().lower()
-    return bool(low) and low in _doc_part(title)
+    if not low or _is_notepad_target(name=name) or _norm(name) == _program_part(title):
+        return False      # «блокнот» stays the program even when the document is called «мой блокнот.txt»
+    return low in _doc_part(title)
 
 
 def close_by_name(name: str, force: bool = False) -> str:
@@ -1873,10 +2118,31 @@ def close_by_name(name: str, force: bool = False) -> str:
         return (f"❌ Window/process «{name}» was not found: nothing was closed (it may already be closed or named "
                 "differently). A Notepad document that is an INACTIVE tab is not found by its name either — switch "
                 "to that tab and ask again. open_app opens programs; focus_window lists the exact window title.")
-    if all(_exe_stem_of(h[0]) == "notepad" and _names_document(name, h[1]) for h in hits):
-        # The named document is the active tab of its Notepad window: close that tab, not the whole window.
-        return " ".join(close_notepad_tab(h[0], force=force) for h in hits)
-    return close_windows(hits, force=force)
+    tabs = [h for h in hits if _only_a_browser_tab(name, h)]
+    if tabs and len(tabs) == len(hits):
+        return (f"❌ Nothing was closed: «{name}» is only a page in the browser window «{tabs[0][1]}», and closing that "
+                "window would close all its tabs. To close just this tab: focus_window with this title, then press_key "
+                "ctrl+w. To close the whole browser, name the browser.")
+    hits = [h for h in hits if h not in tabs]
+    # The named document is the active tab of its Notepad window: close that tab, not the whole window.
+    docs = [h for h in hits if _exe_stem_of(h[0]) == "notepad" and _names_document(name, h[1])]
+    windows = [h for h in hits if h not in docs]
+    parts = [close_notepad_tab(h[0], force=force) for h in docs]
+    if windows:
+        parts.append(close_windows(windows, force=force))
+    return " ".join(parts)
+
+
+def _close_tracked_tabs(hwnd, force: bool) -> list[str]:
+    """Close the tabs Pixie added to this Notepad window while the one on screen is hers."""
+    out: list[str] = []
+    for _ in range(max(1, len(_opened_tabs.get(int(hwnd), [])))):
+        if out and not (_window_alive(hwnd) and _title(hwnd) and _is_tracked_tab(hwnd, _title(hwnd))):
+            break
+        out.append(close_notepad_tab(hwnd, force=force))
+        if not out[-1].startswith("✅"):
+            break
+    return out
 
 
 def close_opened(force: bool = False) -> str:
@@ -1887,7 +2153,10 @@ def close_opened(force: bool = False) -> str:
     done: list[str] = []
     seen: set[int] = set()
     kept: list[str] = []
-    for _key, (_t, hwnd, title) in sorted(_recent_windows.items(), key=lambda kv: -kv[1][0]):
+    # _recent_windows is keyed by NAME: opening the same program twice forgets its first window, _opened_docs does not.
+    mine = [(hwnd, title) for _t, hwnd, title in sorted(_recent_windows.values(), key=lambda v: -v[0])]
+    mine += [(hwnd, title) for hwnd, title in _opened_docs.items()]
+    for hwnd, title in mine:
         if hwnd in seen:
             continue
         seen.add(hwnd)
@@ -1895,14 +2164,21 @@ def close_opened(force: bool = False) -> str:
             continue
         current = _title(hwnd) or title
         if int(hwnd) in _preexisting:
-            opened = _opened_docs.get(int(hwnd)) or ""
-            if _exe_stem_of(hwnd) == "notepad" and opened and _tab_key(opened) == _tab_key(current):
-                done.append(close_notepad_tab(hwnd, force=force))
+            if _exe_stem_of(hwnd) == "notepad" and _is_tracked_tab(hwnd, current):
+                done += _close_tracked_tabs(hwnd, force)
             else:
                 kept.append(current)
             continue
         pid = window_pid(hwnd)
         exe = _exe(pid).rsplit(".", 1)[0] if pid else ""
+        if force and _norm(exe) == "notepad":
+            # «Without saving» is about Pixie's notes: the user's own tabs that Notepad restored into this window are
+            # never discarded, the rest of the window gets the polite close.
+            if _is_tracked_tab(hwnd, current):
+                done += _close_tracked_tabs(hwnd, True)
+            if _window_alive(hwnd):
+                done.append(close_windows([(hwnd, _title(hwnd) or current, pid, exe)], force=False))
+            continue
         done.append(close_windows([(hwnd, current, pid, exe)], force=force))
     for launcher in sorted(_launchers_started):
         if launcher == "steam" and "steam" in _running_exe_stems():

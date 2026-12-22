@@ -1453,7 +1453,7 @@ def opencode_version_major(cli: str, runner: Callable[[list[str], dict, float], 
         match = re.search(r"(\d+)\.\d+", text if rc == 0 else "")
         if match:
             major = max(1, int(match.group(1)))
-    _opencode_major_cache[key] = major
+            _opencode_major_cache[key] = major    # only a real answer: a slow first start must not fix the wrong one
     return major
 
 

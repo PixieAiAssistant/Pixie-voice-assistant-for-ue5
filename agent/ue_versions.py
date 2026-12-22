@@ -377,12 +377,18 @@ PYTHON_SETTINGS_SECTION = "/Script/PythonScriptPlugin.PythonScriptPluginSettings
 def set_ini_key(path: Path, section: str, key: str, value: str) -> bool:
     """Sets one key in one section of an Unreal .ini, leaving every other line byte-for-byte. True if the file
     changed. Raises OSError when the file cannot be written (read-only under source control)."""
-    text = path.read_text(encoding="utf-8-sig") if path.is_file() else ""
+    text, codec = "", "utf-8"
+    if path.is_file():
+        text, codec = read_ini(path)
+    eol = "\r\n" if "\r\n" in text or not text else "\n"
     header = f"[{section}]"
     entry = f"{key}={value}"
     out: list[str] = []
     in_section = found_section = written = False
-    for line in text.splitlines():
+    lines = text.replace("\r\n", "\n").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    for line in lines:
         stripped = line.strip()
         if stripped.startswith("[") and stripped.endswith("]"):
             if in_section and not written:
@@ -394,7 +400,7 @@ def set_ini_key(path: Path, section: str, key: str, value: str) -> bool:
             continue
         if in_section and stripped.split("=", 1)[0].strip() == key:
             if not written:
-                out.append(entry)
+                out.append(line if stripped == entry else entry)
                 written = True
             continue
         out.append(line)
@@ -405,12 +411,19 @@ def set_ini_key(path: Path, section: str, key: str, value: str) -> bool:
         if out and out[-1].strip():
             out.append("")
         out += [header, entry]
-    new = "\n".join(out) + "\n"
-    if new.replace("\r\n", "\n") == text.replace("\r\n", "\n"):
+    if out == lines:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(new, encoding="utf-8")
+    bom = {"utf-16-le": b"\xff\xfe", "utf-16-be": b"\xfe\xff"}.get(codec, b"")
+    path.write_bytes(bom + (eol.join(out) + eol).encode(codec))
     return True
+
+
+def read_ini(path: Path) -> tuple[str, str]:
+    """(text, codec) of an Unreal .ini. Unreal saves it as UTF-16 as soon as it holds a non-English character (a
+    Cyrillic path or project name): read as UTF-8 it failed, and Pixie could not switch Remote Execution on."""
+    from win_system import _decode_exact
+    return _decode_exact(path.read_bytes()) or ("", "utf-8")
 
 
 def _remote_execution_in_ini(path: Path) -> bool:
@@ -418,8 +431,8 @@ def _remote_execution_in_ini(path: Path) -> bool:
         return False
     section = ""
     try:
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
-    except (OSError, UnicodeDecodeError):
+        lines = read_ini(path)[0].splitlines()
+    except OSError:
         return False
     on = False
     for line in lines:
@@ -472,7 +485,7 @@ def ensure_remote_execution(project_path: str | os.PathLike | None) -> tuple[str
     try:
         if set_ini_key(ini, PYTHON_SETTINGS_SECTION, "bRemoteExecution", "True"):
             changed.append("Remote Execution turned on in Config/DefaultEngine.ini")
-        if override.is_file() and PYTHON_SETTINGS_SECTION in override.read_text(encoding="utf-8-sig", errors="replace") \
+        if override.is_file() and PYTHON_SETTINGS_SECTION in read_ini(override)[0] \
                 and not _remote_execution_in_ini(override):
             if set_ini_key(override, PYTHON_SETTINGS_SECTION, "bRemoteExecution", "True"):
                 changed.append("Remote Execution turned on in Saved/Config/WindowsEditor/Engine.ini")

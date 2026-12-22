@@ -182,13 +182,14 @@ class CloseTest(unittest.TestCase):
         self.assertIn("force=true", res)
 
     def test_force_kills_but_never_the_shell(self):
-        hits = [(111, "Блокнот", 222, "Notepad"), (333, "Загрузки — проводник", 444, "explorer")]
+        hits = [(111, "Paint", 222, "mspaint"), (333, "Загрузки — проводник", 444, "explorer")]
         with mock.patch.object(win_apps._u32e, "PostMessageW"), \
                 mock.patch.object(win_apps, "_window_alive", return_value=True), \
                 mock.patch.object(win_apps, "_wait_until_gone", return_value=False), \
                 mock.patch.object(win_apps, "_owned_popups", return_value=[]), \
                 mock.patch.object(win_apps, "kill_pid_verified", return_value=(True, "")) as kill:
-            res = win_apps.close_windows(hits, force=True)
+            with mock.patch.object(win_apps, "top_windows", return_value=[]):
+                res = win_apps.close_windows(hits, force=True)
         kill.assert_called_once_with(222)
         self.assertIn("Force-closed", res)
 

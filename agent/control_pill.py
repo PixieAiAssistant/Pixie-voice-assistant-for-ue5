@@ -626,7 +626,7 @@ class Pill:
             parts = []
             if e.state & 0x4:
                 parts.append("ctrl")
-            if e.state & 0x20000 or e.state & 0x8:
+            if e.state & 0x20000:          # not 0x8: on Windows that bit is Num Lock, and it added Alt to every shortcut
                 parts.append("alt")
             if e.state & 0x1:
                 parts.append("shift")

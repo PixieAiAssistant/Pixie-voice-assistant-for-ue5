@@ -56,7 +56,8 @@ _DESTRUCTIVE_VERBS = (r"\b(del|erase|rd|rmdir|rm|remove-item|move|ren|rename|tak
 
 _CRITICAL_PROCESSES = {
     "system", "system idle process", "registry", "memory compression", "smss.exe", "csrss.exe",
-    "wininit.exe", "services.exe", "lsass.exe", "winlogon.exe", "dwm.exe",
+    "wininit.exe", "services.exe", "lsass.exe", "winlogon.exe", "dwm.exe", "svchost.exe", "fontdrvhost.exe",
+    "explorer.exe", "sihost.exe", "ctfmon.exe",
 }
 
 
@@ -148,6 +149,55 @@ def _protected_roots() -> list[tuple[str, str]]:
     return roots
 
 
+def in_system_folder(path: str) -> bool:
+    """True inside the real Windows / Program Files / boot / recovery folders (compared folder by folder, not by a
+    word somewhere in the path)."""
+    full = resolve_path(path)
+    if not full:
+        return False
+    drive = os.path.splitdrive(full)[0] + os.sep
+    roots = [os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows",
+             os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData", "Microsoft")]
+    roots += [os.environ.get(v) or d for v, d in (("ProgramFiles", r"C:\Program Files"),
+                                                  ("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                                                  ("ProgramW6432", r"C:\Program Files"))]
+    roots += [os.path.join(drive, n) for n in ("Boot", "Recovery", "EFI", "System Volume Information", "$Recycle.Bin")]
+    return any(_same_or_inside(full, root) for root in roots)
+
+
+# Text that is neither UTF-8 nor UTF-16: the Windows language of this PC first.
+ANSI_CODECS = ("mbcs", "cp1251") if os.name == "nt" else ("cp1251",)
+
+
+def decode_text(raw: bytes, partial: bool = False) -> str | None:
+    """The text of a file in any usual Windows encoding (UTF-8/16 with or without BOM, then the ANSI code page), or
+    None for binary data. partial=True: `raw` is only the beginning and may end in the middle of a character."""
+    decoded = _decode_exact(raw, partial)
+    return None if decoded is None else decoded[0]
+
+
+def _decode_exact(raw: bytes, partial: bool = False) -> tuple[str, str] | None:
+    """(text, python codec that writes it back the same way) or None for binary data."""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8", "replace"), "utf-8-sig"
+    for bom, codec in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+        if raw.startswith(bom):
+            return raw[2:].decode(codec, "replace"), codec
+    if b"\x00" in raw:
+        return None
+    try:
+        return raw.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError as exc:
+        if partial and exc.start >= len(raw) - 4:
+            return raw[:exc.start].decode("utf-8"), "utf-8"
+    for codec in ANSI_CODECS:
+        try:
+            return raw.decode(codec), codec
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("latin-1"), "latin-1"
+
+
 def write_block_reason(path: str) -> str:
     """Why a file/folder path must not be written or deleted, or '' when it is allowed."""
     full = resolve_path(path)
@@ -231,10 +281,13 @@ def read_file(path: str, start_line=None, end_line=None, base: str = "", max_cha
     if os.path.isdir(full):
         raise SystemToolError(f"{full} is a folder: use list_dir.")
     try:
-        with open(full, "r", encoding="utf-8", errors="replace") as handle:
-            lines = handle.read().splitlines()
+        with open(full, "rb") as handle:
+            text = decode_text(handle.read())
     except OSError as exc:
         raise SystemToolError(f"Could not read {full}: {exc}")
+    if text is None:
+        raise SystemToolError(f"{full} is a binary file, not text.")
+    lines = text.splitlines()
     try:
         start = max(1, int(start_line)) if start_line not in (None, "") else 1
     except (TypeError, ValueError):
@@ -286,10 +339,19 @@ def edit_file(path: str, old_text: str, new_text: str, base: str = "") -> str:
     if os.path.isdir(full):
         raise SystemToolError(f"{full} is a folder: use write_file.")
     try:
-        with open(full, "r", encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
+        with open(full, "rb") as handle:
+            raw = handle.read()
     except OSError as exc:
         raise SystemToolError(f"Could not read {full}: {exc}")
+    # The file keeps its encoding and line ends. It used to be read as UTF-8 with replacement characters and written
+    # back with LF: one edit destroyed every Cyrillic letter of a cp1251 file and rewrote all CRLF lines.
+    decoded = _decode_exact(raw)
+    if decoded is None:
+        raise SystemToolError(f"{full} is a binary file: it was not changed.")
+    text, codec = decoded
+    crlf = "\r\n" in text
+    if crlf:
+        text, old, new = (t.replace("\r\n", "\n") for t in (text, old, new))
     count = text.count(old)
     if count == 0:
         raise SystemToolError(f"old_text was not found in {full}. Read the file again and copy the exact text, "
@@ -298,8 +360,18 @@ def edit_file(path: str, old_text: str, new_text: str, base: str = "") -> str:
         raise SystemToolError(f"old_text appears {count} times in {full}: add more surrounding text so it matches "
                               "exactly once.")
     try:
-        with open(full, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text.replace(old, new, 1))
+        result = text.replace(old, new, 1)
+        if crlf:
+            result = result.replace("\n", "\r\n")
+        try:
+            data = result.encode(codec)
+        except UnicodeEncodeError:
+            raise SystemToolError(f"{full} is saved in {codec}, which has no such characters as in new_text: nothing was "
+                                  "changed. Rewrite the file with write_file (UTF-8) if that is fine.")
+        if codec in ("utf-16-le", "utf-16-be"):
+            data = raw[:2] + data
+        with open(full, "wb") as handle:
+            handle.write(data)
     except OSError as exc:
         raise SystemToolError(f"Could not write {full}: {exc}")
     return f"✅ Edited {full}."
@@ -485,14 +557,9 @@ def _kill_pid_safe(pid: int) -> tuple[bool, str]:
     for name, row_pid, _memory in _tasklist_rows():
         if row_pid == pid and name.lower() in _CRITICAL_PROCESSES:
             return False, f"{name} is a critical system process"
-    try:
-        proc = subprocess.run(["taskkill", "/pid", str(pid), "/f"], capture_output=True, timeout=15,
-                              creationflags=CREATE_NO_WINDOW)
-        out = _console_output(proc.stdout or b"") + " " + _console_output(proc.stderr or b"")
-        ok = proc.returncode == 0 and "SUCCESS" in out.upper() and "NO TASKS" not in out.upper()
-        return ok, out.strip()[:200]
-    except Exception as exc:
-        return False, str(exc)
+    # Verified by the process being gone: taskkill prints «Успешно» on a Russian Windows, so looking for the word
+    # SUCCESS reported every stopped program as a failure.
+    return win_apps.kill_pid_verified(pid)
 
 
 
@@ -510,7 +577,11 @@ def kill_process(pid=None, name: str = "") -> str:
     needle = str(name or "").strip().lower()
     if not needle:
         raise SystemToolError("Give pid or name (from list_processes).")
-    targets = [(n, p) for n, p, _m in _tasklist_rows() if needle in n.lower() or n.lower() == needle]
+    rows = _tasklist_rows()
+    # The exact image name first: name='code' must not also stop CodeHelper.exe, or 'node' every program with it.
+    targets = [(n, p) for n, p, _m in rows if n.lower() in (needle, needle + ".exe")]
+    if not targets and len(needle) >= 4:
+        targets = [(n, p) for n, p, _m in rows if needle in n.lower()]
     if not targets:
         raise SystemToolError(f"No running process matches «{name}».")
     killed, failed = [], []

@@ -39,7 +39,8 @@ DEDUP_TOOLS = {
     "claude_delegate", "ue_load_level", "ue_play", "ue_save_level", "ue_delete_asset", "ue_asset_manage",
 }
 # The background-task owners (resource_locks owners are "kind:id") and how Pixie names them.
-_AGENT_LABELS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini CLI", "openrouter": "OpenRouter"}
+_AGENT_LABELS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini CLI", "opencode": "OpenCode",
+                 "openrouter": "OpenRouter"}
 # Stateful tools: the same arguments twice in a row are two real actions ("undo" + "undo again" = two steps back),
 # so they are never skipped by the time window. Only a re-send of a call that is STILL running is merged.
 INFLIGHT_ONLY_TOOLS = {"ue_undo"}
@@ -87,6 +88,12 @@ class ToolRouter:
             return owner + "|" + name + json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
         except Exception:
             return owner + "|" + name + repr(sorted(args.items()))
+
+    def new_request(self) -> None:
+        """The user said something new: «ещё одну вкладку» right after the first is a second real action, so Pixie's
+        finished calls no longer count as duplicates (calls still running are merged as before)."""
+        for key in [k for k in self._recent if k.startswith(PIXIE + "|")]:
+            self._recent.pop(key, None)
 
     def _duplicate(self, owner: str, name: str, args: dict) -> str | None:
         if name not in DEDUP_TOOLS:
@@ -266,7 +273,7 @@ class ToolRouter:
             entry = self.journal.begin(name, args)
             title = entry.title if entry is not None else None
         elif owner != PIXIE and resources:
-            label = _AGENT_LABELS.get(owner.split(":", 1)[0], "Claude")
+            label = _AGENT_LABELS.get(owner.split(":", 1)[0], "Background")
             title = f"{label} task #{owner.split(':', 1)[-1]}: {name}"
         token = self.undo_title.set(title) if self.undo_title is not None else None
         cancel_token = current_cancel.set(

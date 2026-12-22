@@ -766,6 +766,10 @@ class QuickSettingsPage(ctk.CTkFrame):
         self.data = dict(data)
         self.saved = False
         self.reopen = False
+        self._license_tried = ""
+        # The running Pixie may have changed keys this page does not show (volume, panel position): compared with the
+        # old snapshot they looked like unsaved edits, and "Back" asked to save changes nobody had made.
+        self._remember_initial()
         try:
             self.status_label.configure(text="")
             self._scroll.scroll_to_top()
@@ -878,6 +882,8 @@ class QuickSettingsPage(ctk.CTkFrame):
         # Enter in the key field activates it.
         self.license_entry.bind("<Return>", lambda _e: (self._on_activate_license(), "break")[1], "+")
         self._activating = False
+        self._save_after_activation = False
+        self._license_tried = ""          # a typed key the server refused: the next Save goes through without it
 
         ctk.CTkButton(
             inner, text=L("get_license_link"), fg_color="transparent",
@@ -924,12 +930,16 @@ class QuickSettingsPage(ctk.CTkFrame):
                 return
             self._activating = False
             self._activate_btn.configure(state="normal")
+            self._license_tried = key
+            save_after, self._save_after_activation = self._save_after_activation, False
             if "error" in box:
                 self._license_status_label.configure(
                     text=str(box['error']), text_color=theme.COLOR_DANGER
                 )
                 return
             self._finish_activation(box["result"])
+            if save_after and box["result"].valid:
+                self._save()
 
         poll()
 
@@ -1346,7 +1356,7 @@ class QuickSettingsPage(ctk.CTkFrame):
             parts = []
             if e.state & 0x4:
                 parts.append("ctrl")
-            if e.state & 0x20000 or e.state & 0x8:
+            if e.state & 0x20000:          # not 0x8: on Windows that bit is Num Lock, and it added Alt to every shortcut
                 parts.append("alt")
             if e.state & 0x1:
                 parts.append("shift")
@@ -1367,7 +1377,7 @@ class QuickSettingsPage(ctk.CTkFrame):
                            "prior": "pageup", "next": "pagedown", "delete": "delete", "backspace": "backspace",
                            "tab": "tab", "return": "enter", "minus": "-", "equal": "=", "bracketleft": "[",
                            "bracketright": "]", "semicolon": ";", "apostrophe": "'", "comma": ",",
-                           "period": ".", "slash": "/", "backslash": "\\\\", "grave": "`"}.get(key, "")
+                           "period": ".", "slash": "/", "backslash": "\\", "grave": "`"}.get(key, "")
             combo = "+".join(parts + [key]) if key else ""
             valid = bool(combo)
             if valid:
@@ -1418,7 +1428,21 @@ class QuickSettingsPage(ctk.CTkFrame):
         """Writes config.json and goes back to the home screen (the host redraws it with the new values)."""
         if self._closed:
             return
+        typed_key = self.license_entry.get().strip()
+        if self._activating or (typed_key and typed_key != str(self.data.get("license_key") or "").strip()
+                                and typed_key != self._license_tried):
+            # A key pasted into the field and then "Save" instead of "Activate": it used to be dropped silently.
+            self._save_after_activation = True
+            self._scroll.scroll_to_top()          # the licence card shows what happens
+            self._on_activate_license()
+            return
         data = self._collect()
+        # Only this page's settings go on top of the file as it is NOW: Pixie may be running and writing her own keys
+        # (volume, panel position, hotkeys) while the page is open.
+        fresh = load_config()
+        fresh.update({key: data[key] for key in (*self.SHOWN_KEYS, "live_model_user_set", "onboarding_complete")
+                      if key in data and key != "license_key"})
+        data = self.data = fresh
         save_config(data)
         self.saved = True
         self.reopen = data["language"] != self._lang

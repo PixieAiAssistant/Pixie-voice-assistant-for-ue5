@@ -445,6 +445,8 @@ class WinAppsTest(unittest.TestCase):
     def test_remembered_window_is_found_by_app_name(self):
         win_apps._remember_window("Calculator", 4242, "Калькулятор")
         with mock.patch.object(win_apps, "_window_alive", return_value=True), \
+                mock.patch.object(win_apps.user32, "GetForegroundWindow", return_value=0), \
+                mock.patch.object(win_apps, "top_windows", return_value=[]), \
                 mock.patch.object(win_apps, "_title", return_value="Калькулятор"):
             hit = win_apps.find_window("Calculator")
         self.assertEqual(hit, (4242, "Калькулятор"))

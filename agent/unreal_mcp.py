@@ -96,8 +96,9 @@ def _read_ini(path: Path) -> configparser.RawConfigParser:
     cp.optionxform = str  # keep the key case Unreal writes
     if path.is_file():
         try:
-            cp.read(path, encoding="utf-8-sig")
-        except (configparser.Error, UnicodeDecodeError):
+            import ue_versions
+            cp.read_string(ue_versions.read_ini(path)[0])
+        except (configparser.Error, OSError, ValueError):
             pass
     return cp
 
@@ -126,45 +127,14 @@ def enable_autostart(project_dir: Path | str, version: str) -> str:
     section and leave the rest byte-for-byte, so nothing the user set is lost. Returns '' or a short note."""
     if not supported(version):
         return ""
-    path = user_settings_file(Path(project_dir))
+    import ue_versions
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        text = path.read_text(encoding="utf-8-sig") if path.is_file() else ""
-    except OSError as exc:
-        return f"could not prepare Unreal MCP settings: {exc}"
-    header = f"[{SETTINGS_SECTION}]"
-    lines = text.splitlines()
-    out, in_section, found_section, written = [], False, False, False
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            if in_section and not written:
-                out.append("bAutoStartServer=True")
-                written = True
-            in_section = stripped == header
-            found_section = found_section or in_section
-            out.append(line)
-            continue
-        if in_section and stripped.split("=", 1)[0].strip() == "bAutoStartServer":
-            if not written:
-                out.append("bAutoStartServer=True")
-                written = True
-            continue
-        out.append(line)
-    if in_section and not written:
-        out.append("bAutoStartServer=True")
-        written = True
-    if not found_section:
-        if out and out[-1].strip():
-            out.append("")
-        out += [header, "bAutoStartServer=True"]
-    new = "\n".join(out) + "\n"
-    if new == text:
-        return ""
-    try:
-        path.write_text(new, encoding="utf-8")
-    except OSError as exc:
+        changed = ue_versions.set_ini_key(user_settings_file(Path(project_dir)), SETTINGS_SECTION,
+                                          "bAutoStartServer", "True")
+    except (OSError, ValueError) as exc:
         return f"could not write Unreal MCP settings: {exc}"
+    if not changed:
+        return ""
     return "Unreal MCP server enabled for this project (starts with the editor)"
 
 

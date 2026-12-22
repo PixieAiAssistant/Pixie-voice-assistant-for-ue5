@@ -593,7 +593,7 @@ def _current_license_key() -> str:
     cfg_path = BASE_DIR / "config.json"
     if cfg_path.exists():
         try:
-            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
             return normalize_license_key(data.get("license_key") or "")
         except Exception:
             return ""
@@ -606,6 +606,10 @@ _PENDING_REFRESH: dict[str, str] = {}
 # When we last tried to refresh an expired key (no more than once every 10 minutes).
 _EXPIRED_REFRESH_TRIED: dict[str, float] = {}
 EXPIRED_REFRESH_INTERVAL = 10 * 60
+# When the daily revocation check last failed (no network, server blocked). Without the pause EVERY Unreal command
+# waited for all the connection attempts again, up to ~20 s each.
+_REVOCATION_FAILED: dict[str, float] = {}
+REVOCATION_RETRY_SEC = 15 * 60
 REASON_EXPIRED = "Срок действия лицензии истёк"
 
 
@@ -768,9 +772,13 @@ def _revocation_reason(key: str, allow_network: bool, force: bool = False) -> Op
     if not allow_network or (fresh and not force):
         return known_reason
 
+    if not force and 0 <= time.monotonic() - _REVOCATION_FAILED.get(fp, float("-inf")) < REVOCATION_RETRY_SEC:
+        return known_reason
     detail = _check_revocation_detail(key)
     if detail is None:  # network unavailable: stay on the last known status
+        _REVOCATION_FAILED[fp] = time.monotonic()
         return known_reason
+    _REVOCATION_FAILED.pop(fp, None)
     revoked, reason = detail
     _write_state({"key_fp": fp, "revoked": revoked, "reason": reason, "checked_at": now})
     return (reason or "Лицензия отозвана") if revoked else None
@@ -780,12 +788,35 @@ def _save_license_key(key: str, config_path: Optional[Path] = None) -> None:
     cfg_path = config_path or (BASE_DIR / "config.json")
     data = {}
     if cfg_path.exists():
+        # A file that is busy for a moment is not an empty one: every setting and the Gemini key used to be replaced
+        # by the licence key alone. OSError goes to the caller: nothing is written then.
+        for attempt in range(10):
+            try:
+                raw = cfg_path.read_text(encoding="utf-8-sig")
+                break
+            except OSError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.05)
         try:
-            data = json.loads(cfg_path.read_text(encoding="utf-8"))
-        except Exception:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            cfg_path.with_name(cfg_path.name + ".broken").write_text(raw, encoding="utf-8")
             data = {}
     data["license_key"] = normalize_license_key(key)
-    cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = cfg_path.with_name(f"{cfg_path.name}.{os.getpid()}-lic.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    for attempt in range(10):
+        try:
+            os.replace(tmp, cfg_path)      # atomic: the running Pixie never reads half a file
+            return
+        except PermissionError:
+            if attempt == 9:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(0.05)
 
 
 def current_license_key() -> str:
@@ -815,7 +846,10 @@ def _evaluate(allow_network: bool, force: bool = False, key: Optional[str] = Non
         if bound:
             bound_result = verify_license(bound, machine_id, require_binding=True)
             if bound_result.valid:
-                _save_license_key(bound)
+                try:
+                    _save_license_key(bound)
+                except OSError as exc:       # valid now; the server returns the same key on the next start
+                    _log(f"auto-activate: could not save the key: {exc}")
                 key, result = bound, bound_result
 
     if (not result.valid and result.reason == REASON_EXPIRED and allow_network
@@ -909,7 +943,11 @@ def try_apply_from_argv(argv: list[str]) -> Optional[LicenseCheckResult]:
     for arg in argv[1:]:
         key = parse_pixie_uri(arg)
         if key:
-            return apply_license_key(key)
+            try:
+                return apply_license_key(key)
+            except Exception as exc:         # runs while Pixie starts: a busy config.json must not stop the program
+                _log(f"pixie:// link: {type(exc).__name__}: {exc}")
+                return LicenseCheckResult(valid=False, reason=str(exc))
     return None
 
 

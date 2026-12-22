@@ -53,40 +53,64 @@ class NotepadTabsTest(unittest.TestCase):
         post.assert_called_once_with(701, win_apps.WM_CLOSE, 0, 0)
         self.assertIn("Closed", res)
 
-    def test_close_notepad_tab_presses_ctrl_w_once_on_the_active_tab(self):
-        titles = iter(["важно.md — Блокнот", "другой.md — Блокнот"])
+    def _close(self, titles, prompts, force=False, tap_effect=None):
+        """titles: what the window shows before and after Ctrl+W; prompts: answers of the save-question lookup."""
+        state = {"title": titles[0]}
+
+        def tap(*keys):
+            state["title"] = titles[1]
+
+        def prompt(_hwnd, dont_save=False):
+            answer = prompts.pop(0)
+            if answer == "clicked":
+                state["title"] = titles[2]
+            return answer
+
         with mock.patch.object(win_apps, "_window_alive", return_value=True), \
                 mock.patch.object(win_apps, "force_foreground", return_value=True), \
-                mock.patch.object(win_apps, "_title", side_effect=lambda h: next(titles, "другой.md — Блокнот")), \
-                mock.patch.object(win_apps, "_tap") as tap:
-            res = win_apps.close_notepad_tab(801)
-        tap.assert_called_once_with("ctrl", "w")
+                mock.patch.object(win_apps, "_title", side_effect=lambda h: state["title"]), \
+                mock.patch.object(win_apps, "_save_prompt", side_effect=prompt), \
+                mock.patch.object(win_apps, "_tap", side_effect=tap) as pressed, \
+                mock.patch.object(win_apps.time, "sleep"), \
+                mock.patch.object(win_apps, "_wait_title", side_effect=lambda h, ok, t: ok(state["title"])):
+            res = win_apps.close_notepad_tab(801, force=force)
+        return res, [c[0] for c in pressed.call_args_list]
+
+    def test_close_notepad_tab_presses_ctrl_w_once_on_the_active_tab(self):
+        res, keys = self._close(["важно.md — Блокнот", "другой.md — Блокнот"], [])
+        self.assertEqual(keys, [("ctrl", "w")])
         self.assertTrue(res.startswith("✅ Closed «важно.md — Блокнот»"), res)
         self.assertIn("other tabs", res)
 
     def test_close_notepad_tab_asks_when_the_document_wants_to_save(self):
-        with mock.patch.object(win_apps, "_window_alive", return_value=True), \
-                mock.patch.object(win_apps, "force_foreground", return_value=True), \
-                mock.patch.object(win_apps, "_title", return_value="*Без имени — Блокнот"), \
-                mock.patch.object(win_apps, "_wait_title", return_value=False), \
-                mock.patch.object(win_apps, "_tap") as tap:
-            res = win_apps.close_notepad_tab(802, force=False)
+        res, keys = self._close(["*Без имени — Блокнот"] * 2, ["asking"])
         self.assertTrue(res.startswith("⚠️"), res)
         self.assertIn("force=true", res)
-        tap.assert_called_once_with("ctrl", "w")   # no Tab/Enter without the user's "don't save"
+        self.assertEqual(keys, [("ctrl", "w")])
+
+    def test_next_tab_with_the_same_title_means_closed(self):
+        # Two empty «Без имени» tabs: the title does not change. It used to say «still open», and with force=True it
+        # pressed Tab+Enter into the user's next document.
+        for title in ("Без имени — Блокнот", "*Без имени — Блокнот"):
+            res, keys = self._close([title] * 2, ["none"])
+            self.assertTrue(res.startswith("✅ Closed"), res)
+            self.assertEqual(keys, [("ctrl", "w")])
 
     def test_close_notepad_tab_with_force_answers_dont_save(self):
-        with mock.patch.object(win_apps, "_window_alive", return_value=True), \
-                mock.patch.object(win_apps, "force_foreground", return_value=True), \
-                mock.patch.object(win_apps, "_title", return_value="*Без имени — Блокнот"), \
-                mock.patch.object(win_apps.user32, "GetForegroundWindow", return_value=803), \
-                mock.patch.object(win_apps, "_wait_title", side_effect=[False, True]), \
-                mock.patch.object(win_apps, "_tap") as tap, \
-                mock.patch.object(win_apps.time, "sleep"):
-            res = win_apps.close_notepad_tab(803, force=True)
+        res, keys = self._close(["*Без имени — Блокнот"] * 2 + ["другой.md — Блокнот"],
+                                ["none", "asking", "clicked"], force=True)
         self.assertTrue(res.startswith("✅ Closed «Без имени — Блокнот» WITHOUT saving"), res)
-        self.assertEqual([c[0] for c in tap.call_args_list],
-                         [("ctrl", "w"), ("tab",), ("enter",)])
+        self.assertEqual(keys, [("ctrl", "w")], "no blind Tab/Enter: the button itself is pressed")
+
+    def test_force_answers_a_question_that_is_already_open(self):
+        res, keys = self._close(["*a.txt — Блокнот"] * 2 + ["b.txt — Блокнот"], ["asking", "clicked"], force=True)
+        self.assertTrue(res.startswith("✅ Closed"), res)
+        self.assertEqual(keys, [])
+
+    def test_no_key_is_pressed_when_windows_cannot_tell(self):
+        res, keys = self._close(["*a.txt — Блокнот"] * 2, ["", ""], force=True)
+        self.assertTrue(res.startswith("❌"), res)
+        self.assertEqual(keys, [("ctrl", "w")])
 
 
 class WaitWindowTest(unittest.TestCase):
@@ -138,7 +162,7 @@ class ElevatedAndSharedProcessTest(unittest.TestCase):
                 mock.patch.object(win_apps, "top_windows", return_value=[(51, "Pixie"), (52, "*USER.txt — Блокнот")]), \
                 mock.patch.object(win_apps, "window_pid", return_value=88), \
                 mock.patch.object(win_apps, "kill_pid_verified") as kill:
-            res = win_apps.close_windows([(51, "Pixie", 88, "Notepad")], force=True)
+            res = win_apps.close_windows([(51, "Pixie", 88, "WordPad")], force=True)
         kill.assert_not_called()
         self.assertIn("Not force-closed", res)
 
@@ -305,10 +329,17 @@ class BrainStatusTest(unittest.TestCase):
 
     def test_opencode_installed_is_named_in_the_status(self):
         import cli_brains
-        with mock.patch.object(cli_brains, "find_cli", return_value="C:/opencode.exe"):
+        with mock.patch.object(cli_brains, "find_cli", side_effect=lambda p, c: "C:/x.exe" if p == "opencode" else ""):
             line = claude_tools.brain_status_line({"claude_enabled": False, "openrouter_enabled": False,
                                                    "opencode_enabled": True})
         self.assertIn("set up (OpenCode)", line)
+
+    def test_codex_or_gemini_alone_is_a_second_brain_too(self):
+        import cli_brains
+        for provider, label in (("codex", "Codex"), ("gemini", "Gemini CLI")):
+            with mock.patch.object(cli_brains, "find_cli", side_effect=lambda p, c: "x" if p == provider else ""):
+                line = claude_tools.brain_status_line({"claude_enabled": False, "openrouter_enabled": False})
+            self.assertIn(f"set up ({label})", line)
 
 
 class AssetLedgerTest(unittest.TestCase):

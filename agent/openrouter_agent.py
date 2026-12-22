@@ -45,6 +45,8 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 REQUEST_TIMEOUT = 300.0          # one chat completion request, seconds
 TOOL_RESULT_LIMIT = 12000        # characters of one tool result that go back to the model
 EVENT_TEXT_LIMIT = 6000         # characters of one tool result kept in the console transcript
+SEARCH_FILE_LIMIT = 2000         # text files one search_files call reads
+SEARCH_TIME_LIMIT = 30.0         # …and its time limit, seconds
 CONTEXT_BUDGET = 240000          # characters of history before old tool results are trimmed
 
 # ---------------------------------------------------------------------------
@@ -914,17 +916,25 @@ class Toolbox:
         if os.path.isdir(full):
             raise _ToolError(f"{self._rel(full)} is a folder: use list_dir.")
         try:
-            with open(full, "r", encoding="utf-8", errors="replace") as handle:
-                lines = handle.read().splitlines()
+            with open(full, "rb") as handle:
+                decoded = win_system.decode_text(handle.read())
         except OSError as exc:
             raise _ToolError(f"Could not read {self._rel(full)}: {exc}")
+        if decoded is None:
+            raise _ToolError(f"{self._rel(full)} is a binary file, not text.")
+        lines = decoded.splitlines()
         start = max(1, _as_int(args.get("start_line"), 1))
         end = _as_int(args.get("end_line"), 0) or len(lines)
         text = "\n".join(lines[start - 1:max(start - 1, end)])
         if not text:
             return "(empty file)"
-        if len(text) > 30000:
-            text = text[:30000] + "\n… (truncated: read a smaller line range)"
+        # The dispatcher cuts every result at TOOL_RESULT_LIMIT. The note has to fit inside: a file cut at 12,000
+        # characters without a word looked complete to the model, which then edited it as if nothing followed.
+        room = TOOL_RESULT_LIMIT - 200
+        if len(text) > room:
+            part = text[:room].rsplit("\n", 1)[0] or text[:room]
+            last = start + part.count("\n")
+            text = (f"{part}\n… (truncated after line {last} of {len(lines)}: continue with start_line={last + 1})")
         return text
 
     def tool_write_file(self, args: dict) -> str:
@@ -943,31 +953,11 @@ class Toolbox:
 
     def tool_edit_file(self, args: dict) -> str:
         full = self._resolve_write(args.get("path"))
-        old = args.get("old_text")
-        new = args.get("new_text")
-        old = "" if old is None else str(old)
-        new = "" if new is None else str(new)
-        if not old:
-            raise _ToolError("Give old_text: the exact text to replace.")
-        if os.path.isdir(full):
-            raise _ToolError(f"{self._rel(full)} is a folder: use write_file.")
         try:
-            with open(full, "r", encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except OSError as exc:
-            raise _ToolError(f"Could not read {self._rel(full)}: {exc}")
-        count = text.count(old)
-        if count == 0:
-            raise _ToolError(f"old_text was not found in {self._rel(full)}. Read the file again and copy the exact "
-                             "text, including whitespace.")
-        if count > 1:
-            raise _ToolError(f"old_text appears {count} times in {self._rel(full)}: add more surrounding text so it "
-                             "matches exactly once.")
-        try:
-            with open(full, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(text.replace(old, new, 1))
-        except OSError as exc:
-            raise _ToolError(f"Could not write {self._rel(full)}: {exc}")
+            # Keeps the file's encoding and line ends (a cp1251 or CRLF source used to be rewritten as damaged UTF-8/LF).
+            win_system.edit_file(full, args.get("old_text"), args.get("new_text"))
+        except win_system.SystemToolError as exc:
+            raise _ToolError(str(exc))
         return f"✅ Edited {self._rel(full)}."
 
     def tool_delete_path(self, args: dict) -> str:
@@ -991,15 +981,26 @@ class Toolbox:
         if not os.path.exists(base):
             raise _ToolError(f"Not found: {self._rel(base)}")
         limit = max(1, min(200, _as_int(args.get("max_results"), 50)))
-        files = [base] if os.path.isfile(base) else []
-        if not files:
+
+        def walk():
+            if os.path.isfile(base):
+                yield base
+                return
             for folder, dirnames, filenames in os.walk(base):
                 dirnames[:] = sorted(d for d in dirnames if d.lower() not in _SKIP_DIRS)
-                files.extend(os.path.join(folder, name) for name in sorted(filenames))
+                for name in sorted(filenames):
+                    yield os.path.join(folder, name)
+
         matches: list[str] = []
         scanned = 0
-        for path in files:
-            if scanned >= 400 or len(matches) >= limit:
+        note = ""
+        deadline = time.monotonic() + SEARCH_TIME_LIMIT
+        for path in walk():          # lazily: a search from C:\\ used to list the whole disk before the first match
+            if len(matches) >= limit or self._stopping():
+                break
+            if scanned >= SEARCH_FILE_LIMIT or time.monotonic() > deadline:
+                note = (f"… (stopped after {scanned} text files, the rest of the folder was NOT searched: give a "
+                        "narrower path)")
                 break
             if not _looks_text(path):
                 continue
@@ -1013,7 +1014,7 @@ class Toolbox:
                                 break
             except OSError:
                 continue
-        return "\n".join(matches) or "No matches."
+        return "\n".join(([] if matches else ["No matches."]) + matches + ([note] if note else []))
 
     def tool_find_files(self, args: dict) -> str:
         import fnmatch

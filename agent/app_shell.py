@@ -67,21 +67,34 @@ def _agent_command() -> list[str]:
     """
     if getattr(sys, "frozen", False) or hasattr(sys, "_MEIPASS"):
         return [os.path.abspath(sys.executable), AGENT_ARG]
-    return [sys.executable, os.path.abspath("main.py"), AGENT_ARG]
+    return [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py"), AGENT_ARG]
+
+
+# Settings the running Pixie takes only when she starts.
+AGENT_START_KEYS = ("language", "live_model", "gemini_api_key", "assistant_name", "voice_name", "personality",
+                    "project_type", "ue_project_path", "gdd_path", "audio_input_device", "audio_output_device")
 
 
 def _kill_agent_tree(pid: int) -> bool:
-    """Forcefully terminates the agent process together with all its child processes.
+    """Forcefully terminates the agent process together with the helpers it runs (second-brain CLIs, commands).
 
-    Uses taskkill /PID <pid> /T /F, the most reliable way on Windows:
-    it kills both the process and its whole tree (audio/video threads, subprocesses).
+    NOT `taskkill /T`: the programs Pixie opened for the user (Unreal Editor, Notepad…) are children of her process
+    too, and pressing Stop used to close them all without saving (win_apps.own_process_tree leaves them alone).
     Bounded: a stuck taskkill must never freeze the dashboard; a direct kill is the fallback.
     """
     if not pid:
         return False
     try:
+        import win_apps
+        pids = win_apps.own_process_tree(int(pid))
+    except Exception:
+        pids = [int(pid)]
+    args = ["taskkill", "/F"]
+    for one in pids:
+        args += ["/PID", str(one)]
+    try:
         proc = subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            args,
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -99,49 +112,32 @@ def _kill_agent_tree(pid: int) -> bool:
 
 
 def _kill_all_pixie_agents() -> bool:
-    """Kills ALL Pixie agent processes (Pixie.exe / python main.py --agent).
-
-    Used when the window is closed (the X) so that no hanging agent processes
-    are left in Task Manager.
-    """
+    """Ends every other Pixie agent process, so that closing the window leaves nothing hanging in Task Manager."""
+    pids: list[int] = []
+    if getattr(sys, "frozen", False):
+        try:
+            import win_apps
+            pids = [pid for pid, (_parent, exe) in win_apps.process_table().items() if exe == "pixie.exe"]
+        except Exception:
+            pids = []
+    else:
+        # Running from source: only python processes that run THIS main.py with --agent. (wmic, used before, is gone
+        # from new Windows 11 builds, and it matched any program with an --agent option.)
+        try:
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py").replace("'", "''")
+            query = ("Get-CimInstance Win32_Process -Filter \"name like 'python%'\" | Where-Object { $_.CommandLine -and "
+                     f"$_.CommandLine.Contains('{script}') -and $_.CommandLine.Contains('{AGENT_ARG}') }} | "
+                     "ForEach-Object { $_.ProcessId }")
+            out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=10)
+            pids = [int(line) for line in (out.stdout or "").split() if line.isdigit()]
+        except Exception:
+            pids = []
     killed_any = False
-    try:
-        # Kill all Pixie.exe processes (except ours! taskkill /IM itself
-        # does not touch the current process, only others with the same name)
-        proc = subprocess.run(
-            ["taskkill", "/IM", "Pixie.exe", "/F"],
-            capture_output=True, text=True,
-            encoding="utf-8", errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            timeout=10,
-        )
-        if proc.returncode == 0:
+    for pid in pids:
+        if pid != os.getpid() and _kill_agent_tree(pid):
             killed_any = True
-    except Exception:
-        pass
-
-    try:
-        # In case of running in development mode (python main.py --agent):
-        # look for python processes whose command line contains --agent.
-        out = subprocess.run(
-            ["wmic", "process", "where", "name='python.exe'", "get", "ProcessId,CommandLine", "/format:csv"],
-            capture_output=True, text=True,
-            encoding="utf-8", errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            timeout=10,
-        )
-        for line in (out.stdout or "").splitlines():
-            if AGENT_ARG in line:
-                # CSV: Node,CommandLine,ProcessId
-                parts = [p.strip() for p in line.split(",")]
-                if len(parts) >= 3 and parts[-1].isdigit():
-                    pid = int(parts[-1])
-                    if pid != os.getpid():
-                        if _kill_agent_tree(pid):
-                            killed_any = True
-    except Exception:
-        pass
-
     return killed_any
 
 
@@ -177,6 +173,8 @@ class Dashboard(ctk.CTk):
         # --- Agent state ---
         self._agent_proc: subprocess.Popen | None = None
         self._agent_pid: int | None = None
+        self._agent_expected = False        # Pixie got to work and nobody pressed Stop: an exit now is a failure
+        self._agent_poll_job = None
         self._loading = None                # the loading card (a borderless window) while Pixie starts
         self._loading_hid_home = False
         self._loading_started = 0.0
@@ -771,8 +769,8 @@ class Dashboard(ctk.CTk):
         return bool(self.data.get(f"{provider}_enabled", True))
 
     def _build_heavy_card(self, outer):
-        if self.data.get("project_type") == "no_ue":
-            return
+        # Shown without Unreal too: the second brain also does Windows tasks, and Pixie's prompt tells the user to
+        # connect it "on the card on the home screen", which "Windows assistant only" users did not have.
         cap = ctk.CTkFrame(outer, fg_color="transparent")
         cap.pack(fill="x", padx=6, pady=(14, 6))
         theme.caps(cap, _loc("heavy_card_title", self._lang)).pack(side="left")
@@ -1421,15 +1419,6 @@ class Dashboard(ctk.CTk):
         if self._agent_proc.poll() is None:
             return True
 
-        # The process has exited: check the PID (in case the process
-        # was killed from outside and _agent_proc is already stale).
-        if self._agent_pid:
-            try:
-                os.kill(self._agent_pid, 0)
-                return True
-            except OSError:
-                pass
-
         self._agent_proc = None
         self._agent_pid = None
         return False
@@ -1462,6 +1451,8 @@ class Dashboard(ctk.CTk):
             print(f"[System]: Failed to start the agent: {e}")
             self._agent_proc = None
             self._agent_pid = None
+            self.subtitle_label.configure(text=f"{_loc('err_title', self._lang)}: {e}")
+            self.orb.set_state("error")
             return
 
         self._refresh_agent_state()
@@ -1472,6 +1463,7 @@ class Dashboard(ctk.CTk):
     def _stop_agent(self):
         """Stops the agent (keeps the app running). Never blocks the dashboard's Tk loop."""
         self._hide_loading()
+        self._agent_expected = False
         pid = self._agent_pid
         self._agent_proc = None
         self._agent_pid = None
@@ -1481,10 +1473,16 @@ class Dashboard(ctk.CTk):
 
     def _poll_agent(self):
         """Periodically (every 2 s) checks whether the agent is alive and updates the button."""
+        self._agent_poll_job = None
         if not self._is_agent_running():
+            died = self._agent_expected
+            self._agent_expected = False
             self._refresh_agent_state()
+            if died:      # not stopped by the user: say so instead of quietly showing "ready" again
+                self.subtitle_label.configure(text=_loc("agent_failed", self._lang))
+                self.orb.set_state("error")
             return
-        self.after(2000, self._poll_agent)
+        self._agent_poll_job = self.after(2000, self._poll_agent)
 
     # ------------------------------------------------------------------
     # Loading screen: the agent needs 5–10 s (process start, imports, connecting
@@ -1625,7 +1623,9 @@ class Dashboard(ctk.CTk):
         if self._agent_is_ready():
             self._hide_loading(minimize=True)      # Pixie is running: the app gets out of the way
             self._refresh_agent_state()
-            self._poll_agent()
+            self._agent_expected = True
+            if self._agent_poll_job is None:       # one watcher, however often Pixie is stopped and started
+                self._poll_agent()
             return
         elapsed = time.monotonic() - self._loading_started
         if elapsed >= LOADING_SLOW_SEC:
@@ -1649,9 +1649,8 @@ class Dashboard(ctk.CTk):
         building its ~240 widgets is what made opening the settings slow."""
         if self._setup_page is not None:
             return
-        # If the agent is running, stop it before opening the settings (they take effect on the next start).
-        if self._is_agent_running():
-            self._stop_agent()
+        # A running Pixie keeps running: looking at the settings used to switch her off. After Save she is restarted
+        # with the new values (see _settings_saved).
         current = load_config()
         cached = getattr(self, "_settings_page", None)
         if cached is not None and not cached.reusable_for(current):
@@ -1691,12 +1690,30 @@ class Dashboard(ctk.CTk):
             if language_changed and getattr(self, "_settings_page", None) is not None:
                 self._settings_page.close()         # its texts are in the old language
                 self._settings_page = None
+            before = self.data
             self.data = load_config()
             self._lang = self.data.get("language", "en")
             theme.apply_theme(self.data.get("theme", "system"))
             self.title(_loc("window_title", self._lang, name=self.data.get("assistant_name", "Pixie")))
             self._rebuild_home()
         self._schedule_fit()
+        # Only what Pixie reads at her start needs a restart; the theme or the microphone mode do not.
+        if self._is_agent_running() and any(before.get(k) != self.data.get(k) for k in AGENT_START_KEYS):
+            self._restart_agent()
+
+    def _restart_agent(self):
+        """Stop, wait until the old process is really gone (it holds the global hotkeys and the microphone), start."""
+        old = self._agent_proc
+        self._stop_agent()
+        deadline = time.monotonic() + 8
+
+        def wait():
+            if old is not None and old.poll() is None and time.monotonic() < deadline:
+                self.after(150, wait)
+            elif not self._is_agent_running():
+                self._start_agent()
+
+        wait()
 
     def _rebuild_home(self):
         """Builds the home column again in place (same window, no flicker: called inside freeze_redraw)."""

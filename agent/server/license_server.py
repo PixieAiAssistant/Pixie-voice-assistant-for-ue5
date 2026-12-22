@@ -505,7 +505,10 @@ def extend_license(conn: sqlite3.Connection, row: sqlite3.Row, plan: str) -> dic
 def find_latest_license_by_email(email: str) -> Optional[sqlite3.Row]:
     with db_conn() as conn:
         row = conn.execute(
-            "SELECT * FROM licenses WHERE email = ? COLLATE NOCASE AND revoked = 0 ORDER BY created_at DESC LIMIT 1",
+            "SELECT * FROM licenses WHERE email = ? COLLATE NOCASE AND revoked = 0 "
+            # Самая долгая, а не последняя по дате: купивший год и позже взявший подарочный месяц
+            # получал по «забыл ключ» подарочный ключ, а перенос на другой ПК отвязывал не ту лицензию.
+            "ORDER BY expiry DESC, created_at DESC LIMIT 1",
             (email,),
         ).fetchone()
         return row

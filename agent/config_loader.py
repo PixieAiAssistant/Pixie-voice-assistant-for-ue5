@@ -10,6 +10,8 @@ import base64
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -59,7 +61,7 @@ RECOMMENDED_LIVE_MODEL = "gemini-live-1"
 _OLD_DEFAULT_MODELS = ("gemini-3.1-flash-live-preview",)
 # Models that left the list: always moved to the default (they are no longer selectable).
 _REMOVED_MODELS = ("gemini-3.8-live", "gemini-3.1-flash-live-preview")
-CONFIG_VERSION = 4
+CONFIG_VERSION = 5
 
 
 def resolve_live_model(value: Any) -> str:
@@ -286,8 +288,23 @@ def _migrate(data: dict[str, Any]) -> bool:
         if model in _REMOVED_MODELS or (model == "gemini-4-live" and not data.get("live_model_user_set")):
             data["live_model"] = DEFAULT_LIVE_MODEL
         data["config_version"] = 4
+        version = 4
+        changed = True
+    if version < 5:
+        # The default second brain became OpenCode. A config from before the switcher has no heavy_provider and meant
+        # Claude: without this its owner was silently moved to an OpenCode that is not even installed.
+        data.setdefault("heavy_provider", "claude")
+        data["config_version"] = 5
         changed = True
     return changed
+
+
+# The last configuration read successfully: {path: data}. Used while another program holds the file.
+_LAST_GOOD: dict[str, dict[str, Any]] = {}
+
+
+def _while_locked() -> dict[str, Any]:
+    return dict(_LAST_GOOD.get(str(CONFIG_PATH)) or DEFAULTS)
 
 
 def load_config() -> dict[str, Any]:
@@ -299,9 +316,21 @@ def load_config() -> dict[str, Any]:
     existed = CONFIG_PATH.exists()
     if existed:
         try:
-            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
+        except OSError:
+            # Held by an antivirus or a backup for a moment: work with the defaults now, never write them over the file.
+            time.sleep(0.1)
+            try:
+                data = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                return _while_locked()
+        except ValueError:
+            # A damaged file: the defaults replace it, but the user's settings and key stay in a copy.
+            try:
+                os.replace(CONFIG_PATH, CONFIG_PATH.with_name(CONFIG_PATH.name + ".broken"))
+            except OSError:
+                return _while_locked()
+            data, existed = {"config_version": CONFIG_VERSION}, False
     else:
         data = {"config_version": CONFIG_VERSION}
     if not isinstance(data, dict):
@@ -321,7 +350,20 @@ def load_config() -> dict[str, Any]:
     merged = {**DEFAULTS, **data, **resolved_keys}
     if needs_save:
         save_config(merged)
+    _LAST_GOOD[str(CONFIG_PATH)] = dict(merged)
     return merged
+
+
+def _readable() -> bool:
+    """False while config.json exists but cannot be read: saving now would replace the settings with defaults."""
+    for _attempt in range(10):
+        try:
+            if CONFIG_PATH.exists():
+                CONFIG_PATH.read_bytes()
+            return True
+        except OSError:
+            time.sleep(0.05)
+    return str(CONFIG_PATH) in _LAST_GOOD
 
 
 def api_key(config: dict[str, Any] | None = None) -> str:
@@ -345,19 +387,32 @@ def save_config(data: dict[str, Any]) -> None:
                 out[field] = key              # no DPAPI (not Windows): keep the old behaviour
         # No key in `out`: an existing encrypted field (another Windows user's token) is left untouched.
     try:
-        tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+        # A name of its own per process and thread: the home window and the running Pixie save at the same time.
+        tmp = CONFIG_PATH.with_name(f"{CONFIG_PATH.name}.{os.getpid()}-{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, CONFIG_PATH)          # atomic: the dashboard and the agent never read half a file
+        for attempt in range(10):
+            try:
+                os.replace(tmp, CONFIG_PATH)  # atomic: the dashboard and the agent never read half a file
+                return
+            except PermissionError:           # the other process is reading the file at this very moment
+                time.sleep(0.02)
+        tmp.unlink(missing_ok=True)
     except OSError:
         pass
 
 
+_UPDATE_LOCK = threading.RLock()
+
+
 def update_config(**kwargs: Any) -> dict[str, Any]:
     """Partial update of config.json (for example, from the settings window)."""
-    data = load_config()
-    data.update(kwargs)
-    save_config(data)
-    return data
+    with _UPDATE_LOCK:                        # the panel, the hotkeys and the voice tools are different threads
+        writable = _readable()
+        data = load_config()
+        data.update(kwargs)
+        if writable:
+            save_config(data)
+        return data
 
 
 def resolve_path(relative_or_absolute: str) -> Path:

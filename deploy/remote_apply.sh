@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Применяет на VPS файлы, заранее загруженные в /tmp/pixie_upload/:
 #   license_server.py  -> рабочая папка systemd-сервиса pixie-license
-#   *.html, js/*       -> /opt/pixie/site
+#   *.html, js/*, assets/* -> /opt/pixie/site
 # Перед заменой делает бэкап в /opt/pixie/backups/<время>/ (вне веб-корня).
 # Если сервис после рестарта не поднялся — автоматически откатывает сервер.
 # Секретов не содержит. Запуск: bash /tmp/pixie_upload/remote_apply.sh
@@ -47,7 +47,8 @@ fi
 
 # --- сайт ---
 shopt -s nullglob
-for f in "$UP"/*.html "$UP"/js/*.js; do
+for f in "$UP"/*.html "$UP"/js/*.js "$UP"/assets/*; do
+  [ -f "$f" ] || continue
   rel=${f#"$UP"/}
   [ -f "$SITE/$rel" ] && { mkdir -p "$BK/site/$(dirname "$rel")"; cp -p "$SITE/$rel" "$BK/site/$rel"; }
   mkdir -p "$SITE/$(dirname "$rel")"

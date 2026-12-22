@@ -40,8 +40,9 @@ def load(candidates: list[str]) -> str:
                 from pypdf import PdfReader
                 text = "\n".join((page.extract_text() or "") for page in PdfReader(name).pages)
             else:
-                with open(name, "r", encoding="utf-8", errors="replace") as f:
-                    text = f.read()
+                from win_system import decode_text      # a cp1251 or UTF-16 .txt used to reach Pixie as "?????"
+                with open(name, "rb") as f:
+                    text = decode_text(f.read()) or ""
         except Exception:
             continue
         if text.strip():
