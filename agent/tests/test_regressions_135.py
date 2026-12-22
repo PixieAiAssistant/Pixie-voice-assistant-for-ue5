@@ -241,7 +241,8 @@ class ClaudeSafetyTest(unittest.TestCase):
 
         jobs = JobManager(LockManager())
         with mock.patch.object(ca, "check_status", side_effect=fake):
-            res = claude_tools.delegate({"task": "Write a C++ component that rotates the actor."}, config={},
+            res = claude_tools.delegate({"task": "Write a C++ component that rotates the actor."},
+                                        config={"heavy_provider": "claude"},
                                         jobs=jobs, context=lambda: {}, runner=lambda *a: (True, "ok"))
         self.assertEqual(calls, [True, False])
         self.assertTrue(res.startswith("✅"), res)

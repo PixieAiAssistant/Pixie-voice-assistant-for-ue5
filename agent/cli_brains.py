@@ -1,14 +1,16 @@
-"""Codex CLI and Gemini CLI as second brains — the same idea as Claude Code (claude_agent.py).
+"""Codex CLI, Gemini CLI and OpenCode as second brains — the same idea as Claude Code (claude_agent.py).
 
 Why CLIs and not APIs: the user works on their OWN subscription limits instead of paying per token.
   * Codex CLI (OpenAI): "Sign in with ChatGPT" — ChatGPT Plus / Pro / Business limits.
   * Gemini CLI (Google): "Login with Google" — a personal Google account has a free daily quota; Google AI Pro /
     Ultra subscriptions raise it.
+  * OpenCode (opencode.ai): one open-source CLI that connects ANY model provider itself (ChatGPT / Claude / Google
+    accounts, OpenCode Zen/Go, API keys, OpenRouter …). Its credentials live in OpenCode, Pixie only drives it.
 
-Both get Pixie's MCP tools (Unreal, desktop, content generation, the UE 5.9 toolsets) with a per-task token, the same
-system prompt, the same locked zones and the same live transcript in the second-brain console. Pixie's own secrets
-(Gemini key, OpenRouter key, licence) never reach them; in subscription mode the OpenAI / Gemini API keys from the
-environment are removed too, so the CLI cannot silently switch to per-token billing.
+All of them get Pixie's MCP tools (Unreal, desktop, content generation, the UE 5.9 toolsets) with a per-task token,
+the same system prompt, the same locked zones and the same live transcript in the second-brain console. Pixie's own
+secrets (Gemini key, OpenRouter key, licence) never reach them; in subscription mode the OpenAI / Gemini API keys
+from the environment are removed too, so the CLI cannot silently switch to per-token billing.
 """
 
 from __future__ import annotations
@@ -33,12 +35,15 @@ import claude_agent
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CREATE_NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
-CLI_PROVIDERS = ("codex", "gemini")
-LABELS = {"codex": "Codex", "gemini": "Gemini CLI"}
-NPM_PACKAGES = {"codex": "@openai/codex", "gemini": "@google/gemini-cli"}
-DOCS = {"codex": "https://developers.openai.com/codex/cli", "gemini": "https://github.com/google-gemini/gemini-cli"}
+CLI_PROVIDERS = ("codex", "gemini", "opencode")
+LABELS = {"codex": "Codex", "gemini": "Gemini CLI", "opencode": "OpenCode"}
+NPM_PACKAGES = {"codex": "@openai/codex", "gemini": "@google/gemini-cli", "opencode": "@opencode/cli"}
+DOCS = {"codex": "https://developers.openai.com/codex/cli", "gemini": "https://github.com/google-gemini/gemini-cli",
+        "opencode": "https://opencode.ai/docs"}
 _API_KEYS = {"codex": ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"),
-             "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT")}
+             "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT"),
+             # OpenCode connects providers through its own sign-in/keys; env keys would silently override it.
+             "opencode": ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENCODE_API_KEY")}
 
 # In-app setup (cli_setup.py): the install and the sign-in run hidden, the page shows every stage.
 INSTALL_TIMEOUT_SEC = 20 * 60      # Node.js (~30 MB) + npm install
@@ -55,12 +60,52 @@ def _home() -> Path:
     return Path(os.environ.get("USERPROFILE") or Path.home())
 
 
+def _opencode_native_exes(prefix: Path) -> list[Path]:
+    """The native opencode.exe npm installs under a global prefix: its `opencode.cmd` / `.ps1` files are shims."""
+    cli = prefix / "node_modules" / "@opencode" / "cli"
+    return [
+        cli / "bin" / "opencode.exe",
+        prefix / "node_modules" / "@opencode" / "cli-windows-x64" / "bin" / "opencode.exe",
+        cli / "node_modules" / "@opencode" / "cli-windows-x64" / "bin" / "opencode.exe",
+        cli / "node_modules" / "@opencode" / "cli-windows-x64-baseline" / "bin" / "opencode.exe",
+        prefix / "node_modules" / "@opencode" / "cli-windows-x64-baseline" / "bin" / "opencode.exe",
+    ]
+
+
+def _opencode_native_for(found: str | None) -> str | None:
+    """When PATH gives OpenCode's npm shim (`.cmd`/`.ps1`), find the real opencode.exe of the same prefix."""
+    if not found:
+        return None
+    try:
+        path = Path(found)
+        if path.suffix.lower() == ".exe":
+            return str(path) if path.is_file() else None
+        for exe in _opencode_native_exes(path.parent):
+            if exe.is_file():
+                return str(exe)
+    except OSError:
+        pass
+    return None
+
+
 def _candidates(provider: str) -> list[Path]:
     home = _home()
     appdata = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
     local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
     node_dir = local / "Programs" / "nodejs"          # the portable Node.js' own global bin folder
     name = provider
+    if provider == "opencode":
+        # The native exe comes first everywhere it may live: the npm .cmd/.ps1 files are only shims that wrap it
+        # (a shim needs cmd.exe and trips over strict quoting; the exe runs directly, like every other CLI brain).
+        native = [*_opencode_native_exes(node_dir), *_opencode_native_exes(appdata / "npm")]
+        return [*native,
+                home / ".opencode" / "bin" / "opencode.exe", home / ".opencode" / "bin" / "opencode",
+                local / "Microsoft" / "WinGet" / "Links" / "opencode.exe",
+                home / ".local" / "bin" / "opencode.exe", home / ".local" / "bin" / "opencode",
+                local / "Programs" / "opencode" / "opencode.exe", home / "scoop" / "shims" / "opencode.exe",
+                node_dir / "opencode.exe", appdata / "npm" / "opencode.exe",
+                # shims last: only when no native executable exists anywhere on the PC
+                node_dir / "opencode.cmd", appdata / "npm" / "opencode.cmd"]
     return [appdata / "npm" / f"{name}.cmd", appdata / "npm" / f"{name}.exe",
             node_dir / f"{name}.cmd", node_dir / f"{name}.exe",
             local / "Microsoft" / "WinGet" / "Links" / f"{name}.exe", home / ".local" / "bin" / f"{name}.exe",
@@ -72,7 +117,11 @@ def find_cli(provider: str, config: dict | None = None) -> str | None:
     if custom and Path(custom).is_file():
         return custom
     found = shutil.which(provider)
-    if found:
+    if provider == "opencode":
+        native = _opencode_native_for(found)
+        if native:
+            return native
+    elif found:
         return found
     for path in _candidates(provider):
         try:
@@ -80,7 +129,7 @@ def find_cli(provider: str, config: dict | None = None) -> str | None:
                 return str(path)
         except OSError:
             pass
-    return None
+    return found if provider == "opencode" else None
 
 
 def _npm_in_dir(folder: Path) -> str:
@@ -174,6 +223,133 @@ def gemini_login_state() -> tuple[bool, str]:
     return False, ""
 
 
+# ---- OpenCode's own sign-in state ----------------------------------------------------------------------------
+# opencode-ai (v1) keeps provider connections in ~/.local/share/opencode/auth.json ({provider: {type: api|oauth, …}});
+# @opencode/cli (v2) keeps them in its database, so the CLI itself is asked (`opencode auth list --format json`).
+def opencode_data_dir() -> Path:
+    """OpenCode's data folder: $XDG_DATA_HOME/opencode or ~/.local/share/opencode (xdg-basedir falls back the same way)."""
+    raw = str(os.environ.get("XDG_DATA_HOME") or "").strip()
+    base = Path(raw) if raw else _home() / ".local" / "share"
+    return base / "opencode"
+
+
+def opencode_auth_path() -> Path:
+    return opencode_data_dir() / "auth.json"
+
+
+def opencode_login_state() -> tuple[bool, str]:
+    """(signed_in, method) from OpenCode's auth.json: an account/OAuth connection first, else an API key."""
+    raw = str(os.environ.get("OPENCODE_AUTH_CONTENT") or "").strip()
+    data: Any = None
+    if raw:
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+    if data is None:
+        try:
+            data = json.loads(opencode_auth_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False, ""
+    if not isinstance(data, dict):
+        return False, ""
+    entries = [v for v in data.values() if isinstance(v, dict)]
+    if any(str(v.get("type") or "").lower() in ("oauth", "wellknown") for v in entries):
+        return True, "account"
+    if any(str(v.get("type") or "").lower() == "api" and v.get("key") for v in entries):
+        return True, "api_key"
+    return False, ""
+
+
+def parse_opencode_auth_list(rc: int, text: str) -> tuple[bool, str]:
+    """`opencode auth list [--format json]` (v2): a JSON list of integrations with their connections."""
+    if rc != 0:
+        return False, ""
+    raw = str(text or "")
+    low = raw.lower()
+    start, end = raw.find("["), raw.rfind("]")
+    if start != -1 and end > start:
+        try:
+            data = json.loads(raw[start:end + 1])
+        except ValueError:
+            data = None
+        if isinstance(data, list):
+            if any(isinstance(item, dict) and item.get("connections") for item in data):
+                return True, "account"
+            return False, ""
+    if "no authenticated integrations" in low or "no credentials" in low or "0 credentials" in low:
+        return False, ""
+    for line in raw.splitlines():
+        row = line.strip().strip("│●* ")
+        if not row or row.startswith(("┌", "└", "─")) or "credentials" in row.lower():
+            continue
+        if " api" in row.lower() or " oauth" in row.lower() or len(row.split()) >= 2:
+            return True, "account"
+    return False, ""
+
+
+def parse_opencode_account(text: str) -> str:
+    """The signed-in account label from `opencode auth list --format json` ('' when there is none)."""
+    raw = str(text or "")
+    start, end = raw.find("["), raw.rfind("]")
+    if start == -1 or end <= start:
+        return ""
+    try:
+        data = json.loads(raw[start:end + 1])
+    except ValueError:
+        return ""
+    if not isinstance(data, list):
+        return ""
+    ordered = sorted(data, key=lambda item: 0 if isinstance(item, dict)
+                     and item.get("id") == OPENCODE_LOGIN_TARGET else 1)
+    for item in ordered:
+        if not isinstance(item, dict):
+            continue
+        for conn in item.get("connections") or []:
+            if isinstance(conn, dict) and conn.get("type") == "credential":
+                label = str(conn.get("label") or "").strip()
+                if label:
+                    return label[:80]
+    return ""
+
+
+def parse_opencode_credentials(text: str) -> list[str]:
+    """Identifiers of the stored OpenCode credentials from `opencode auth list --format json` (stable, sorted)."""
+    raw = str(text or "")
+    start, end = raw.find("["), raw.rfind("]")
+    if start == -1 or end <= start:
+        return []
+    try:
+        data = json.loads(raw[start:end + 1])
+    except ValueError:
+        return []
+    if not isinstance(data, list):
+        return []
+    out: list[str] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        integration = str(item.get("id") or "")
+        for conn in item.get("connections") or []:
+            if isinstance(conn, dict) and conn.get("type") == "credential":
+                ident = str(conn.get("id") or conn.get("label") or "").strip()
+                if ident:
+                    out.append(f"{integration}:{ident}")
+    return sorted(out)
+
+
+def opencode_account_fingerprint(cli: str, config: dict | None = None,
+                                 runner: Callable[[list[str], dict, float], tuple[int, str]] | None = None) -> str:
+    """A snapshot of the connected OpenCode credentials: re-signing in adds/replaces one, so it changes."""
+    if not cli:
+        return ""
+    rc, text = (runner or claude_agent._run_quick)([cli, "auth", "list", "--format", "json"],
+                                                    child_env("opencode", config or {}, None), 25.0)
+    if rc != 0:
+        return ""
+    return "|".join(parse_opencode_credentials(text))
+
+
 def check_status(provider: str, config: dict | None, use_cache: bool = True, max_age: float = 120.0,
                  runner: Callable[[list[str], dict, float], tuple[int, str]] | None = None) -> CliStatus:
     cfg = config or {}
@@ -192,6 +368,17 @@ def check_status(provider: str, config: dict | None, use_cache: bool = True, max
         rc, text = (runner or claude_agent._run_quick)([cli, "login", "status"], child_env(provider, cfg), 25.0)
         logged, method = parse_codex_login(rc, text)
         subscription = method in ("chatgpt", "")
+    elif provider == "opencode":
+        text = ""
+        account = ""
+        logged, method = opencode_login_state()
+        if not logged:
+            # v2 keeps credentials in its database: ask the CLI (auth.json covered only v1).
+            rc, text = (runner or claude_agent._run_quick)([cli, "auth", "list", "--format", "json"],
+                                                           child_env(provider, cfg), 25.0)
+            logged, method = parse_opencode_auth_list(rc, text)
+            account = parse_opencode_account(text)
+        subscription = method != "api_key"
     else:
         text = ""
         logged, method = gemini_login_state()
@@ -200,7 +387,9 @@ def check_status(provider: str, config: dict | None, use_cache: bool = True, max
         code = "not_logged_in"
     else:
         code = "ready" if subscription else "api_billing"
-    status = CliStatus(code, cli, method, text.strip()[:300], provider, model=model)
+    # OpenCode's detail is the connected account (shown on the settings page next to "Change account").
+    detail = account if provider == "opencode" else text.strip()[:300]
+    status = CliStatus(code, cli, method, detail, provider, model=model)
     with _cache_lock:
         _cache[key] = status
     return status
@@ -215,6 +404,11 @@ def forget_status() -> None:
 def open_console(cmd: list[str], cwd: str | None = None, env: dict | None = None,
                  popen=subprocess.Popen) -> bool:
     try:
+        if isinstance(cmd, (list, tuple)) and len(cmd) >= 3 and str(cmd[0]).lower().endswith("cmd.exe"):
+            # Popen would quote this whole script argument and escape its own quotes as \" — cmd.exe does not
+            # understand that (`\"C:\...\opencode.cmd\"` is not recognized). The script already quotes its paths
+            # for cmd itself, so the command line goes to cmd.exe as is.
+            cmd = f"{cmd[0]} {cmd[1]} {cmd[2]}"
         popen(cmd, cwd=cwd or None, env=env, creationflags=CREATE_NEW_CONSOLE)
         return True
     except OSError:
@@ -242,6 +436,10 @@ def install(provider: str, popen=subprocess.Popen) -> str:
 def login_command(provider: str, cli: str) -> list[str]:
     if provider == "codex":
         return ["cmd.exe", "/c", f'"{cli}" login & pause']
+    if provider == "opencode":
+        # OpenCode connects the model providers itself: the user picks ChatGPT / Claude / Google / a key in this window.
+        return ["cmd.exe", "/k", f'echo Pick a provider (ChatGPT, Claude, Google, OpenCode or an API key) and finish the '
+                                 f'sign-in here. & "{cli}" auth login']
     # Gemini CLI asks for the sign-in method on its first interactive start; "Login with Google" opens the browser.
     return ["cmd.exe", "/k", f'echo Choose "Login with Google" and sign in in the browser, then type /quit. & "{cli}"']
 
@@ -766,6 +964,438 @@ class CliLoginSession:
                 pass
 
 
+# ================================================================================================ OpenCode sign-in (hidden, in-window)
+OPENCODE_LOGIN_TARGET = "opencode"          # OpenCode's own account/integration (device flow: link + code on the page)
+_opencode_methods_cache: dict[tuple[str, str], list[str]] = {}
+_METHOD_PREFERENCE = ("device", "browser", "oauth", "headless", "token")
+
+
+def opencode_login_command(cli: str, target: str = OPENCODE_LOGIN_TARGET, method: str = "") -> list[str]:
+    """`opencode auth login`: a target and a method make it run without an interactive terminal."""
+    cmd = [cli, "auth", "login"]
+    if target:
+        cmd.append(target)
+    if method:
+        cmd += ["--method", method]
+    return cmd
+
+
+def parse_opencode_methods(rc: int, text: str) -> list[str]:
+    """The available login methods from `opencode auth login <target> --method <unknown>`:
+    '… Authentication method not found: x. Available: device, key' (the CLI itself lists them)."""
+    clean = CliLoginSession.ANSI_RE.sub("", str(text or ""))
+    match = re.search(r"Available:\s*([^\r\n]+)", clean, re.IGNORECASE)
+    if not match:
+        return []
+    methods = [m.strip().strip(".,") for m in re.split(r"[,;]", match.group(1)) if m.strip()]
+    return [m for m in methods if re.fullmatch(r"[A-Za-z0-9._-]+", m)]
+
+
+def choose_opencode_method(methods: list[str]) -> str:
+    """A headless-friendly method: one that gives a browser link (device / browser / OAuth) over a key form."""
+    cleaned = [str(m).strip() for m in (methods or []) if str(m).strip()]
+    if not cleaned:
+        return ""
+    for wanted in _METHOD_PREFERENCE:
+        for method in cleaned:
+            low = method.lower()
+            if low == wanted or (wanted != "device" and wanted in low):
+                return method
+    return cleaned[0]
+
+
+def discover_opencode_methods(cli: str, target: str = OPENCODE_LOGIN_TARGET,
+                              runner: Callable[[list[str], dict, float], tuple[int, str]] | None = None,
+                              timeout: float = 25.0) -> list[str]:
+    """Asks the CLI which login methods this integration has (cached; a failed probe returns [])."""
+    key = (str(cli or ""), str(target or ""))
+    cached = _opencode_methods_cache.get(key)
+    if cached is not None:
+        return list(cached)
+    rc, text = (runner or claude_agent._run_quick)(opencode_login_command(cli, target, "pixie-probe"),
+                                                    claude_agent.scrub_env(), timeout)
+    methods = parse_opencode_methods(rc, text)
+    if methods:
+        _opencode_methods_cache[key] = methods
+    return methods
+
+
+class OpencodeLoginSession:
+    """`opencode auth login` driven from the Pixie window, hidden — the same flow as Claude's / Gemini's sign-in.
+
+    In a pipe the CLI needs a target and a method; it then prints the official sign-in link (OpenCode's device
+    page or a provider's OAuth page) and waits for the browser, no console needed. on_event(kind, text):
+      "link"        — the sign-in URL to show (the browser page opens from the window)
+      "device_code" — the code the page asks for (device flow prints "Enter code: XXXX")
+      "code"        — the CLI waits for a code pasted into stdin (a paste-the-redirect flow)
+      "code_failed" — the CLI did not accept the code and asks again
+      "done"        — the CLI state confirms the sign-in (`opencode auth list`); text is its code
+      "failed"      — "timeout" / "start" or the CLI's own message
+      "closed"      — the session was cancelled from the window
+    """
+
+    LINK_RE = re.compile(r"https?://[^\s\"'<>]+")
+    ANSI_RE = CliLoginSession.ANSI_RE
+    DEVICE_RE = re.compile(r"(?i)(?:enter\s+code|user[_-]?code)\s*[:=]\s*([A-Za-z0-9][A-Za-z0-9-]{3,})")
+    CODE_PROMPTS = ("paste code", "paste the url", "authorization code", "authorisation code",
+                    "enter the code from", "paste the authorization")
+
+    def __init__(self, provider: str, cli: str, config: dict | None = None,
+                 on_event: Callable[[str, str], None] | None = None, popen=subprocess.Popen,
+                 verify: Callable[[], CliStatus] | None = None, timeout: float = LOGIN_TIMEOUT_SEC,
+                 poll_interval: float = LOGIN_POLL_SEC, target: str = OPENCODE_LOGIN_TARGET,
+                 method: str = "", re_signin: bool = False) -> None:
+        self.provider = provider if provider in CLI_PROVIDERS else "opencode"
+        self.cli = cli
+        self.config = config or {}
+        self.on_event = on_event
+        self.verify = verify or (lambda: check_status(self.provider, self.config, use_cache=False))
+        self._popen = popen
+        self._timeout = timeout
+        self._poll_interval = poll_interval
+        self.target = target
+        self.method = method
+        self._re_signin = bool(re_signin)   # an account is already connected: wait until it really changes
+        self._baseline = ""
+        self._saw_success = False
+        self._proc = None
+        self._started = False
+        self._timer: threading.Timer | None = None
+        self._finished = False
+        self._cancelled = False
+        self._expired = False
+        self._prompted = False
+        self._stop = threading.Event()
+        self._lines: list[str] = []
+        self._errors: list[str] = []
+        self.link = ""
+        self.device_code = ""
+
+    @property
+    def running(self) -> bool:
+        try:
+            return self._proc is not None and self._proc.poll() is None
+        except Exception:
+            return False
+
+    def start(self) -> bool:
+        """Starts the CLI in a worker thread: the method probe and the hidden process never block the window."""
+        if self._started:
+            return True
+        self._started = True
+        self._timer = threading.Timer(self._timeout, self._expire)
+        self._timer.daemon = True
+        self._timer.start()
+        threading.Thread(target=self._launch, name="pixie-opencode-login-start", daemon=True).start()
+        return True
+
+    def _launch(self) -> None:
+        if self._cancelled or self._finished:
+            return
+        if self._re_signin and not self._baseline:
+            # Snapshot the current account BEFORE the CLI starts: while this snapshot stays the same the old
+            # connection would answer "ready" at once and end the new sign-in before it began.
+            try:
+                self._baseline = opencode_account_fingerprint(self.cli, self.config)
+            except Exception:
+                self._baseline = ""
+        method = self.method
+        if not method:
+            try:
+                methods = discover_opencode_methods(self.cli, self.target)
+            except Exception:
+                methods = []
+            method = choose_opencode_method(methods) or "device"
+        if self._cancelled or self._finished:
+            return
+        cmd = opencode_login_command(self.cli, self.target, method)
+        env = child_env(self.provider, self.config, {"COLUMNS": "1000"})
+        try:
+            self._proc = self._popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, encoding="utf-8", errors="replace",
+                                     creationflags=CREATE_NO_WINDOW, env=env)
+        except OSError:
+            if self._timer:
+                self._timer.cancel()
+            self._finished = True
+            self._emit("failed", "start")
+            return
+        threading.Thread(target=self._poller, daemon=True).start()
+        self._reader()
+
+    def submit_code(self, code: str) -> bool:
+        """Sends a code pasted into the window to the CLI that is waiting at its stdin prompt."""
+        text = "".join((code or "").split())
+        if not text or not self.running or self._proc.stdin is None:
+            return False
+        try:
+            self._proc.stdin.write(text + "\n")
+            self._proc.stdin.flush()
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+        self._stop.set()
+        if self._timer:
+            self._timer.cancel()
+        claude_agent._kill(self._proc)
+
+    def _expire(self) -> None:
+        if self._finished:
+            return
+        if self._proc is None and not self._cancelled:
+            self._finished = True          # never even started: the probe timed out
+            self._emit("failed", "timeout")
+            return
+        if not self.running:
+            return
+        self._expired = True
+        claude_agent._kill(self._proc)
+
+    def _emit(self, kind: str, text: str = "") -> None:
+        if self.on_event:
+            try:
+                self.on_event(kind, text)
+            except Exception:
+                pass
+
+    def _finish_done(self, code: str) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        self._stop.set()
+        if self._timer:
+            self._timer.cancel()
+        forget_opencode_models()        # the signed-in account may expose other providers / models
+        self._emit("done", code or "ready")
+        claude_agent._kill(self._proc)
+
+    def _account_changed(self) -> bool:
+        """True when a re-sign-in really brought new credentials (the old account is no longer the only one)."""
+        if not self._re_signin or not self._baseline:
+            return True
+        try:
+            now = opencode_account_fingerprint(self.cli, self.config)
+        except Exception:
+            now = ""
+        return bool(now) and now != self._baseline
+
+    def _confirmed_status(self) -> CliStatus | None:
+        try:
+            status = self.verify()
+        except Exception:
+            status = None
+        if status is None or not status.ready:
+            return None
+        if not self._account_changed():
+            return None         # "ready" is still the account the user asked to replace
+        return status
+
+    def _poller(self) -> None:
+        """Confirms the sign-in from OpenCode's state (`opencode auth list`) while the CLI waits for the browser."""
+        while not self._finished:
+            if self._stop.wait(self._poll_interval):
+                return
+            if self._finished or self._cancelled or self._expired:
+                return
+            status = self._confirmed_status()
+            if status is not None:
+                self._finish_done(status.code)
+                return
+
+    def _clean(self, text: str) -> str:
+        return self.ANSI_RE.sub("", text).replace("\r", "")
+
+    def _scan(self, cleaned: str) -> None:
+        """Partial-buffer scan: a code prompt may have no line break after it (clack text prompt)."""
+        if self._finished or self._prompted:
+            return
+        low = cleaned.lower()
+        if "enter code:" in low or "enter code =" in low:
+            return          # device flow: the CLI SHOWS a code for the page, it does not read one
+        if any(prompt in low for prompt in self.CODE_PROMPTS):
+            self._prompted = True
+            self._emit("code")
+
+    def _find_link(self, text: str) -> None:
+        if self.link:
+            return
+        for match in self.LINK_RE.finditer(text):
+            url = match.group(0).rstrip(".,);]")
+            if not url or "localhost" in url.lower() or "127.0.0.1" in url:
+                continue
+            self.link = url
+            self._emit("link", url)
+            return
+
+    def _find_device_code(self, text: str) -> None:
+        if self.device_code:
+            return
+        match = self.DEVICE_RE.search(text)
+        if not match:
+            return
+        code = match.group(1).rstrip(".,);]")
+        if code:
+            self.device_code = code
+            self._emit("device_code", code)
+
+    @staticmethod
+    def _message(body: str) -> str:
+        """Strips clack's glyph prefix ('x  ', '•  ', 'T  ', 'o  ', '—  ') and the box bars."""
+        text = re.sub(r"^[^\w]+", "", body).strip()                 # •, x, —, |, └ …
+        text = re.sub(r"^[Toxi]\s{2,}", "", text).strip()           # clack's one-letter step glyphs
+        return text
+
+    def _handle_line(self, line: str) -> None:
+        raw = line.strip()
+        if not raw:
+            return
+        is_error = bool(re.match(r"^x\s", raw))
+        text = self._message(raw)
+        if not text:
+            return
+        self._find_link(text)
+        self._find_device_code(text)
+        low = text.lower()
+        if "failed to authenticate" in low or "not accepted" in low or "invalid code" in low:
+            self._prompted = False
+            self._emit("code_failed", text[:200])
+            return
+        if low.startswith("http"):
+            return
+        if "connected to" in low:
+            self._saw_success = True       # clack's `log.success("Connected to …")` after a completed sign-in
+        if is_error:
+            self._errors.append(text[:300])
+        self._lines.append(text[:300])
+        del self._lines[:-10]
+        del self._errors[:-5]
+
+    def _last_error(self, rc: int) -> str:
+        if self._errors:
+            return self._errors[-1]
+        if self._lines:
+            return self._lines[-1]
+        return f"exit {rc}"
+
+    def _reader(self) -> None:
+        proc = self._proc
+        buf = ""
+        try:
+            while True:
+                char = proc.stdout.read(1)      # char by char: a prompt may have no line break after it
+                if not char:
+                    break
+                buf += char
+                cleaned = self._clean(buf)
+                self._scan(cleaned)
+                if char == "\n":
+                    self._handle_line(cleaned)
+                    buf = ""
+        except (OSError, ValueError, AttributeError):
+            pass
+        if buf.strip():
+            cleaned = self._clean(buf)
+            self._scan(cleaned)
+            self._handle_line(cleaned)
+        if self._finished:                  # the poller already confirmed the sign-in and stopped the CLI
+            self._close_streams(proc)
+            return
+        try:
+            rc = proc.wait()
+        except Exception:
+            rc = -1
+        if self._timer:
+            self._timer.cancel()
+        self._stop.set()
+        self._close_streams(proc)
+        if self._cancelled:
+            self._emit("closed")
+            return
+        if self._expired:
+            self._emit("failed", "timeout")
+            return
+        status = self._confirmed_status()   # a clean exit is not trusted on its own: ask `opencode auth list`
+        if status is None and rc == 0 and self._re_signin and self._saw_success:
+            # The CLI itself reported a new sign-in (a fresh credential for the very same label may leave the
+            # fingerprint equal): accept it once the CLI state says the integration is ready.
+            try:
+                status = self.verify()
+            except Exception:
+                status = None
+            if status is not None and not status.ready:
+                status = None
+        if status is not None and status.ready:
+            self._finish_done(status.code)
+            return
+        self._finished = True
+        self._emit("failed", self._last_error(rc))
+
+    @staticmethod
+    def _close_streams(proc) -> None:
+        for stream in (getattr(proc, "stdout", None), getattr(proc, "stdin", None)):
+            try:
+                stream.close()
+            except (OSError, ValueError, AttributeError):
+                pass
+
+
+# ================================================================================================ OpenCode model catalog
+OPENCODE_MODELS_TTL = 120.0
+_opencode_models_cache: dict[str, tuple[float, list[str]]] = {}
+
+
+def parse_opencode_models(text: str) -> list[str]:
+    """`opencode models` prints the supported catalog: one `provider/model` reference per line."""
+    clean = CliLoginSession.ANSI_RE.sub("", str(text or ""))
+    models: list[str] = []
+    seen: set[str] = set()
+    for line in clean.splitlines():
+        item = line.strip().strip("\"'")
+        if not item or " " in item or "/" not in item:
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9._:@/+-]+", item):
+            continue
+        if item not in seen:
+            seen.add(item)
+            models.append(item)
+    return models
+
+
+def filter_opencode_models(models: list[str], query: str) -> list[str]:
+    """Models matching the search box: every word has to appear in the provider/model reference."""
+    words = [w for w in str(query or "").lower().split() if w]
+    if not words:
+        return list(models)
+    return [model for model in models if all(w in model.lower() for w in words)]
+
+
+def forget_opencode_models() -> None:
+    """Drops the cached catalog: a new sign-in / another account may see other providers and models."""
+    _opencode_models_cache.clear()
+
+
+def opencode_models(cli: str, config: dict | None = None, use_cache: bool = True,
+                    runner: Callable[[list[str], dict, float], tuple[int, str]] | None = None,
+                    timeout: float = 40.0) -> list[str]:
+    """The models OpenCode supports right now (its own catalog for the connected providers), cached for a while."""
+    key = str(cli or "")
+    now = time.time()
+    cached = _opencode_models_cache.get(key)
+    if use_cache and cached and now - cached[0] < OPENCODE_MODELS_TTL:
+        return list(cached[1])
+    if not key:
+        return []
+    rc, text = (runner or claude_agent._run_quick)([key, "models"], child_env("opencode", config or {}, None),
+                                                    timeout)
+    models = parse_opencode_models(text) if rc == 0 else []
+    if models:
+        _opencode_models_cache[key] = (now, models)
+    return models
+
+
 def classify_login_error(text: str) -> str:
     """A sign-in failure message → a short code the setup page translates."""
     low = (text or "").lower()
@@ -803,10 +1433,53 @@ def _gemini_settings(folder: str, mcp: dict | None, config: dict | None = None) 
     return path
 
 
+_opencode_major_cache: dict[str, int] = {}
+
+
+def opencode_version_major(cli: str, runner: Callable[[list[str], dict, float], tuple[int, str]] | None = None) -> int:
+    """1 for the opencode-ai (v1) CLI, 2 for @opencode/cli (v2): the MCP config shape and model variants differ.
+    An unknown or broken CLI is treated as v2 (the current release)."""
+    key = str(cli or "")
+    cached = _opencode_major_cache.get(key)
+    if cached:
+        return cached
+    major = 2
+    try:
+        exists = bool(key) and Path(key).is_file()
+    except OSError:
+        exists = False
+    if exists:
+        rc, text = (runner or claude_agent._run_quick)([key, "--version"], claude_agent.scrub_env(), 15.0)
+        match = re.search(r"(\d+)\.\d+", text if rc == 0 else "")
+        if match:
+            major = max(1, int(match.group(1)))
+    _opencode_major_cache[key] = major
+    return major
+
+
+def opencode_mcp_config(mcp: dict | None, major: int = 2) -> dict:
+    """The OpenCode config block that connects Pixie's MCP server (v2 nests the servers under mcp.servers)."""
+    if not (isinstance(mcp, dict) and mcp.get("url") and mcp.get("token")):
+        return {}
+    headers = {"Authorization": f"Bearer {mcp['token']}"}
+    if major >= 2:
+        # codemode off: the Pixie tools stay ordinary tools an agent can call directly instead of through Code Mode.
+        return {"mcp": {"servers": {"pixie": {"type": "remote", "url": mcp["url"], "headers": headers,
+                                              "oauth": False, "codemode": False}}}}
+    return {"mcp": {"pixie": {"type": "remote", "url": mcp["url"], "headers": headers, "enabled": True}}}
+
+
+def opencode_config_content(cli: str, mcp: dict | None, major: int | None = None) -> str:
+    """OPENCODE_CONFIG_CONTENT: extra config for one run (Pixie's MCP server), merged over the user's own config."""
+    block = opencode_mcp_config(mcp, opencode_version_major(cli) if major is None else major)
+    return json.dumps(block, ensure_ascii=False) if block else ""
+
+
 def build_command(provider: str, cli: str, config: dict, cwd: str, mcp: dict | None,
                   add_dirs: list[str] | None = None, resume: str = "") -> list[str]:
     allow_shell = bool(config.get("claude_allow_shell", True))
     model = str(config.get(f"{provider}_model") or "").strip()
+    variant = brain_settings.opencode_variant(config) if provider == "opencode" else ""
     dirs = [d for d in (add_dirs or []) if d and os.path.isdir(d)]
     if provider == "codex":
         cmd = [cli, "exec", "--json", "--skip-git-repo-check"]
@@ -833,6 +1506,25 @@ def build_command(provider: str, cli: str, config: dict, cwd: str, mcp: dict | N
         if resume:
             cmd += ["resume", resume]
         cmd.append("-")             # the prompt comes on stdin (no command-line length limit)
+        return cmd
+    if provider == "opencode":
+        # `opencode run` reads the prompt from piped stdin (the same convention as Codex), so no length limit.
+        cmd = [cli, "run", "--format", "json", "--thinking"]
+        if allow_shell:
+            cmd.append("--auto")    # auto-approve the tools the user's OpenCode config does not deny
+        major = opencode_version_major(cli)
+        if major >= 2:
+            # v2 carries the reasoning variant inside the model reference: provider/model#variant
+            ref = f"{model}#{variant}" if (model and variant) else model
+            if ref:
+                cmd += ["--model", ref]
+        else:
+            if model:
+                cmd += ["--model", model]
+            if variant:
+                cmd += ["--variant", variant]
+        if resume:
+            cmd += ["--session", resume]
         return cmd
     cmd = [cli, "--output-format", "stream-json", "--approval-mode", "yolo" if allow_shell else "auto_edit"]
     if model:
@@ -1029,6 +1721,134 @@ class GeminiParser:
         return None
 
 
+class OpenCodeParser:
+    """`opencode run --format json`: raw event lines (v1 and v2 share the shape, v2 streams text as deltas).
+
+        {"type":"text","sessionID":"ses_…","part":{"id":…,"type":"text","text":…}}
+        {"type":"reasoning",…}   {"type":"tool_use","part":{"tool":…,"state":{…}}}
+        {"type":"step_start"|"step_finish","part":{…}}   {"type":"error","error":{…}}
+    """
+
+    def __init__(self) -> None:
+        self.session_id = ""
+        self.result: str | None = None
+        self.is_error = False
+        self.error = ""
+        self.last_text = ""
+        self.turns = 0
+        self.events: list[tuple[str, str, dict]] = []
+        self._text_id = ""
+        self._text = ""
+        self._reason_id = ""
+        self._reason = ""
+
+    def _flush_text(self) -> None:
+        text = self._text.strip()
+        if text:
+            self.last_text = text
+            self.events.append(("assistant", text, {}))
+        self._text_id, self._text = "", ""
+
+    def _flush_reason(self) -> None:
+        text = self._reason.strip()
+        if text:
+            self.events.append(("thinking", text[:6000], {}))
+        self._reason_id, self._reason = "", ""
+
+    def finish(self) -> None:
+        """End of stream: flush what is still buffered; the newest assistant message is the result."""
+        self._flush_text()
+        self._flush_reason()
+        self.result = self.last_text
+
+    @staticmethod
+    def _error_text(err: Any) -> str:
+        if isinstance(err, str):
+            return err
+        if isinstance(err, dict):
+            data = err.get("data") if isinstance(err.get("data"), dict) else {}
+            return str(data.get("message") or err.get("message") or err.get("name") or err.get("type")
+                       or "OpenCode error")
+        return str(err or "OpenCode error")
+
+    def feed(self, line: str) -> str | None:
+        line = line.strip()
+        if not line.startswith("{"):
+            return None
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(ev, dict):
+            return None
+        if ev.get("sessionID"):
+            self.session_id = str(ev["sessionID"])
+        et = str(ev.get("type") or "")
+        part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+        if et in ("text", "reasoning"):
+            text = str((part.get("text") if part else None) or ev.get("text") or "")
+            if not text:
+                return None
+            pid = str((part or {}).get("id") or (part or {}).get("messageID") or et)
+            if et == "text":
+                if self._reason:
+                    self._flush_reason()
+                if self._text_id and pid != self._text_id:
+                    self._flush_text()
+                self._text_id = pid
+                self._text += text
+            else:
+                if self._reason_id and pid != self._reason_id:
+                    self._flush_reason()
+                self._reason_id = pid
+                self._reason += text
+            return None
+        if et in ("tool_use", "tool"):
+            self._flush_text()           # the text before a tool belongs to the earlier message: show it in order
+            self._flush_reason()
+            state = part.get("state") if isinstance(part.get("state"), dict) else {}
+            tool = str(part.get("tool") or part.get("name") or ev.get("tool") or "tool")
+            args = state.get("input") if state.get("input") is not None else (part.get("input") or {})
+            status = str(state.get("status") or part.get("status") or "completed")
+            target = ""
+            if isinstance(args, dict):
+                raw = (args.get("filePath") or args.get("file_path") or args.get("path") or args.get("command")
+                       or args.get("pattern") or args.get("query") or args.get("url") or "")
+                target = " ".join(str(x) for x in raw) if isinstance(raw, (list, tuple)) else str(raw)
+            shown = tool.replace("mcp__pixie__", "")
+            step = f"{shown} {target}".strip()[:160]
+            self.events.append(("tool", step, {"name": tool, "args": _short(args)}))
+            out = state.get("output") if state.get("output") is not None else state.get("error")
+            if out is None:
+                out = part.get("output") if part.get("output") is not None else part.get("error")
+            self.events.append(("tool_result", _short(out or ""), {"error": status == "error"}))
+            return step
+        if et == "step_start":
+            self._flush_reason()
+            return "started"
+        if et == "step_finish":
+            self._flush_text()
+            self._flush_reason()
+            self.turns += 1
+            return None
+        if et == "error":
+            self._flush_text()
+            self._flush_reason()
+            self.error = self._error_text(ev.get("error") if ev.get("error") is not None else ev.get("message"))
+            self.is_error = True
+            self.events.append(("error", self.error, {}))
+            return None
+        if et == "retry":
+            self.events.append(("system", "retrying: " + self._error_text(ev.get("error")), {}))
+            return None
+        if et == "background_wait":
+            jobs = ev.get("jobs") if isinstance(ev.get("jobs"), list) else []
+            if jobs:
+                self.events.append(("system", f"waiting for {len(jobs)} background job(s)", {}))
+            return None
+        return None
+
+
 # ================================================================================================ running one task
 def run_task(job, provider: str, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | None,
              add_dirs: list[str] | None = None, popen=subprocess.Popen, resume: str = "") -> tuple[bool, str]:
@@ -1048,6 +1868,10 @@ def run_task(job, provider: str, cli: str, prompt: str, config: dict, cwd: str, 
             gemini_settings = _gemini_settings(tmp, mcp, config)
             if gemini_settings:
                 extra["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = gemini_settings
+        elif provider == "opencode":
+            content = opencode_config_content(cli, mcp)
+            if content:
+                extra["OPENCODE_CONFIG_CONTENT"] = content
         cmd = build_command(provider, cli, config, cwd, mcp, add_dirs, resume=resume)
         env = child_env(provider, config, extra)
         if getattr(job, "cancel_requested", False):
@@ -1080,7 +1904,8 @@ def run_task(job, provider: str, cli: str, prompt: str, config: dict, cwd: str, 
         killer = threading.Timer(timeout, lambda: claude_agent._timeout_kill(job, proc))
         killer.daemon = True
         killer.start()
-        parser = CodexParser() if provider == "codex" else GeminiParser()
+        parser = (CodexParser() if provider == "codex"
+                  else OpenCodeParser() if provider == "opencode" else GeminiParser())
         try:
             try:
                 proc.stdin.write(body)
@@ -1095,6 +1920,11 @@ def run_task(job, provider: str, cli: str, prompt: str, config: dict, cwd: str, 
                 if step and step not in ("started", "finished"):
                     job.add_progress(step)
             proc.wait()
+            if hasattr(parser, "finish"):
+                parser.finish()         # OpenCode: flush the streamed text, the last message is the result
+                for kind, text, extra_ev in parser.events:
+                    claude_agent._event(job, kind, text, **extra_ev)
+                parser.events.clear()
         finally:
             killer.cancel()
             pump.join(2)

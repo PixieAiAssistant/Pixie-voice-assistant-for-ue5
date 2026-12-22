@@ -1,11 +1,13 @@
-"""cli_setup.py: the "Connect Codex / Gemini CLI" page, shown inside the Pixie window.
+"""cli_setup.py: the "Connect Codex / Gemini CLI / OpenCode" page, shown inside the Pixie window.
 
 The same console-free flow as claude_setup.py and openrouter_setup.py:
 
   1. Install the CLI: the official npm package is installed by a hidden process and the page shows the
      stage. When npm is missing, the portable Node.js is downloaded into the user's folder by itself.
   2. Sign in: `codex login` opens the ChatGPT page in the browser; Gemini prints a Google sign-in link
-     and waits for the code from the page — both are handled right here, nothing else opens.
+     and waits for the code from the page — both are handled right here, nothing else opens. OpenCode
+     runs its own `opencode auth login` hidden: Pixie shows its official sign-in link (and the code the
+     device page asks for) and polls `opencode auth list` until the connection appears.
 
 The dashboard (app_shell.py) hides its home cards and packs this page into the same window;
 the "Back" button calls on_back(). Every text comes from localization.py in the UI language.
@@ -55,7 +57,7 @@ _LOGIN_ERROR_KEYS = {
 class CliSetupPage(ctk.CTkFrame):
     """The "Connect Codex / Gemini CLI" page: two explained steps, no console.
 
-    master: the dashboard window; provider: "codex" or "gemini"; lang: UI language;
+    master: the dashboard window; provider: "codex", "gemini" or "opencode"; lang: UI language;
     config: config.json contents; status: cli_brains.CliStatus or None (then it is checked on open);
     on_back(): the dashboard closes this page; on_changed(status): a new CLI status is known.
     """
@@ -81,9 +83,10 @@ class CliSetupPage(ctk.CTkFrame):
         self._progress_bar = None
         self._progress_label = None
 
-        self._login: cli_brains.CliLoginSession | None = None
+        self._login: cli_brains.CliLoginSession | cli_brains.OpencodeLoginSession | None = None
         self._login_cli = ""
         self._login_link = ""
+        self._device_code = ""              # OpenCode's device flow prints a code the page asks for
         self._login_prompt = False
         self._login_busy = False
         self._login_error = ""
@@ -196,7 +199,9 @@ class CliSetupPage(ctk.CTkFrame):
             self._render_disabled()
             return
         installed = code in ("not_logged_in", "ready", "api_billing")
-        signed_in = code in ("ready", "api_billing")
+        # While a sign-in session is active ("Sign in again" / "Change account") the page shows that session
+        # instead of the finished card — even though the old connection is still valid.
+        signed_in = code in ("ready", "api_billing") and self._login is None
         self._render_step1(installed)
         self._render_step2(installed, signed_in)
         if signed_in:
@@ -278,6 +283,10 @@ class CliSetupPage(ctk.CTkFrame):
         if signed_in:
             key = "cli_setup_step2_ready" if self._status.code == "ready" else "cli_setup_step2_api_billing"
             self._note(body, self._t(key), theme.COLOR_SUCCESS, theme.FONT_SMALL)
+            account = str(getattr(self._status, "detail", "") or "").strip() if self._provider == "opencode" else ""
+            if account:
+                self._note(body, self._t("cli_setup_step2_account", account=account),
+                           theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
             return
         if not installed:
             self._note(body, self._t("cli_setup_step2_install_first"), theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
@@ -296,7 +305,7 @@ class CliSetupPage(ctk.CTkFrame):
             self._note(body, self._t("cli_setup_step2_note"), theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
             return
 
-        # An active sign-in: the CLI is waiting for the browser page (and Gemini for the code from it).
+        # An active sign-in: the CLI is waiting for the browser page (and for the code from it when it asks).
         if self._login_link:
             ctk.CTkLabel(body, text=self._t("cli_setup_step2_link_label"), font=theme.FONT_SMALL,
                          text_color=theme.COLOR_TEXT_DIM, anchor="w").pack(fill="x")
@@ -317,11 +326,21 @@ class CliSetupPage(ctk.CTkFrame):
                          command=self._copy_link).grid(row=0, column=1, sticky="ew", padx=(4, 0))
         else:
             self._note(body, self._t("cli_setup_step2_opening"), theme.ACCENT, theme.FONT_SMALL)
+        if self._device_code:
+            # OpenCode's device flow: the page asks for this code (the CLI prints it next to the link).
+            ctk.CTkLabel(body, text=self._t("cli_setup_step2_device_code_label"), font=theme.FONT_SMALL,
+                         text_color=theme.COLOR_TEXT_DIM, anchor="w").pack(fill="x", pady=(2, 0))
+            code_field = ctk.CTkEntry(body, height=34, corner_radius=theme.PILL, font=theme.FONT_BODY,
+                                      border_width=1, text_color=theme.ACCENT_2)
+            code_field.insert(0, self._device_code)
+            code_field.configure(state="readonly")
+            theme.enable_paste(code_field)      # select + Ctrl+C in any keyboard layout
+            code_field.pack(fill="x", pady=(2, 6))
         if self._login_error:
             self._note(body, self._t(_LOGIN_ERROR_KEYS.get(self._login_error, "cli_setup_step2_err_unknown")),
                        theme.COLOR_DANGER, theme.FONT_SMALL)
 
-        if self._provider == "gemini" and self._login_prompt and not self._login_busy:
+        if self._login_prompt and not self._login_busy:
             ctk.CTkLabel(body, text=self._t("cli_setup_step2_code_label"), font=theme.FONT_SMALL,
                          text_color=theme.COLOR_TEXT_DIM, anchor="w").pack(fill="x", pady=(2, 0))
             row = ctk.CTkFrame(body, fg_color="transparent")
@@ -351,13 +370,20 @@ class CliSetupPage(ctk.CTkFrame):
                      text_color=theme.COLOR_SUCCESS, anchor="w").pack(fill="x", padx=16, pady=(10, 2))
         self._wrap_label(card, self._t("cli_setup_done_text"), theme.FONT_BODY, theme.COLOR_TEXT_DIM,
                          BODY_WRAP_PAD, fill="x", padx=16, pady=(0, 8))
+        # OpenCode is set up like OpenRouter: back to the home screen (where the model is chosen), plus a quiet
+        # "Change account" button that runs the same hidden sign-in again; the console window is not part of this page.
+        has_window = self._provider != "opencode"
         theme.button(card, self._t("cli_setup_done_btn"), "primary", height=34,
                      command=self._back).pack(fill="x", padx=16, pady=(0, 6))
-        theme.button(card, self._t("cli_setup_open_window_btn"), "secondary", height=32,
-                     command=self._open_window).pack(fill="x", padx=16, pady=(0, 10))
-        if self._open_error:
-            self._wrap_label(card, self._t("cli_setup_open_window_failed"), theme.FONT_SMALL, theme.COLOR_DANGER,
-                             BODY_WRAP_PAD, fill="x", padx=16, pady=(0, 10))
+        if has_window:
+            theme.button(card, self._t("cli_setup_open_window_btn"), "secondary", height=32,
+                         command=self._open_window).pack(fill="x", padx=16, pady=(0, 10))
+            if self._open_error:
+                self._wrap_label(card, self._t("cli_setup_open_window_failed"), theme.FONT_SMALL,
+                                 theme.COLOR_DANGER, BODY_WRAP_PAD, fill="x", padx=16, pady=(0, 10))
+        else:
+            theme.button(card, self._t("cli_setup_change_account_btn"), "secondary", height=32,
+                         command=self._start_login).pack(fill="x", padx=16, pady=(0, 10))
 
     def _open_window(self):
         """Opens the interactive CLI window: for direct work with Codex / Gemini next to Pixie."""
@@ -482,16 +508,24 @@ class CliSetupPage(ctk.CTkFrame):
             return
         self._login_cli = cli
         self._login_link = ""
+        self._device_code = ""
         self._login_prompt = False
         self._login_busy = False
         self._login_error = ""
         self._login_detail = ""
         self._code_value = ""
         self._link_copied = False
-        session = cli_brains.CliLoginSession(
+        # OpenCode runs its own hidden `opencode auth login` (link + optional device code); Codex / Gemini keep theirs.
+        factory = (cli_brains.OpencodeLoginSession if self._provider == "opencode"
+                   else cli_brains.CliLoginSession)
+        options = {}
+        if self._provider == "opencode" and self._status is not None and self._status.ready:
+            options["re_signin"] = True     # already connected: wait for the NEW account, not the current one
+        session = factory(
             self._provider, cli, config=dict(self._config),
             on_event=lambda kind, text: self._ui(
                 lambda kind=kind, text=text: self._login_event(kind, text)),
+            **options,
         )
         if not session.start():
             self._login_error = "start"
@@ -505,6 +539,8 @@ class CliSetupPage(ctk.CTkFrame):
             self._login_link = text
             if self._login_error == "bad_code":
                 self._login_error = ""
+        elif kind == "device_code":
+            self._device_code = text
         elif kind == "code":
             self._login_prompt = True
         elif kind == "code_failed":
@@ -518,6 +554,7 @@ class CliSetupPage(ctk.CTkFrame):
             self._login_busy = False
             self._login_prompt = False
             self._login_link = ""
+            self._device_code = ""
             self._status = cli_brains.CliStatus(text or "ready", cli=self._login_cli, provider=self._provider)
             self._render()
             if self._on_changed:
@@ -539,6 +576,7 @@ class CliSetupPage(ctk.CTkFrame):
             self._login_busy = False
             self._login_prompt = False
             self._login_link = ""
+            self._device_code = ""
         else:
             return
         self._render()
@@ -602,6 +640,7 @@ class CliSetupPage(ctk.CTkFrame):
         """Stops waiting for the sign-in (for example when the browser page did not open)."""
         self._stop_login()
         self._login_link = ""
+        self._device_code = ""
         self._login_prompt = False
         self._login_busy = False
         self._login_error = ""

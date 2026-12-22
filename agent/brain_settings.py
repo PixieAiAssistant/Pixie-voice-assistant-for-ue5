@@ -1,4 +1,4 @@
-"""Model and reasoning choices for the second brain (Claude Code, Codex CLI, Gemini CLI, OpenRouter).
+"""Model and reasoning choices for the second brain (Claude Code, Codex CLI, Gemini CLI, OpenCode, OpenRouter).
 
 One source for the home card, the second-brain chat window and the command builders, so the UI, the saved
 config and the real CLI flags/API fields can never drift apart. Empty string always means "provider default"
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-PROVIDERS = ("claude", "codex", "gemini", "openrouter")
+PROVIDERS = ("claude", "codex", "gemini", "opencode", "openrouter")
 
 # (value saved in config, localization key or None, English fallback label)
 MODEL_OPTIONS: dict[str, list[tuple[str, str | None, str]]] = {
@@ -38,6 +38,11 @@ MODEL_OPTIONS: dict[str, list[tuple[str, str | None, str]]] = {
         ("gemini-2.5-flash", None, "Gemini 2.5 Flash"),
         ("gemini-2.5-flash-lite", None, "Gemini 2.5 Flash-Lite"),
     ],
+    # OpenCode takes any model the user connected there as provider/model (set in its own picker on the card);
+    # the only built-in choice is "let OpenCode choose".
+    "opencode": [
+        ("", "brain_model_opencode_default", "Default (OpenCode)"),
+    ],
     "openrouter": [],
 }
 
@@ -65,6 +70,15 @@ REASONING_OPTIONS: dict[str, list[tuple[str, str | None, str]]] = {
         ("low", "brain_reasoning_low", "Low"),
         ("medium", "brain_reasoning_medium", "Medium"),
         ("high", "brain_reasoning_high", "High"),
+    ],
+    # OpenCode calls these model variants (provider-specific effort: see `opencode models` / the docs).
+    "opencode": [
+        ("", "brain_reasoning_default", "Default (model)"),
+        ("minimal", "brain_reasoning_minimal", "Minimal"),
+        ("low", "brain_reasoning_low", "Low"),
+        ("medium", "brain_reasoning_medium", "Medium"),
+        ("high", "brain_reasoning_high", "High"),
+        ("max", "brain_reasoning_max", "Max"),
     ],
     "openrouter": [
         ("", "brain_reasoning_default", "Default (model)"),
@@ -137,6 +151,11 @@ def codex_effort(config: dict | None) -> str:
 
 def gemini_reasoning(config: dict | None) -> str:
     return normalize_reasoning("gemini", (config or {}).get("gemini_reasoning"))
+
+
+def opencode_variant(config: dict | None) -> str:
+    """The OpenCode model variant for the saved reasoning level ('' = the model's own default)."""
+    return normalize_reasoning("opencode", (config or {}).get("opencode_reasoning"))
 
 
 def openrouter_reasoning_payload(config: dict | None) -> dict | None:

@@ -42,7 +42,7 @@ class DelegateTest(unittest.TestCase):
 
     def test_not_ready(self):
         for code in ("disabled", "not_installed", "not_logged_in"):
-            res = ct.delegate({"task": TASK}, config={}, jobs=self.jm, context=self.ctx,
+            res = ct.delegate({"task": TASK, "provider": "claude"}, config={}, jobs=self.jm, context=self.ctx,
                               status_check=lambda c, code=code: ca.ClaudeStatus(code))
             self.assertTrue(res.startswith("❌ Claude is not connected"), res)
             self.assertIn("Second brain for heavy tasks", res)
@@ -56,7 +56,8 @@ class DelegateTest(unittest.TestCase):
             seen.update(cli=cli, prompt=prompt, cfg=cfg, cwd=cwd, endpoint=endpoint, held=self.jm.locks.held_by(job.owner))
             return True, "Done: HealthComponent added."
 
-        res = ct.delegate({"task": TASK, "files": "Source/Game", "kind": "cpp", "done_when": "compiles"},
+        res = ct.delegate({"task": TASK, "files": "Source/Game", "kind": "cpp", "done_when": "compiles",
+                           "provider": "claude"},
                           config={"claude_max_parallel": 2}, jobs=self.jm, context=self.ctx, mcp=mcp,
                           runner=runner, status_check=lambda c: READY)
         self.assertTrue(res.startswith("✅ Claude started background task #1"), res)
@@ -77,8 +78,8 @@ class DelegateTest(unittest.TestCase):
         def runner(*a):
             raise RuntimeError("boom")
 
-        ct.delegate({"task": TASK}, config={}, jobs=self.jm, context=self.ctx, mcp=mcp, runner=runner,
-                    status_check=lambda c: READY)
+        ct.delegate({"task": TASK, "provider": "claude"}, config={}, jobs=self.jm, context=self.ctx, mcp=mcp,
+                    runner=runner, status_check=lambda c: READY)
         job = self.jm.wait(1, 5)
         self.assertEqual(job.state, "failed")
         self.assertEqual(len(mcp.revoked), 1)
@@ -86,18 +87,19 @@ class DelegateTest(unittest.TestCase):
     def test_second_task_queued(self):
         gate = threading.Event()
         runner = lambda *a: (gate.wait(5), "ok")[::-1] and (True, "ok")
-        ct.delegate({"task": TASK, "title": "One"}, config={}, jobs=self.jm, context=self.ctx, runner=runner,
-                    status_check=lambda c: READY)
-        res = ct.delegate({"task": TASK + " Second.", "title": "Two"}, config={}, jobs=self.jm, context=self.ctx,
-                          runner=runner, status_check=lambda c: READY)
+        ct.delegate({"task": TASK, "title": "One", "provider": "claude"}, config={}, jobs=self.jm, context=self.ctx,
+                    runner=runner, status_check=lambda c: READY)
+        res = ct.delegate({"task": TASK + " Second.", "title": "Two", "provider": "claude"}, config={},
+                          jobs=self.jm, context=self.ctx, runner=runner, status_check=lambda c: READY)
         self.assertTrue(res.startswith("✅ Queued for Claude as background task #2"), res)
         gate.set()
         self.jm.wait(2, 5)
         self.assertEqual(self.jm.get(2).state, "done")
 
     def test_api_billing_mentioned(self):
-        res = ct.delegate({"task": TASK, "kind": "analysis"}, config={}, jobs=self.jm, context=self.ctx,
-                          runner=lambda *a: (True, "ok"), status_check=lambda c: ca.ClaudeStatus("api_billing", cli="c"))
+        res = ct.delegate({"task": TASK, "kind": "analysis", "provider": "claude"}, config={}, jobs=self.jm,
+                          context=self.ctx, runner=lambda *a: (True, "ok"),
+                          status_check=lambda c: ca.ClaudeStatus("api_billing", cli="c"))
         self.assertIn("billed per token", res)
         self.assertIn("read-only analysis", res)
 

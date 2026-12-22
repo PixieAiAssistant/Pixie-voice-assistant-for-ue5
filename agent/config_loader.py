@@ -153,7 +153,7 @@ DEFAULTS: dict[str, Any] = {
     "telemetry": False,  # reserved: telemetry is not implemented yet and sends nothing
     "onboarding_complete": False,
     # The second, "heavy" agent: Claude Code CLI or an OpenRouter model (claude_agent.py / openrouter_agent.py).
-    "heavy_provider": "claude",         # claude | codex | gemini | openrouter — the home screen switcher
+    "heavy_provider": "opencode",       # claude | codex | gemini | opencode | openrouter — the home screen switcher
     "openrouter_enabled": True,         # used only when an API key and a model are saved
     "openrouter_api_key": "",           # encrypted at rest with DPAPI (see _KEY_FIELDS)
     "openrouter_model": "",             # empty = the user has not chosen a model yet
@@ -184,6 +184,12 @@ DEFAULTS: dict[str, Any] = {
     "gemini_cli_path": "",
     "gemini_model": "",                 # empty = Auto (orchestrator): Gemini CLI picks Pro/Flash per step
     "gemini_reasoning": "",             # "" = model default | low | medium | high
+    # OpenCode (opencode.ai) — one CLI for any provider the user connected in it (cli_brains.py).
+    "opencode_enabled": True,
+    "opencode_auth": "subscription",    # subscription: OPENAI/ANTHROPIC/OPENCODE API keys are hidden from the CLI
+    "opencode_cli_path": "",
+    "opencode_model": "",               # provider/model; empty = OpenCode's own default
+    "opencode_reasoning": "",           # model variant: "" = model default | minimal | low | medium | high | max
     # Content tools (content_tools.py). Google bills image models, so pictures from prompts are opt-in.
     "image_generation_enabled": False,
     "image_model": "",                  # empty = the first available of content_tools.IMAGE_MODELS

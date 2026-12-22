@@ -27,6 +27,7 @@ import cli_setup
 import licensing
 import openrouter_agent
 import openrouter_setup
+import opencode_setup
 import ue_versions
 import ui_theme as theme
 import updates
@@ -759,11 +760,12 @@ class Dashboard(ctk.CTk):
     # The second brain for heavy tasks: Claude Code CLI or OpenRouter (one switcher, one card)
     # ------------------------------------------------------------------
     def _heavy_provider(self) -> str:
-        chosen = str(self.data.get("heavy_provider") or "claude").strip().lower()
-        return chosen if chosen in self._PROVIDER_LABELS else "claude"
+        chosen = str(self.data.get("heavy_provider") or "opencode").strip().lower()
+        return chosen if chosen in self._PROVIDER_LABELS else "opencode"
 
     # Brand names: the same in every language.
-    _PROVIDER_LABELS = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI", "openrouter": "OpenRouter"}
+    _PROVIDER_LABELS = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI", "opencode": "OpenCode",
+                        "openrouter": "OpenRouter"}
 
     def _provider_enabled(self, provider: str) -> bool:
         return bool(self.data.get(f"{provider}_enabled", True))
@@ -781,8 +783,10 @@ class Dashboard(ctk.CTk):
         self.heavy_switch.pack(side="right")
         card = theme.card(outer)
         card.pack(fill="x")
-        # Switcher: which brain takes the heavy tasks (brand names: the same in every language).
-        self.provider_switch = theme.segmented(card, list(self._PROVIDER_LABELS.values()), command=self._on_provider_pick)
+        # Switcher: which brain takes the heavy tasks (brand names: the same in every language). Five names in one
+        # capsule need the small font to fit the card on a 480 px window.
+        self.provider_switch = theme.segmented(card, list(self._PROVIDER_LABELS.values()),
+                                               command=self._on_provider_pick, font=theme.FONT_SMALL)
         self.provider_switch.pack(fill="x", padx=12, pady=(12, 8))
         self.provider_switch.set(self._PROVIDER_LABELS[self._heavy_provider()])
         theme.hairline(card)
@@ -811,6 +815,7 @@ class Dashboard(ctk.CTk):
         self._brain_cfg.pack(fill="x", padx=16, pady=(8, 8))
         self._brain_sig = None
         self._model_picker = None
+        self._oc_model_popup = None
         # Pictures from prompts (generate_image): Google bills image models, so it is the user's explicit choice.
         self._img_line = theme.hairline(card)
         img_row = ctk.CTkFrame(card, fg_color="transparent")
@@ -962,6 +967,19 @@ class Dashboard(ctk.CTk):
                          text_color=theme.COLOR_TEXT_DIM, width=14).place(relx=1.0, x=-12, rely=0.5, anchor="e")
             if model:
                 theme.Tooltip(self._or_model_btn, model)
+        elif provider == "opencode":
+            # OpenCode knows its connected providers itself: the model is a free provider/model reference.
+            oc_model = str(self.data.get(brain_settings.model_key("opencode")) or "").strip()
+            text = self._short_model_name(oc_model) if oc_model else _loc("brain_model_opencode_default", self._lang)
+            self._oc_model_btn = ctk.CTkButton(
+                model_row, text=text, width=menu_w, height=30, corner_radius=10, anchor="w", font=theme.FONT_SMALL,
+                fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER, text_color=theme.COLOR_TEXT,
+                command=self._on_opencode_model_click)
+            self._oc_model_btn.pack(side="right")
+            ctk.CTkLabel(self._oc_model_btn, text="▾", font=theme.FONT_SMALL, fg_color="transparent",
+                         text_color=theme.COLOR_TEXT_DIM, width=14).place(relx=1.0, x=-12, rely=0.5, anchor="e")
+            if oc_model:
+                theme.Tooltip(self._oc_model_btn, oc_model)
         else:
             choices = list(brain_settings.MODEL_OPTIONS.get(provider, []))
             current = str(self.data.get(brain_settings.model_key(provider)) or "").strip()
@@ -1042,6 +1060,40 @@ class Dashboard(ctk.CTk):
         if picker is not None:
             picker.close()
             self._model_picker_closed_at = 0.0     # closed by the app, not by a click: the next click opens it
+        popup = getattr(self, "_oc_model_popup", None)
+        if popup is not None:
+            self._oc_model_popup = None
+            try:
+                popup.close()
+            except Exception:
+                pass
+            self._model_picker_closed_at = 0.0     # closed by the app: the next click opens it again
+
+    # --- OpenCode: the model drop-down on the home card (the same searchable picker as OpenRouter's) ---
+    def _on_opencode_model_click(self):
+        button = getattr(self, "_oc_model_btn", None)
+        if button is None or not button.winfo_exists():
+            return
+        if self._oc_model_popup is not None:
+            self._close_model_picker()
+            return
+        if time.monotonic() - getattr(self, "_model_picker_closed_at", 0.0) < 0.25:
+            return      # this click is the one that just closed the list
+        current = str(self.data.get(brain_settings.model_key("opencode")) or "").strip()
+        cli = cli_brains.find_cli("opencode", self.data) or ""
+        self._oc_model_popup = opencode_setup.OpenCodeModelPopup(
+            button, lang=self._lang, cli=cli, config=dict(self.data), current=current,
+            on_pick=self._on_opencode_model_pick, on_close=self._opencode_model_gone)
+
+    def _opencode_model_gone(self):
+        self._oc_model_popup = None
+        self._model_picker_closed_at = time.monotonic()
+
+    def _on_opencode_model_pick(self, model_id: str):
+        model_id = str(model_id or "").strip()
+        self.data = update_config(opencode_model=model_id)
+        self._oc_model_popup = None
+        self._refresh_heavy(use_cache=True)
 
     def _on_openrouter_model_pick(self, model_id: str):
         model_id = str(model_id or "").strip()
@@ -1210,14 +1262,18 @@ class Dashboard(ctk.CTk):
         self.heavy_lamp.set_state("online" if ready else "offline")
         self._set_heavy_status(_loc(key, self._lang, name=name, sub=sub),
                                theme.COLOR_TEXT if ready else theme.COLOR_TEXT_DIM)
-        action = {"not_installed": ("cli_install_btn", self._on_cli_action),
-                  "not_logged_in": ("cli_login_btn", self._on_cli_action),
-                  "ready": ("cli_open_window_btn", self._on_cli_open_window),
-                  "api_billing": ("cli_open_window_btn", self._on_cli_open_window)}.get(status.code)
+        if provider == "opencode" and status.code in ("ready", "api_billing"):
+            # Like OpenRouter: a connected brain keeps its connection/settings page one click away on the card.
+            action = ("cli_settings_btn", self._on_cli_action)
+        else:
+            action = {"not_installed": ("cli_install_btn", self._on_cli_action),
+                      "not_logged_in": ("cli_login_btn", self._on_cli_action),
+                      "ready": ("cli_open_window_btn", self._on_cli_open_window),
+                      "api_billing": ("cli_open_window_btn", self._on_cli_open_window)}.get(status.code)
         self._layout_heavy_actions((_loc(action[0], self._lang, name=name), action[1]) if action else None)
 
     def _on_cli_action(self):
-        """Opens the "Connect Codex / Gemini CLI" page in this window: install and sign-in live there."""
+        """Opens the connect / settings page of the selected CLI (Codex, Gemini CLI, OpenCode) in this window."""
         self._open_cli_setup(self._heavy_provider())
 
     def _on_cli_open_window(self):

@@ -1,9 +1,10 @@
 """Gemini tools for the second ("heavy") agent and background tasks: claude_delegate, background_tasks.
 
-The user connects one or two "brains" for heavy background work on the Pixie home screen: Claude Code CLI or an
-OpenRouter model. Pixie decides WHAT to delegate (see DELEGATION_PROMPT); this module packages the task, picks the
-zone to lock, starts the background job of the chosen provider and reports its state. All runtime pieces are injected
-(config, job manager, MCP server, project context), so it is unit-testable without Gemini/Unreal.
+The user connects one or two "brains" for heavy background work on the Pixie home screen: Claude Code CLI, Codex
+CLI, Gemini CLI, OpenCode or an OpenRouter model. Pixie decides WHAT to delegate (see DELEGATION_PROMPT); this module
+packages the task, picks the zone to lock, starts the background job of the chosen provider and reports its state.
+All runtime pieces are injected (config, job manager, MCP server, project context), so it is unit-testable without
+Gemini/Unreal.
 """
 
 from __future__ import annotations
@@ -20,15 +21,16 @@ from job_manager import Job, JobManager
 
 # English card title on the home screen (localization uses the same wording in every UI language).
 CARD_TITLE_EN = "Second brain for heavy tasks"
-PROVIDERS = ("claude", "codex", "gemini", "openrouter")
-CLI_PROVIDERS = ("codex", "gemini")   # the same session model as Claude Code (resume by session id)
+PROVIDERS = ("claude", "codex", "gemini", "opencode", "openrouter")
+CLI_PROVIDERS = ("codex", "gemini", "opencode")   # the same session model as Claude Code (resume by session id)
 SESSION_PROVIDERS = ("claude",) + CLI_PROVIDERS
 
 DELEGATION_PROMPT = """
 🤝 SECOND BRAIN FOR HEAVY TASKS — INCLUDING WINDOWS WORK (tool `claude_delegate`, status in `background_tasks`):
 The user can connect a second brain on the Pixie home screen: Claude Code CLI (their Claude subscription), Codex CLI
-(their ChatGPT subscription), Gemini CLI (their Google account) or OpenRouter (any tool-capable model: DeepSeek, Qwen,
-Claude, GPT … paid per use). Either way it is a strong agent
+(their ChatGPT subscription), Gemini CLI (their Google account), OpenCode (its own connected providers — any model:
+ChatGPT, Claude, Google, OpenRouter keys …) or OpenRouter (any tool-capable model: DeepSeek, Qwen, Claude, GPT … paid
+per use). Either way it is a strong agent
 that works in the background while you keep talking. It works across the WHOLE Windows PC like a desktop IDE agent:
 files anywhere on the PC, cmd/PowerShell, installed programs, windows, typing/pressing keys, processes and
 screenshots — and the Unreal Editor and project too.
@@ -46,8 +48,8 @@ DELEGATE to the second brain as soon as the request is beyond that:
   button/door/pickup with logic, a game mechanic), or any Unreal task your own tools FAILED at once (❌ or ⚠️ after
   you fixed the arguments from the error) or that your tools cannot do at all. The goal is that the user's request
   is done the FIRST time: do not try the same failing thing a third time and do not give up with "I can't".
-If the user explicitly asks for Claude, Codex/ChatGPT/OpenAI, Gemini CLI, OpenRouter or a specific model (e.g. DeepSeek),
-delegate with that `provider`. The second brain can also MAKE assets: 3D models (in Blender), custom textures, sounds and
+If the user explicitly asks for Claude, Codex/ChatGPT/OpenAI, Gemini CLI, OpenCode, OpenRouter or a specific model
+(e.g. DeepSeek), delegate with that `provider`. The second brain can also MAKE assets: 3D models (in Blender), custom textures, sounds and
 images — delegate "сделай модель бочки / набор текстур для замка / звуки для уровня" when it is more than one quick
 generate_texture / generate_sound call.
 WHEN TO ASK: an UNREAL task the user asked you to do (their project, level, Blueprints, materials, C++) is delegated
@@ -57,9 +59,9 @@ it, then call claude_delegate. ASK FIRST (one short sentence, call only after a 
 not explicitly ask for. (A "no" means: do it yourself or explain what is possible.) If the second brain is not
 connected, say what failed and offer to connect it on the home screen.
 How to delegate well:
-- `provider`: claude | codex | gemini | openrouter | auto. `auto` (or leaving it out) uses whichever brain the user selected on the
-  Pixie home screen. Use `openrouter` when the user asks for DeepSeek/OpenRouter, or when Claude is not connected but
-  OpenRouter is.
+- `provider`: claude | codex | gemini | opencode | openrouter | auto. `auto` (or leaving it out) uses whichever brain the user selected on the
+  Pixie home screen. Use `openrouter` when the user asks for DeepSeek/OpenRouter, `opencode` when the user asks for
+  OpenCode, or when Claude is not connected but OpenRouter is.
 - `task`: a complete, self-contained brief IN ENGLISH: goal, exact files/classes/assets or Windows paths (from your
   tools and the WINDOWS SYSTEM section), constraints, and what "done" means. The second brain cannot see this
   conversation — include everything it needs.
@@ -113,8 +115,19 @@ def brain_status_line(config: dict | None) -> str:
             reasons.append("OpenRouter has no API key")
     else:
         reasons.append("OpenRouter is turned off")
-    if claude_ok or or_ok:
-        which = " and ".join(n for n, on in (("Claude", claude_ok), ("OpenRouter", or_ok)) if on)
+    oc_ok = bool(cfg.get("opencode_enabled", True))
+    if oc_ok:
+        try:
+            import cli_brains
+            oc_ok = bool(cli_brains.find_cli("opencode", cfg))
+        except Exception:
+            oc_ok = False
+        if not oc_ok:
+            reasons.append("OpenCode is not installed")
+    else:
+        reasons.append("OpenCode is turned off")
+    if claude_ok or or_ok or oc_ok:
+        which = " and ".join(n for n, on in (("Claude", claude_ok), ("OpenRouter", or_ok), ("OpenCode", oc_ok)) if on)
         return f"SECOND BRAIN RIGHT NOW: set up ({which}); claude_delegate's result says whether the task started."
     return ("SECOND BRAIN RIGHT NOW: NOT CONNECTED (" + "; ".join(reasons) + "). Do not call claude_delegate and never "
             "say that something runs 'in the background' or that you handed it over. When the user asks for Claude, "
@@ -187,11 +200,12 @@ def provider_for(args: dict, config: dict) -> str:
     """claude | openrouter: an explicit `provider` wins, else the provider selected on the home screen."""
     raw = str((args or {}).get("provider") or "").strip().lower()
     raw = {"openai": "codex", "chatgpt": "codex", "gpt": "codex", "gemini_cli": "gemini", "google": "gemini",
-           "claude_code": "claude", "anthropic": "claude"}.get(raw, raw)
+           "claude_code": "claude", "anthropic": "claude", "open_code": "opencode",
+           "opencode_cli": "opencode"}.get(raw, raw)
     if raw in PROVIDERS:
         return raw
-    chosen = str((config or {}).get("heavy_provider") or "claude").strip().lower()
-    return chosen if chosen in PROVIDERS else "claude"
+    chosen = str((config or {}).get("heavy_provider") or "opencode").strip().lower()
+    return chosen if chosen in PROVIDERS else "opencode"
 
 
 def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[], dict],
@@ -511,7 +525,7 @@ def build_declarations(types: Any) -> list:
         F(
             name="claude_delegate",
             description=(
-                "Hand a HEAVY task to the user's second brain: Claude Code, Codex (ChatGPT), Gemini CLI or an "
+                "Hand a HEAVY task to the user's second brain: Claude Code, Codex (ChatGPT), Gemini CLI, OpenCode or an "
                 "OpenRouter model. It works across the whole Windows PC like a desktop IDE agent (files, cmd/PowerShell, programs, "
                 "windows, processes, screenshots) and in the Unreal project. Runs in the background; you keep talking. "
                 "Pixie locks the given zone for the task. Returns at once; the result arrives later as a "
@@ -525,8 +539,9 @@ def build_declarations(types: Any) -> list:
                 "kind": S(type="STRING", format="enum", enum=["cpp", "blueprint", "debug", "refactor", "build", "analysis",
                                                                  "windows", "system"],
                           description="windows/system = whole-PC Windows work (PowerShell scripts, installs, bulk files, programs); no Unreal zone is locked"),
-                "provider": S(type="STRING", format="enum", enum=["auto", "claude", "codex", "gemini", "openrouter"],
-                              description="auto = the brain selected on the Pixie home screen; claude = Claude Code; codex = OpenAI Codex (ChatGPT); gemini = Gemini CLI; openrouter for DeepSeek/OpenRouter requests"),
+                "provider": S(type="STRING", format="enum", enum=["auto", "claude", "codex", "gemini", "opencode",
+                                                                   "openrouter"],
+                              description="auto = the brain selected on the Pixie home screen; claude = Claude Code; codex = OpenAI Codex (ChatGPT); gemini = Gemini CLI; opencode = OpenCode; openrouter for DeepSeek/OpenRouter requests"),
                 "title": S(type="STRING", description="3-6 word title for the panel and announcements"),
             }, required=["task"]),
         ),

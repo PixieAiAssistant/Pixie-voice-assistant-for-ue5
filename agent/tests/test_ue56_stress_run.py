@@ -296,14 +296,23 @@ class UndoRepeatTest(unittest.TestCase):
 
 class BrainStatusTest(unittest.TestCase):
     def test_both_off(self):
-        line = claude_tools.brain_status_line({"claude_enabled": False, "openrouter_enabled": False})
+        line = claude_tools.brain_status_line({"claude_enabled": False, "openrouter_enabled": False,
+                                               "opencode_enabled": False})
         self.assertIn("NOT CONNECTED", line)
         self.assertIn("Do not call claude_delegate", line)
 
     def test_claude_installed(self):
         with mock.patch.object(claude_tools.claude_agent, "find_cli", return_value="C:/claude.exe"):
-            line = claude_tools.brain_status_line({"claude_enabled": True, "openrouter_enabled": False})
+            line = claude_tools.brain_status_line({"claude_enabled": True, "openrouter_enabled": False,
+                                                   "opencode_enabled": False})
         self.assertIn("set up (Claude)", line)
+
+    def test_opencode_installed_is_named_in_the_status(self):
+        import cli_brains
+        with mock.patch.object(cli_brains, "find_cli", return_value="C:/opencode.exe"):
+            line = claude_tools.brain_status_line({"claude_enabled": False, "openrouter_enabled": False,
+                                                   "opencode_enabled": True})
+        self.assertIn("set up (OpenCode)", line)
 
 
 class AssetLedgerTest(unittest.TestCase):

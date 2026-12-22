@@ -1,4 +1,4 @@
-"""brain_console.py: the window of the second ("heavy") brain — Claude Code or an OpenRouter model.
+"""brain_console.py: the window of the second ("heavy") brain — Claude Code, Codex, Gemini CLI, OpenCode or OpenRouter.
 
 Opened from the floating panel (the sparkle button, Ctrl+Alt+B) while Pixie runs. In the spirit of the
 Claude Code desktop app:
@@ -271,7 +271,7 @@ class ProviderStatus:
     """What the second brain is and whether it is usable: one cached answer, refreshed every minute."""
 
     def __init__(self) -> None:
-        self.provider = "claude"
+        self.provider = "opencode"
         self.ready = False
         self.label = ""             # "Claude Code" | "OpenRouter · deepseek/…"
         self.detail = ""
@@ -288,8 +288,8 @@ class ProviderStatus:
         try:
             from config_loader import load_config
             cfg = load_config()
-            provider = str(cfg.get("heavy_provider") or "claude").lower()
-            if provider in ("codex", "gemini"):
+            provider = str(cfg.get("heavy_provider") or "opencode").lower()
+            if provider in ("codex", "gemini", "opencode"):
                 import cli_brains
                 st = cli_brains.check_status(provider, cfg)
                 model = str(cfg.get(f"{provider}_model") or "")
@@ -307,7 +307,7 @@ class ProviderStatus:
                 model = str(cfg.get("claude_model") or "")
                 self.label = "Claude Code" + (f" · {model}" if model else "")
                 self.ready, self.detail = st.ready, st.code
-            self.provider = provider if provider in ("openrouter", "codex", "gemini") else "claude"
+            self.provider = provider if provider in ("openrouter", "codex", "gemini", "opencode") else "opencode"
         except Exception as exc:
             logger.debug("brain status: %s", exc)
             self.ready, self.detail = False, "error"
@@ -919,8 +919,8 @@ class BrainConsole:
         if job is not None and job.kind in brain_settings.PROVIDERS:
             return job.kind
         cfg = self._brain_config()
-        provider = str(cfg.get("heavy_provider") or status.provider or "claude").strip().lower()
-        return provider if provider in brain_settings.PROVIDERS else "claude"
+        provider = str(cfg.get("heavy_provider") or status.provider or "opencode").strip().lower()
+        return provider if provider in brain_settings.PROVIDERS else "opencode"
 
     def _reasoning_chip_text(self, provider: str | None = None) -> str:
         provider = provider or self._current_provider()
@@ -939,6 +939,9 @@ class BrainConsole:
         if provider == "codex":
             model = str(cfg.get("codex_model") or "").strip()
             return "Codex" + (f" · {model}" if model else "")
+        if provider == "opencode":
+            model = str(cfg.get("opencode_model") or "").strip()
+            return "OpenCode" + (f" · {model}" if model else "")
         model = str(cfg.get("openrouter_model") or "").strip()
         if not model and status.provider == "openrouter":
             model = str(status.label or "").replace("OpenRouter", "").strip(" ·")
@@ -1222,7 +1225,8 @@ class BrainConsole:
             title = self._fit(job.title, self.f_body, max(px(60), self.side_w - px(84)))
             t1 = tk.Label(texts, text=title, bg=bg, fg=TEXT if selected else "#cfcfd6", font=self.f_body, anchor="w")
             t1.pack(fill="x")
-            who = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini CLI"}.get(job.kind, "OpenRouter")
+            who = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini CLI",
+                   "opencode": "OpenCode"}.get(job.kind, "OpenRouter")
             sub = f"#{job.id} · {who} · " + (_t("brain_state_" + state_key) if job.active else
                                               _ago(job.finished or job.created))
             t2 = tk.Label(texts, text=sub, bg=bg, fg=TEXT_FAINT, font=self.f_small, anchor="w")

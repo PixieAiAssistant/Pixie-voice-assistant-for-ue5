@@ -499,7 +499,7 @@ class CliBrainsTest(unittest.TestCase):
         opened = []
         with mock.patch.object(cli_brains, "find_npm", return_value="C:/node/npm.cmd"):
             self.assertEqual(cli_brains.install("gemini", popen=lambda cmd, **k: opened.append(cmd)), "")
-        self.assertIn("@google/gemini-cli", opened[0][-1])
+        self.assertIn("@google/gemini-cli", str(opened[0]))
 
 
 class DelegationProvidersTest(unittest.TestCase):
@@ -514,7 +514,7 @@ class DelegationProvidersTest(unittest.TestCase):
         self.assertEqual(ct.provider_for({"provider": "chatgpt"}, {}), "codex")
         self.assertEqual(ct.provider_for({"provider": "gemini"}, {}), "gemini")
         self.assertEqual(ct.provider_for({}, {"heavy_provider": "codex"}), "codex")
-        self.assertEqual(ct.provider_for({}, {"heavy_provider": "nonsense"}), "claude")
+        self.assertEqual(ct.provider_for({}, {"heavy_provider": "nonsense"}), "opencode")
 
     def test_codex_task_runs_and_reports(self):
         ready = cli_brains.CliStatus("ready", cli="codex.cmd", provider="codex")

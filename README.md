@@ -37,7 +37,7 @@ You say *"put a point light above the table and make it warmer"*, and Pixie does
 | 🖥 **Windows helper** | Opens installed apps and websites, switches windows, types text into the right window, presses shortcuts, manages files, runs safe terminal commands. |
 | 👁 **Screen vision** | Pixie sees the desktop through a steady stream: **one frame of the primary screen every 3 seconds** (a few seconds behind, well under the API's 1 FPS video cap, cheap at `MEDIA_RESOLUTION_LOW`). She uses it to understand what is on the screen; there is no mouse control — actions go through the tools (apps, windows, typing, keys, files, terminal, Unreal). |
 | 📄 **Knows your game** | Attach your design document (PDF, TXT or Markdown). Pixie reads it and searches it when needed. |
-| 🤝 **Second brain for heavy tasks** (optional) | Connect **Claude Code** (your Claude Pro/Max subscription), **Codex** (your ChatGPT plan), **Gemini CLI** (your Google account) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more, pay per use) and hand off C++, refactoring, debugging, builds, game assets and complex Windows work. It works across the whole Windows PC like a desktop IDE agent — files, PowerShell, programs, windows, processes — not only in Unreal, while you keep talking to Pixie. |
+| 🤝 **Second brain for heavy tasks** (optional) | Connect **Claude Code** (your Claude Pro/Max subscription), **Codex** (your ChatGPT plan), **Gemini CLI** (your Google account), **OpenCode** (one CLI for the providers you connected in it: ChatGPT, Claude, Google, OpenRouter keys …) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more, pay per use) and hand off C++, refactoring, debugging, builds, game assets and complex Windows work. It works across the whole Windows PC like a desktop IDE agent — files, PowerShell, programs, windows, processes — not only in Unreal, while you keep talking to Pixie. |
 | 🎨 **Game assets, free** | Seamless textures with normal and roughness maps, game sounds, 3D models from your own Blender — made and imported into the project (`ue_import`) with no keys and no fees. Pictures from Google image models are an opt-in extra. |
 | 🧩 **UE 5.9 Unreal MCP** | On 5.9 Pixie turns on the engine's own MCP server by itself and the second brain reaches its toolsets: UMG, Niagara, Sequencer, PCG, MetaSound, StateTree and more. |
 | 🌍 **8 languages** | English, Русский, Українська, Español, 中文, हिन्दी, Français, Deutsch. |
@@ -60,9 +60,12 @@ A small always-on-top panel shows what Pixie is doing without getting in your wa
 ## The second brain
 
 Heavy work — C++, debugging, refactoring, builds, complex Windows tasks — goes to a heavy model while you keep talking to Pixie:
-**Claude Code** (your Claude Pro/Max subscription), **Codex** (your ChatGPT plan), **Gemini CLI** (your Google account)
-or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more). Codex and Gemini CLI install and sign in from the
-home screen; Pixie hides API keys from them so they run on the subscription. All of them reach the running editor through Pixie's own tools, with the same undo history, and Pixie hands over work that is
+**OpenCode** (the default: connects the model providers itself — ChatGPT, Claude, Google, OpenCode, API keys, and its
+model list is picked from OpenCode's own catalog), **Claude Code** (your Claude Pro/Max subscription), **Codex** (your
+ChatGPT plan), **Gemini CLI** (your Google account) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and
+more). Codex and Gemini CLI install and sign in from the
+home screen; OpenCode is installed the same way and its official sign-in link is shown right on the page (no console), and Pixie runs OpenCode's native `opencode.exe` (the npm `.cmd` shim is only a fallback), and Pixie hides API keys
+from them so they run on the subscription. All of them reach the running editor through Pixie's own tools, with the same undo history, and Pixie hands over work that is
 beyond her own quick tools even when it is about Windows itself: PowerShell scripts, installing or configuring software,
 bulk file work, programs, windows, processes and screenshots across the whole PC. System folders and whole drives stay
 protected.
@@ -127,13 +130,13 @@ You don't need to edit any files. Everything is saved from the app, and you can 
 | Voice conversation over Gemini Live, 8 languages | ✅ | ✅ |
 | Windows helper (windows, apps, keys, text, files, terminal) | ✅ | ✅ |
 | Floating panel, hotkeys, audio devices, design document search | ✅ | ✅ |
-| Second brain for C++ and heavy tasks: Claude Code, Codex, Gemini CLI (your subscriptions) or OpenRouter (your key, per use) | ✅ | ✅ |
+| Second brain for C++ and heavy tasks: Claude Code, Codex, Gemini CLI, OpenCode (your subscriptions) or OpenRouter (your key, per use) | ✅ | ✅ |
 | Free procedural textures and sounds, Blender models | ✅ | ✅ |
 | Importing assets into the project (`ue_import`), Unreal MCP on 5.9 | | ✅ |
 | Unreal Engine 5.5 – 5.9: actors, levels, Blueprint graphs, materials, Enhanced Input, camera, console, recipes | | ✅ |
 | Undo for editor changes | | ✅ |
 
-Every Unreal Engine tool (`ue_*`) is license-gated: the Free tier does not touch the editor at all. No brain is billed through Pixie — Claude Code, Codex and Gemini CLI use your own subscriptions, OpenRouter tasks are paid from your own OpenRouter balance, and all of them are optional.
+Every Unreal Engine tool (`ue_*`) is license-gated: the Free tier does not touch the editor at all. No brain is billed through Pixie — Claude Code, Codex, Gemini CLI and OpenCode use your own accounts, OpenRouter tasks are paid from your own OpenRouter balance, and all of them are optional.
 
 Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Paste the key in **Settings → Pixie Pro license** and press **Activate**. The key is bound to your PC. Activation needs the internet once; after that the licence is verified locally and the daily online check is best-effort (it does not block offline work).
 
@@ -359,7 +362,7 @@ Older releases: [CHANGELOG.md](CHANGELOG.md).
 | Engine versions and the on-PC plugin build | `agent/ue_versions/`, `agent/ue_versions.py`, `agent/plugin_builder.py` |
 | Blueprints, materials, input | `agent/ue_blueprint_tools.py`, `agent/ue_material_tools.py`, `agent/ue_input_tools.py` |
 | Blueprint templates | `agent/ue_bp_templates.py` |
-| Second brain (Claude Code / Codex / Gemini CLI / OpenRouter) and background tasks | `agent/claude_agent.py`, `agent/claude_setup.py`, `agent/cli_brains.py`, `agent/openrouter_agent.py`, `agent/openrouter_setup.py`, `agent/claude_tools.py`, `agent/job_manager.py`, `agent/resource_locks.py` |
+| Second brain (Claude Code / Codex / Gemini CLI / OpenCode / OpenRouter) and background tasks | `agent/claude_agent.py`, `agent/claude_setup.py`, `agent/cli_brains.py`, `agent/cli_setup.py`, `agent/opencode_setup.py`, `agent/openrouter_agent.py`, `agent/openrouter_setup.py`, `agent/claude_tools.py`, `agent/brain_settings.py`, `agent/job_manager.py`, `agent/resource_locks.py` |
 | Content: textures, sounds, Blender, Google images, `ue_import` | `agent/content_tools.py` |
 | UE 5.9 Unreal MCP (auto-start, proxy) | `agent/unreal_mcp.py` |
 | Windows helper | `agent/win_apps.py`, `agent/win_system.py`, `agent/win_display.py`, `agent/vision_stream.py` |

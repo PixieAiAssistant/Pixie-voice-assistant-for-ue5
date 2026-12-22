@@ -91,7 +91,7 @@ class ConfigTest(unittest.TestCase):
 
     def test_defaults(self):
         cfg = cl.load_config()
-        self.assertEqual(cfg["heavy_provider"], "claude")
+        self.assertEqual(cfg["heavy_provider"], "opencode")
         self.assertTrue(cfg["openrouter_enabled"])
         self.assertEqual(cfg["openrouter_model"], "")
         self.assertEqual(cfg["openrouter_max_cost_usd"], 0.5)
@@ -558,7 +558,7 @@ class DelegateTest(unittest.TestCase):
         self.assertEqual(claude_tools.provider_for({}, {"heavy_provider": "openrouter"}), "openrouter")
         self.assertEqual(claude_tools.provider_for({"provider": "auto"}, {"heavy_provider": "openrouter"}),
                          "openrouter")
-        self.assertEqual(claude_tools.provider_for({}, {}), "claude")
+        self.assertEqual(claude_tools.provider_for({}, {}), "opencode")
 
     def test_config_provider_picks_openrouter_runner(self):
         seen = {}
