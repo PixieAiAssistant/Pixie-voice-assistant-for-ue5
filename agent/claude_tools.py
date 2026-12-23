@@ -52,6 +52,11 @@ If the user explicitly asks for Claude, Codex/ChatGPT/OpenAI, Gemini CLI, OpenCo
 (e.g. DeepSeek), delegate with that `provider`. The second brain can also MAKE assets: 3D models (in Blender), custom textures, sounds and
 images — delegate "сделай модель бочки / набор текстур для замка / звуки для уровня" when it is more than one quick
 generate_texture / generate_sound call.
+ANYTHING YOU CANNOT DO YOURSELF GOES TO THE SECOND BRAIN — in every area, Unreal, Windows, files, content, research on
+the PC: you have no tool for it, your tool cannot express it, it failed twice, or the user says the result is not right
+(«не похоже», «не то», «опять не работает»). «Не могу», «не умею», «без модели не обойтись», «сделай вручную» are never
+your last words while a second brain is connected: call claude_delegate in the SAME reply. The only exceptions: a safety
+block, a missing licence, a locked zone, or information only the user has — never use the second brain to get around those.
 WHEN TO ASK: an UNREAL task the user asked you to do (their project, level, Blueprints, materials, C++) is delegated
 right away without asking: say in one sentence that you hand it to the second brain because your tools could not do
 it, then call claude_delegate. ASK FIRST (one short sentence, call only after a yes) for Windows/system changes
@@ -64,7 +69,10 @@ How to delegate well:
   OpenCode, or when Claude is not connected but OpenRouter is.
 - `task`: a complete, self-contained brief IN ENGLISH: goal, exact files/classes/assets or Windows paths (from your
   tools and the WINDOWS SYSTEM section), constraints, and what "done" means. The second brain cannot see this
-  conversation — include everything it needs.
+  conversation — include everything it needs. Pass on EVERY detail of the wish, also from earlier phrases: the place
+  («перед холодильником» → next to actor Fridge_Body, on the floor), size, colour, style. A model for the level is done
+  when it STANDS IN THE LEVEL at that place, not when it lies in a Content folder; name your own failed attempt (its
+  actor label) so that it is removed.
 - `files` / `assets`: the zone it may change (folders are fine, e.g. Source/MyGame or C:\\Users\\<user>\\Documents\\Proj).
   Pixie locks it, so you cannot edit it either while the task runs. For a system-wide task with no single zone leave
   `files` empty.
@@ -212,6 +220,24 @@ def provider_for(args: dict, config: dict) -> str:
     return chosen if chosen in PROVIDERS else "opencode"
 
 
+def _stand_in(provider: str, args: dict, config: dict):
+    """(provider, status) of another connected brain when the selected one cannot work now, else None. Only the user's
+    subscriptions: a brain that bills per use is never started without being asked for."""
+    asked = str(args.get("provider") or "auto").strip().lower()
+    if asked != "auto" and provider != provider_for({}, config):
+        return None                     # the user named this very brain
+    for other in SESSION_PROVIDERS:
+        if other == provider:
+            continue
+        try:
+            status, _problem = _status(other, config)
+        except Exception:
+            continue
+        if status.code == "ready":
+            return other, status
+    return None
+
+
 def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[], dict],
              mcp=None, runner=None, status_check=None, openrouter_status_check=None) -> str:
     """claude_delegate: starts a background task on the chosen second brain. Injectables are for tests."""
@@ -223,6 +249,14 @@ def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[]
     check = openrouter_status_check if provider == "openrouter" else status_check
     started = start_task(provider, task, args, config=config, jobs=jobs, context=context, mcp=mcp,
                          runner=runner, status_check=check)
+    note = ""
+    if isinstance(started, str) and check is None and "Could not start" not in started:
+        other = _stand_in(provider, args, config)
+        if other is not None:
+            note = (f"({cli_brains.LABELS.get(provider, {'claude': 'Claude', 'openrouter': 'OpenRouter'}.get(provider, provider))}"
+                    " is not connected, so another connected brain took the task: tell the user which one.) ")
+            provider = other[0]
+            started = start_task(provider, task, args, config=config, jobs=jobs, context=context, mcp=mcp, runner=runner)
     if isinstance(started, str):
         return started
     job, status = started
@@ -250,11 +284,12 @@ def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[]
     billing = (f" (billed per token: {label} is signed in with an API key)" if status.code == "api_billing" else "")
     if job.state == "queued":
         wait = job.progress[-1] if job.progress else f"another {label} task is running"
-        return (f"✅ Queued for {label} as background task #{job.id} \"{title}\" — it starts by itself ({wait}). "
+        return (f"✅ {note}Queued for {label} as background task #{job.id} \"{title}\" — it starts by itself ({wait}). "
                 f"Zone: {zone_text}.{billing} Tell the user briefly; do not wait or poll.")
-    return (f"✅ {label} started background task #{job.id} \"{title}\". Locked zone: {zone_text}.{billing} "
+    return (f"✅ {note}{label} started background task #{job.id} \"{title}\". Locked zone: {zone_text}.{billing} "
             f"Tell the user in one sentence that {label} is working on it in the background and they can keep working "
-            "with you; you will announce the result. Do not wait or poll.")
+            "with you; you will announce the result. NOTHING is made yet: do not say it is ready or added. Do not wait "
+            "or poll.")
 
 
 def _status(provider: str, config: dict, status_check=None):
@@ -335,6 +370,8 @@ def start_task(provider: str, task: str, args: dict, *, config: dict, jobs: JobM
     ctx["zone"] = [resource_locks._pretty(z) for z in zone]
     if args.get("done_when"):
         ctx["acceptance"] = args["done_when"]
+    if direct:
+        ctx.pop("user_words", None)      # the user typed the task here: nothing was lost on the way
     prompt = claude_agent.build_prompt(task, ctx)
     title = str(args.get("title") or "").strip() or _title(task)
     run_cfg = dict(config)

@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "1.9.8"
+APP_VERSION = "1.9.9"
 
 
 # =========================================================================
@@ -680,7 +680,7 @@ def _note_transcripts(content, log: "_TranscriptLog") -> None:
         heard = getattr(content, "input_transcription", None)
         if heard is not None and getattr(heard, "text", None):
             REPLY.transcript(heard.text)
-            PROMISE_WATCH.user_spoke()
+            PROMISE_WATCH.user_spoke(heard.text)
             log.add("user", heard.text)
             pixie_chat.note_user(heard.text)        # the chat window shows the voice conversation too
         said = getattr(content, "output_transcription", None)
@@ -2467,6 +2467,7 @@ def _claude_context() -> dict:
         "downloads_dir": win.get("downloads", ""),
         "documents_dir": win.get("documents", ""),
         "reply_language": _reply_language_label(),
+        "user_words": PROMISE_WATCH.recent_user_words(),
     }
 
 
@@ -2678,7 +2679,7 @@ async def typed_chat_sender(session, stop_event):
             for i, text in enumerate(items):
                 try:
                     REPLY.typed()               # a typed message is a new request (undo group, action guard)
-                    PROMISE_WATCH.user_spoke()
+                    PROMISE_WATCH.user_spoke(text, typed=True)
                     await session.send_client_content(
                         turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
                     logger.info("Typed chat message sent: %s", text[:300])
@@ -2879,6 +2880,11 @@ def _build_system_instruction() -> str:
         "   - If an asset does not exist (no tree/lamp model, no green material in the project) — do NOT refuse the wish: build\n"
         "     it from the basic shapes (cube, cylinder, sphere, cone, plane) or create the material yourself\n"
         "     (ue_material_create + ue_material_edit) unless the user asked for a specific asset.\n"
+        "   - IT MUST BE RECOGNISABLE: one cylinder is not a banana. A thing with its own shape (food, animal, person, car,\n"
+        "     plant, tool) is either several parts that together look like it (a banana 'из простых фигур' = 4-6 short\n"
+        "     cylinders along an arc + dark tips), or, when you cannot build that in a few calls or the user wants a real\n"
+        "     model, `claude_delegate` at once. Never call a bare cube/cylinder/sphere 'готовый банан', and when the user\n"
+        "     says 'не похоже', do not resize or recolour the same primitive: delegate.\n"
         "   - A LIST IS NOT A CHECK: to say 'ничего не висит и не провалилось' call ue_get_actor_info for the actors you\n"
         "     built and read bottom_z / gap_to_surface / floating_above_surface / sunk_into_surface — ue_list_actors alone\n"
         "     proves nothing (do not report a geometry check you did not run).\n"
@@ -2944,7 +2950,7 @@ def _build_system_instruction() -> str:
         "     remove its node first (ue_delete_asset refuses an asset a Blueprint uses).\n"
         "   - TIME AND DATE are never guessed: call current_time and say its answer.\n"
         "   - MISSING THING THE USER NAMED (a sphere, a room, a door): do not refuse — create it from basic shapes\n"
-        "     (ue_spawn_actor sphere/cube/...) and continue the wish.\n"
+        "     (ue_spawn_actor sphere/cube/...) and continue the wish; if basic shapes cannot look like it → `claude_delegate`.\n"
         "   - A STRUCTURE NEEDS REAL SIZE: one default 100 cm cube is not a bridge, corridor or road — scale it\n"
         "     (ue_set_property RelativeScale3D) or place several parts, and read the echoed scale / bottom_z.\n"
         "   - A TRUNCATED LIST IS NOT THE WHOLE LEVEL: when ue_list_actors says 'only the first 40 are listed', call it\n"
@@ -3523,7 +3529,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         pixie_chat.end_turn()
                         _nudge = PROMISE_WATCH.turn_complete()
                         if _nudge:
-                            logger.info("Promise without action: nudging the model")
+                            logger.info("Nudging the model (promise without action, or stuck): %s", _nudge[:200])
                             asyncio.create_task(session.send_client_content(
                                 turns=types.Content(role="user", parts=[types.Part(text=_nudge)]), turn_complete=True))
 
@@ -3585,7 +3591,8 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                                 pixie_memory.record_tool(call.name, dict(call.args or {}), result)
                             except Exception:
                                 pass
-                            result = str(result) + REPLY.failure_reminder(call.name)
+                            result = (str(result) + REPLY.failure_reminder(call.name)
+                                      + PROMISE_WATCH.tool_result(call.name, str(result)))
                             print(f"[Result]: {result}\n")
                             logger.info("Tool %s result: %s", call.name, result)
 

@@ -57,7 +57,8 @@ class RouterTest(unittest.TestCase):
         self.jobs.shutdown()
 
     def test_unknown_tool(self):
-        self.assertEqual(run(self.r.dispatch("nope", {})), "Unknown tool: nope")
+        self.assertIn("claude_delegate", run(self.r.dispatch("nope", {})))
+        self.assertEqual(run(self.r.dispatch("nope", {}, owner="claude:1")), "Unknown tool: nope")
 
     def test_runs_and_journals(self):
         res = run(self.r.dispatch("ue_spawn_actor", {"x": 1}))

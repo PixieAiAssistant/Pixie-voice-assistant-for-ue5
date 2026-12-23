@@ -217,7 +217,10 @@ class ToolRouter:
         args = dict(args or {})
         handler = self._handlers.get(name)
         if handler is None:
-            return f"Unknown tool: {name}"
+            if owner != PIXIE:
+                return f"Unknown tool: {name}"
+            return (f"Unknown tool: {name}. You have no such tool: use another one, or hand the wish to the second brain with "
+                    "claude_delegate.")
         if self._owner_gone(owner):
             return f"❌ Refused: background task {owner} has already finished; this late call was not run."
         dup = self._duplicate(owner, name, args)

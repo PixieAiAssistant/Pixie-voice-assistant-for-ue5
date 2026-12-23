@@ -684,50 +684,122 @@ def generate_image(prompt: str, name: str = "", aspect: str = "1:1", seamless: b
 
 
 # ================================================================================================ Blender
+def _blender_from_registry() -> list[Path]:
+    """Where Windows says Blender is: the program that opens .blend files and the list of installed programs.
+    Blender 5 registers itself as "blender.5.3" (older ones as "blendfile"), and it may be installed anywhere, also
+    straight into D:\\ — a user with it there was told that Blender is not on the PC."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    found: list[Path] = []
+
+    def value(root, key: str, name: str = "") -> str:
+        try:
+            with winreg.OpenKey(root, key) as k:
+                return str(winreg.QueryValueEx(k, name)[0] or "")
+        except OSError:
+            return ""
+
+    def subkeys(root, key: str) -> list[str]:
+        names: list[str] = []
+        try:
+            with winreg.OpenKey(root, key) as k:
+                while True:
+                    names.append(winreg.EnumKey(k, len(names)))
+        except OSError:
+            return names
+
+    hives = (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)
+    for hive in hives:
+        for prog in (value(hive, r"SOFTWARE\Classes\.blend"), "blendfile"):
+            command = value(hive, rf"SOFTWARE\Classes\{prog}\shell\open\command") if prog else ""
+            match = re.match(r'\s*"([^"]+\.exe)"|\s*(\S+\.exe)', command, re.IGNORECASE)
+            if match:
+                found.append(Path(match.group(1) or match.group(2)).with_name("blender.exe"))
+    for hive in hives:
+        for base in (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                     r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"):
+            for name in subkeys(hive, base):
+                if value(hive, rf"{base}\{name}", "DisplayName").lower().startswith("blender"):
+                    folder = value(hive, rf"{base}\{name}", "InstallLocation").strip('" ')
+                    if folder:
+                        found.append(Path(folder) / "blender.exe")
+    return found
+
+
+def _blender_from_folders() -> list[Path]:
+    """The usual folders, newest version first: Program Files, Steam, and an unpacked .zip on any local drive, on the
+    Desktop or in Downloads."""
+    def newest(folder: Path, pattern: str) -> list[Path]:
+        def version(p: Path):
+            return [int(n) for n in re.findall(r"\d+", p.parent.name)]
+        try:
+            return sorted(folder.glob(pattern), key=version, reverse=True)
+        except OSError:
+            return []
+
+    candidates: list[Path] = []
+    for root in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", "")):
+        if root:
+            candidates += newest(Path(root) / "Blender Foundation", "Blender*/blender.exe")
+    steam_roots = [Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam"]
+    drives = _local_drives()
+    for drive in drives:
+        steam_roots += [drive / "SteamLibrary", drive / "Steam"]
+    candidates += [s / "steamapps" / "common" / "Blender" / "blender.exe" for s in steam_roots]
+    for drive in drives:
+        candidates.append(drive / "blender.exe")
+        candidates += newest(drive, "[Bb]lender*/blender.exe") + newest(drive, "[Bb]lender*/*/blender.exe")
+        for folder in ("Program Files", "Programs", "Apps", "Games"):
+            candidates += newest(drive / folder, "[Bb]lender*/blender.exe")
+    for folder in ("Desktop", "Downloads"):
+        candidates += newest(Path.home() / folder, "[Bb]lender*/blender.exe")
+    return candidates
+
+
+def _local_drives() -> list[Path]:
+    """Fixed disks only: a missing network drive or an empty card reader would hang the search."""
+    drives = []
+    try:
+        import ctypes
+        for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+            if ctypes.windll.kernel32.GetDriveTypeW(f"{letter}:\\") == 3:      # DRIVE_FIXED
+                drives.append(Path(f"{letter}:/"))
+    except Exception:
+        pass
+    return drives
+
+
+BLENDER_MISSING = ("Blender was not found on this PC (looked at the .blend file type, the installed programs, PATH, Program "
+                   "Files, Steam and the usual folders on every local disk). If the user says it IS installed, find "
+                   "blender.exe yourself and write its full path into \"blender_path\" in Pixie's config.json (next to "
+                   "Pixie.exe)")
+
+
 def find_blender(config: dict | None = None) -> str:
-    """The user's Blender: Settings path, PATH, Program Files (newest version first), Steam."""
+    """The user's Blender: "blender_path" from config.json (the exe or its folder), PATH, registry, usual folders."""
     try:
         if config is None:
             from config_loader import load_config
             config = load_config()
-        custom = str(config.get("blender_path") or "").strip()
-        if custom and Path(custom).is_file():
-            return custom
+        custom = str(config.get("blender_path") or "").strip().strip('"')
+        if custom:
+            path = Path(custom) / "blender.exe" if Path(custom).is_dir() else Path(custom)
+            if path.is_file():
+                return str(path)
     except Exception:
         pass
     found = shutil.which("blender")
     if found:
         return found
-    candidates: list[Path] = []
-    for root in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", "")):
-        if root:
-            bf = Path(root) / "Blender Foundation"
-            if bf.is_dir():
-                candidates += sorted(bf.glob("Blender*/blender.exe"), reverse=True)
-    steam_roots = [Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam"]
-    for letter in "CDEFG":
-        steam_roots += [Path(f"{letter}:/SteamLibrary"), Path(f"{letter}:/Steam")]
-    for s in steam_roots:
-        candidates.append(s / "steamapps" / "common" / "Blender" / "blender.exe")
-    try:
-        import winreg
-        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+    for source in (_blender_from_registry, _blender_from_folders):
+        for path in source():
             try:
-                with winreg.OpenKey(hive, r"SOFTWARE\Classes\blendfile\shell\open\command") as k:
-                    cmd = winreg.QueryValue(k, None)
-                    m = re.match(r'"([^"]+blender[^"]*\.exe)"', cmd, re.IGNORECASE)
-                    if m:
-                        candidates.insert(0, Path(m.group(1)))
+                if path.is_file():
+                    return str(path)
             except OSError:
-                pass
-    except ImportError:
-        pass
-    for c in candidates:
-        try:
-            if c.is_file():
-                return str(c.with_name("blender.exe")) if c.name.lower() == "blender-launcher.exe" else str(c)
-        except OSError:
-            continue
+                continue
     return ""
 
 
@@ -769,8 +841,7 @@ def run_blender(script: str, output: str = "", name: str = "", blend_file: str =
                 runner: Callable[..., Any] = subprocess.run, config: dict | None = None) -> dict:
     exe = find_blender(config)
     if not exe:
-        raise RuntimeError("Blender is not installed on this PC (or Pixie cannot find it: set its path in Settings → "
-                           "Second brain → Blender). Without Blender use simple meshes made in the editor.")
+        raise RuntimeError(BLENDER_MISSING + ". Without Blender write the mesh with a Python script (OBJ/FBX) and ue_import it.")
     script = str(script or "")
     if not script.strip():
         raise RuntimeError("give a bpy script (it may call pixie_clear_scene() and pixie_export())")
@@ -1035,7 +1106,7 @@ def _tool_blender(args: dict) -> str:
     action = str(args.get("action") or "run").strip().lower()
     if action == "status":
         exe = find_blender()
-        return ("✅ Blender: " + exe) if exe else "❌ Blender is not installed (or not found). Set its path in Settings."
+        return ("✅ Blender: " + exe) if exe else "❌ " + BLENDER_MISSING + "."
     info = run_blender(str(args.get("script") or ""), str(args.get("output") or ""), str(args.get("name") or ""),
                        str(args.get("blend_file") or ""), int(args.get("timeout") or BLENDER_TIMEOUT))
     text = "✅ Blender exported: " + json.dumps(info, ensure_ascii=False)
@@ -1048,7 +1119,7 @@ def content_status(_args: dict | None = None) -> str:
         "procedural_textures": list(PATTERNS),
         "procedural_sounds": list(SOUNDS),
         "google_image_generation": "on" if image_generation_enabled() else "off (Settings; Google bills image models)",
-        "blender": exe or "not installed",
+        "blender": exe or "not found",
         "output_folder": str(output_dir()),
     }, ensure_ascii=False)
 
@@ -1191,7 +1262,9 @@ CONTENT_PROMPT = """
 import_to=/Game/Pixie/Textures; maps=all for a full material). "звук монетки / прыжка / взрыва / ветра" →
 `generate_sound` (import_to=/Game/Pixie/Sounds). A file the user already has → `ue_import`. A specific picture
 (poster, logo, concept art) → `generate_image` only if it is enabled, otherwise say it is off in Settings. A 3D model
-(barrel, chair, house) → `claude_delegate` (the second brain builds it in Blender and imports it).
+(barrel, chair, house, banana, car, animal) → `claude_delegate` (the second brain builds it, with or without Blender,
+imports it and puts it in the level where the user wants it). It runs ON THIS PC and uses the user's own installed Blender
+in the background: Blender need not be open, and without Blender it still makes simpler models with its own script.
 """
 
 
@@ -1221,7 +1294,10 @@ def brain_prompt(ue_version: str = "", engine_dir: str = "") -> str:
         "  * A 3D object (barrel, crate, chair, rock, house, stairs) → blender action=run with a bpy script (build "
         "the mesh with real dimensions in meters, add UVs: bpy.ops.uv.smart_project(), give it a material, then "
         "pixie_export()), import_to='/Game/Pixie/Meshes'. Check blender action=status first; without Blender, "
-        "build it from editor primitives / ue_add_brush or say what is missing.",
+        "write the mesh yourself as an OBJ/FBX file with a Python script (vertices, normals, UVs) and ue_import it; editor "
+        "primitives only for boxy things. The result must be recognisable: check it with a picture of the viewport.",
+        "- When the user wants the object in the level, the task is done only when it stands there: spawn it at the asked "
+        "place, on the floor, and delete the placeholder it replaces (only one named in the task).",
         "- Files you already have (downloads, the user's art) → ue_import (textures, WAV/OGG, FBX/OBJ/GLB). Name assets "
         "with Unreal prefixes: T_ textures, M_ materials, S_ sounds, SM_ static meshes.",
         "- After importing: apply materials with ue_set_material / ue_material_*, place meshes with ue_spawn_actor, "

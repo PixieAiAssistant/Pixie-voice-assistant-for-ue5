@@ -2,6 +2,18 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 1.9.9
+
+What Pixie cannot do herself she hands to the second brain on her own, and Blender is found wherever it is installed.
+
+* **What Pixie cannot do herself goes to the second brain — in every area, without being asked.** «Поставь банан» ended as one yellow cylinder; «не похоже на банан» only got it resized, and the second brain was called at the fifth request.
+  * Pixie is pointed to `claude_delegate` in the same reply when she says she cannot, when the user rejects the result, and when the same tool fails twice (`promise_watch.py`). Safety blocks, licences and zones locked by a running task are never worked around this way.
+  * The brief now carries the user's last phrases, so «перед холодильником» is not lost; a model for the level is done only when it stands there and the failed placeholder is removed.
+  * If the selected brain is not connected, another connected one takes the task (never one that bills per use), and Pixie says which.
+  * A started task is no longer announced as finished.
+  * **Tests:** new `test_escalation.py`.
+* **Blender is found wherever it is installed.** Blender 5 registers `.blend` files under a new name (`blender.5.3`), and one installed straight into `D:\` was reported as «нет на компьютере», so models were made without it. Pixie now asks the registry (file type, installed programs) and looks on every local disk, on the Desktop and in Downloads; `blender_path` may also be a folder. The advice to set the path in Settings, where no such field exists, is gone. Checked with Blender 5.3.1: FBX, OBJ, GLB.
+
 ## 1.9.8
 
 OpenCode becomes the default second brain, the Windows audit after the live stress run keeps programs and unsaved work safe, Notepad works on the active tab, and Pixie reads text that cannot be copied.

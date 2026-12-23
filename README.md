@@ -157,6 +157,11 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Codex to model a wooden barrel in Blender and bring it into the level."
 > "Make a coin pickup sound."
 
+## What's new in 1.9.9
+
+* **Pixie asks the second brain by herself:** when she has no tool for a wish, says she cannot, the same tool fails twice, or you say «не похоже» / "that's wrong", the whole wish goes to the connected second brain — in Unreal and in Windows. The brief carries your own last words, so the place, size and colour are not lost, and a model is done only when it stands in the level. If the selected brain is not connected, another connected one takes over (never one that bills per use). Safety blocks and licences are not worked around this way.
+* **Blender is found wherever it is installed:** Blender 5, any drive (also straight in `D:\`), an unpacked .zip. It need not be open.
+
 ## What's new in 1.9.8
 
 * **OpenCode is the second brain now:** a fifth connection method and the default one — OpenCode (opencode.ai) connects the model providers itself, so its `provider/model#variant` can be any model connected there; the home card, model picker and «Change account» work like OpenRouter's, and Pixie runs the native `opencode.exe`.

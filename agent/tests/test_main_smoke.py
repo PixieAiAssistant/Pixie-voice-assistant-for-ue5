@@ -63,7 +63,7 @@ class MainSmokeTest(unittest.TestCase):
     def test_dispatch_through_router(self):
         self.assertEqual(self.report["background_tasks_list"], "✅ No background tasks.")
         self.assertTrue(self.report["template_list_ok"])
-        self.assertEqual(self.report["unknown"], "Unknown tool: no_such_tool")
+        self.assertTrue(self.report["unknown"].startswith("Unknown tool: no_such_tool"), self.report["unknown"])
         self.assertIn("project_dir", self.report["claude_context_keys"])
 
     def test_router_parses_string_booleans(self):

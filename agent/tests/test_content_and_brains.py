@@ -167,7 +167,7 @@ class BlenderTest(unittest.TestCase):
 
     def test_no_blender_and_failures(self):
         with mock.patch.object(cont, "find_blender", return_value=""):
-            self.assertIn("not installed", cont.run_tool("blender", {"script": "x"}))
+            self.assertIn("Blender was not found", cont.run_tool("blender", {"script": "x"}))
         fail = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 3, "", "Traceback\nNameError: oops")
         with mock.patch.object(cont, "find_blender", return_value="b.exe"):
             with self.assertRaises(RuntimeError) as ctx:
