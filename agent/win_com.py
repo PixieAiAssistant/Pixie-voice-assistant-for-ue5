@@ -114,9 +114,10 @@ CONTROL_TYPES = {50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "
                  50007: "item", 50011: "menu item", 50013: "radio", 50015: "slider", 50016: "spinner", 50019: "tab",
                  50020: "text", 50024: "tree item", 50025: "custom", 50026: "group", 50029: "item", 50030: "document",
                  50031: "button", 50035: "column"}
-P_INVOKE, P_VALUE, P_EXPAND, P_SELECT = 10000, 10002, 10005, 10010
+P_INVOKE, P_VALUE, P_RANGE, P_EXPAND, P_SELECT = 10000, 10002, 10003, 10005, 10010
 P_TOGGLE, P_SCROLL_ITEM, P_LEGACY = 10015, 10017, 10018
 _PATTERN_IID = {P_INVOKE: "fb377fbe-8ea6-46d5-9c73-6499642d3059", P_VALUE: "a94cd8b1-0844-4cd6-9d2d-640537ab39e9",
+                P_RANGE: "59213f4f-7346-49e5-b120-80555987a148",
                 P_EXPAND: "619be086-1f4e-4ee4-bafa-210128738730", P_SELECT: "a8efa66a-0fda-421a-9194-38021f3578ea",
                 P_TOGGLE: "94cf8058-9b8d-4ab9-8bfd-4cd0a33c8c70", P_SCROLL_ITEM: "b488300f-d015-4f19-9c29-bb595e3645ef",
                 P_LEGACY: "828055ad-355b-4435-86d5-3b51c14a9b1b"}
@@ -162,6 +163,17 @@ class UiElement:
             return bool(self.ref.out(26, wintypes.BOOL))
         except ComError:
             return False
+
+    def range(self) -> tuple[float, float, float] | None:
+        """(value, minimum, maximum) of a slider."""
+        pattern = self.pattern(P_RANGE)
+        if not pattern:
+            return None
+        try:
+            value, top, bottom = (pattern.out(slot, ctypes.c_double) for slot in (4, 6, 7))
+        except ComError:
+            return None
+        return (value, bottom, top) if top > bottom else None
 
     def state(self) -> tuple:
         """What a click may change: toggle, selection, expansion."""

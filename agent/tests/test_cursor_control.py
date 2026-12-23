@@ -43,6 +43,10 @@ class Matching(unittest.TestCase):
     def test_exact_name_beats_a_longer_one(self):
         self.assertEqual(self.best("сохранить", "Сохранить как", "Сохранить", "Сохранить все"), "Сохранить")
 
+    def test_a_caption_is_no_rival_of_its_control(self):
+        slider = el("Громкость", "slider", rect=(200, 0, 400, 20))
+        self.assertIs(st.decide(st.rank("ползунок громкость", [el("Громкость", "text"), slider]))[0], slider)
+
     def test_equal_ones_are_not_guessed(self):
         self.assertEqual(self.best("применить", "Применить", "Применить"), ["Применить", "Применить"])
 
@@ -95,7 +99,7 @@ class Ghost:
     def visible(self):
         return False
 
-    def go(self, x, y, state="move", start=None):
+    def go(self, x, y, state="move", start=None, took=None):
         self.states.append(state)
         return 0.0
 
@@ -183,6 +187,91 @@ class Engine(unittest.TestCase):
         self.controls = [el("OK"), el("OK", rect=(300, 200, 380, 230))]
         self.assertIn("2) button «OK», bottom right", self.do(target="ok"))
         self.assertTrue(self.do(target="ok", number=2).startswith("✅"))
+
+    # ------------------------------------------------------------ drag-and-drop
+    def drag(self, changed="it is no longer in its old place", **args):
+        e, carried = self.engine, []
+        with mock.patch.object(e, "_carry", lambda a, b: carried.append((a, b))), \
+                mock.patch.object(e, "_dragged", lambda *a: changed), mock.patch.object(ce, "_at", lambda h, p: True), \
+                mock.patch.object(ce, "_is_shell", lambda h: False), mock.patch.object(e, "_front", lambda h: None), \
+                mock.patch.object(e, "_window", lambda name: 8 if name == "другое" else 7), \
+                mock.patch.object(ce.win_apps, "_class", lambda h: "Test"):
+            return self.do(action="drag", **args), carried
+
+    def test_drag_onto_a_folder(self):
+        self.controls = [el("отчет", "item"), el("Архив", "item", rect=(0, 100, 100, 130))]
+        answer, carried = self.drag(target="файл отчет.txt", to="папка Архив")
+        self.assertTrue(answer.startswith("✅"), answer)
+        self.assertEqual(carried, [((50, 15), (50, 115))])
+        self.assertEqual(self.drag(target="отчет", to="Архив", place="below")[1], [((50, 15), (50, 125))])
+
+    def test_drag_without_a_result_is_not_a_success(self):
+        self.controls = [el("отчет", "item"), el("Архив", "item", rect=(0, 100, 100, 130))]
+        self.assertTrue(self.drag(changed="", target="отчет", to="Архив")[0].startswith("⚠️"))
+
+    def test_drag_needs_a_place(self):
+        self.controls = [el("отчет", "item")]
+        for args in ({}, {"to": "отчет"}, {"to": "жираф"}, {"direction": "sideways"}, {"to": "отчет", "place": "inside"}):
+            answer, carried = self.drag(target="отчет", **args)
+            self.assertTrue(answer.startswith("❌"), answer)
+            self.assertEqual(carried, [])
+
+    def test_drag_by_direction_stays_in_the_window(self):
+        self.controls = [el("Слой", "item")]
+        self.assertEqual(self.drag(target="слой", direction="right", amount=50)[1], [((50, 15), (250, 15))])
+        self.assertEqual(self.drag(target="слой", direction="up")[1], [((50, 15), (50, 4))])
+
+    def test_dropping_into_the_bin_or_a_messenger_needs_a_yes(self):
+        self.controls = [el("отчет", "item"), el("Корзина", "item", rect=(0, 100, 100, 130))]
+        answer, carried = self.drag(target="отчет", to="корзина")
+        self.assertIn("CONFIRM FIRST", answer)
+        self.words = "да"
+        self.assertEqual(len(self.drag(target="отчет", to="корзина", confirmed=True)[1]), 1)
+        self.words = ""
+        with mock.patch.object(ce.win_apps, "_exe", lambda p: "Telegram.exe"), \
+                mock.patch.object(self.engine, "_free_spot", lambda *a: (300, 200)):
+            answer, carried = self.drag(target="отчет", to_window="другое")
+        self.assertIn("sending", answer)
+        self.assertEqual(carried, [])
+
+    def test_two_choices_in_one_drag(self):
+        self.controls = [el("Слой", "item"), el("Слой", "item", rect=(0, 50, 100, 80)),
+                         el("Группа", "item", rect=(0, 100, 100, 130)), el("Группа", "item", rect=(0, 150, 100, 180))]
+        self.assertIn("2 controls fit «слой»", self.drag(target="слой", to="группа")[0])
+        self.assertIn("2 controls fit «группа»", self.drag(target="слой", to="группа", number=2)[0])
+        self.assertEqual(self.drag(target="слой", to="группа", number=1)[1], [((50, 65), (50, 115))])
+
+    def test_a_row_is_held_by_its_name(self):
+        row = mock.Mock(rect=(174, 159, 772, 183))
+        item = el("Архив", "item", rect=(274, 159, 872, 183), item=row,
+                  around=[el("Имя", "field", rect=(196, 162, 432, 181)), el("Тип", "field", rect=(576, 162, 696, 181))])
+        self.assertEqual(ce._grip(item), (302, 171))
+
+    def test_slider_knob(self):
+        self.assertEqual(ce._slider_point((0, 0, 316, 16), (50, 0, 100)), (158, 8))
+        self.assertEqual(ce._slider_point((0, 0, 316, 16), (0, 0, 100)), (8, 8))
+        self.assertEqual(ce._slider_point((0, 0, 16, 316), (100, 0, 100)), (8, 8))
+
+    def test_an_interrupted_drag_goes_back_and_lets_go(self):
+        for interrupt in ("user", "stop"):
+            at, sent, moves, count = [(0, 0)], [], [], [0]
+
+            def move(x, y):
+                at[0] = (x, y)
+                moves.append((x, y))
+                count[0] += 1
+                if count[0] == 4:
+                    if interrupt == "user":
+                        self.engine._check_stop = lambda: at.__setitem__(0, (900, 900))
+                    else:
+                        self.engine.stop()
+            with mock.patch.object(ce, "_move", move), mock.patch.object(ce, "_pointer", lambda: at[0]), \
+                    mock.patch.object(ce, "_send", lambda flag, *a, **k: sent.append(flag)):
+                with self.assertRaises(ce.Refusal):
+                    self.engine._carry((10, 10), (300, 200))
+            self.assertEqual(moves[-1], (10, 10))
+            self.assertEqual(sent, list(ce._BUTTONS["left"]))
+            self.engine.__dict__.pop("_check_stop", None)
 
     def test_escape_twice_stops_until_the_user_speaks(self):
         self.controls = [el("Сохранить")]

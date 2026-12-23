@@ -76,6 +76,10 @@ _KIND_WORDS = {
 _KIND_OF = {word: kind for kind, words in _KIND_WORDS.items() for word in words.split()}
 _FILLER = {"the", "a", "an", "on", "in", "на", "в", "по", "с", "эту", "этот", "это", "el", "la", "le", "der", "die", "das"}
 
+# «папка Архив», "file report.txt": the first word only says what it is.
+_THING = re.compile(r"^(?:папк[аиуе]|файл\w{0,2}|ярлык\w{0,2}|карточк[аиуе]|ползунок|ползунк\w|слайдер\w?|folder|file|shortcut|card|"
+                    r"slider|carpeta|archivo|ordner|datei|dossier|fichier|pasta|arquivo)\s+(?=\S)", re.IGNORECASE)
+
 CLICKABLE = {"button", "checkbox", "combobox", "field", "link", "item", "menu item", "radio", "tab", "tree item",
              "slider", "spinner"}
 
@@ -156,12 +160,15 @@ def rank(target: str, elements: list[dict]) -> list[tuple[float, dict]]:
     """The controls that answer the request, best first; duplicates of one spot are merged."""
     want, kind = split_request(target)
     full = normalize(target)
+    target = _THING.sub("", target.strip())
+    thing = normalize(target)
     # «заметка.txt» while Explorer hides the extensions.
     bare = normalize(re.sub(r"\.\w{1,5}$", "", target.strip())) if re.search(r"\w\.\w{1,5}$", target.strip()) else ""
     scored = []
     for el in elements:
         base = max(name_score(want, el.get("name", "")), name_score(full, el.get("name", "")),
                    0.9 * name_score(want, el.get("help", "")),
+                   0.93 * name_score(thing, el.get("name", "")) if thing != full else 0.0,
                    0.9 if bare and bare == normalize(el.get("name", "")) else 0.0)
         if base < ACCEPT:
             continue
@@ -200,6 +207,11 @@ def decide(ranked: list[tuple[float, dict]]) -> tuple[dict | None, list[dict]]:
         return None, []
     best = ranked[0][0]
     close = [el for score, el in ranked if best - score < _CLEAR_LEAD]
+    if len(close) > 1:                 # «Громкость» written next to the slider «Громкость»: the caption is not a rival
+        controls = [el for el in close if el.get("kind") in CLICKABLE]
+        if len(controls) == 1 and all(el.get("kind") == "text" and normalize(el["name"]) == normalize(controls[0]["name"])
+                                      for el in close if el is not controls[0]):
+            return controls[0], []
     return (close[0], []) if len(close) == 1 else (None, close[:9])
 
 

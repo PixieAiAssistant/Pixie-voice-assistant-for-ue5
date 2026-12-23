@@ -20,13 +20,14 @@ logger = logging.getLogger("pixie.cursor")
 HIDE_AFTER = 5.0
 FADE = 0.25
 FPS = 40
-STATES = ("move", "look", "click", "type", "scroll", "ask", "done", "fail", "stop")
+STATES = ("move", "look", "click", "type", "scroll", "drag", "ask", "done", "fail", "stop")
 _BOX = 88                    # the canvas side at 100 % scale; the pointer's tip is at _TIP
 _TIP = (30, 30)
 _LOOP = {"look": 0.9, "type": 0.9, "scroll": 0.8, "ask": 1.2, "click": 0.45}     # seconds of one animation cycle
 _STEPS = 18
 _BODY, _EDGE = (94, 92, 230), (255, 255, 255)
 _BADGE = {"look": (94, 92, 230), "click": (94, 92, 230), "type": (94, 92, 230), "scroll": (94, 92, 230),
+          "drag": (94, 92, 230),
           "ask": (255, 159, 10), "done": (48, 178, 87), "fail": (142, 142, 147), "stop": (232, 72, 62)}
 
 
@@ -105,6 +106,11 @@ def _badge(draw, state: str, phase: float, cx: float, cy: float, k: float) -> No
         dy = 1.3 * math.sin(phase * 2 * math.pi)
         line((-3, -1.8 - dy), (0, -4.8 - dy), (3, -1.8 - dy))
         line((-3, 1.8 + dy), (0, 4.8 + dy), (3, 1.8 + dy))
+    elif state == "drag":                                 # the dots of a drag handle
+        for x in (-2.2, 2.2):
+            for y in (-3.9, 0, 3.9):
+                draw.ellipse([cx + (x - 1.25) * k, cy + (y - 1.25) * k, cx + (x + 1.25) * k, cy + (y + 1.25) * k],
+                             fill=white)
     elif state == "ask":
         r = 2.9
         draw.arc([cx - r * k, cy - (r + 2.6) * k, cx + r * k, cy + (r - 2.6) * k], 180, 90, fill=white, width=w)
@@ -243,13 +249,16 @@ class GhostCursor:
         with self._lock:
             return self._at(self._clock())
 
-    def go(self, x: int, y: int, state: str = "move", start: tuple[int, int] | None = None) -> float:
-        """Fly to a point; returns the seconds it takes. `start`: where to appear when it was hidden."""
+    def go(self, x: int, y: int, state: str = "move", start: tuple[int, int] | None = None,
+           took: float | None = None) -> float:
+        """Fly to a point; returns the seconds it takes. `start`: where to appear when it was hidden, `took`: a given
+        flight time (a drag flies together with the real pointer)."""
         with self._lock:
             now = self._clock()
             here = self._at(now) if now - self._used < HIDE_AFTER else None
             here = here or start or (x - 90, y + 70)
-            took = flight_time(math.hypot(x - here[0], y - here[1]))
+            if took is None:
+                took = flight_time(math.hypot(x - here[0], y - here[1]))
             self._from, self._to, self._leave, self._arrive = here, (x, y), now, now + took
             self._set(state, now)
         self._start()

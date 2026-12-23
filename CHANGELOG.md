@@ -2,6 +2,16 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## Unreleased
+
+* **Drag-and-drop by voice.** «Перетащи отчёт в папку Архив», «перетащи файл в другое окно», «поставь громкость на 70 %», «перенеси слой выше фона».
+  * Works inside a window, between two windows (if one covers the other, Pixie puts them side by side) and with the desktop; sliders are set in per cent; a list item can be put above or below another one.
+  * Only the named file is moved, even when several are selected; the whole selection goes when you ask for it.
+  * Esc twice, or your hand on the mouse, puts the thing back. Dropping into the recycle bin, a messenger or a web page from another program needs your spoken yes.
+  * «Done» is said only when the thing has really left its place or the target has changed; a mere selection does not count.
+* A caption next to its control («Громкость» and its slider) is no longer an ambiguity; «папка…» and «файл…» in a request are understood.
+* Two Explorer windows are no longer mixed up when Pixie looks for a file in one of them.
+
 ## 2.0.0
 
 Pixie gets a cursor of her own: say «нажми…» and she presses, types, picks and scrolls in any program.
