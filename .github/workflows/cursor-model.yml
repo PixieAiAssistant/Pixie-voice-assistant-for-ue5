@@ -1,0 +1,42 @@
+name: Cursor model (OmniParser v3 -> ONNX)
+
+# Converts Microsoft's own icon detector (icon_detect_v3 of OmniParser v2.0, MIT licence, pinned by SHA-256 inside the
+# script) into the file Pixie downloads when the user switches the cursor control on, and publishes it in a release of its
+# own. That release is never "latest": the site's download link and the app's update check follow the latest release.
+
+on:
+  push:
+    tags:
+      - "cursor-model-*"
+
+permissions:
+  contents: write
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install the converter
+        run: pip install "torch==2.8.0+cpu" onnx==1.24.0 "numpy<2.4" --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Convert
+        run: |
+          curl -fsSL --retry 5 -o model.pt https://huggingface.co/microsoft/OmniParser-v2.0/resolve/main/icon_detect_v3/model.pt
+          curl -fsSL --retry 5 -o LICENSE.txt https://huggingface.co/microsoft/OmniParser-v2.0/resolve/main/icon_detect_v3/LICENSE
+          python tools/export_cursor_model.py model.pt pixie-icon-detector.onnx
+          sha256sum pixie-icon-detector.onnx | tee pixie-icon-detector.onnx.sha256
+          ls -l pixie-icon-detector.onnx
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          The icon detector Pixie downloads by itself when you switch on cursor control. Nothing to install by hand.
+
+          Converted from [microsoft/OmniParser-v2.0](https://huggingface.co/microsoft/OmniParser-v2.0), `icon_detect_v3`, MIT License, Copyright (c) Microsoft Corporation.
+          EOF
+          gh release create "$GITHUB_REF_NAME" pixie-icon-detector.onnx pixie-icon-detector.onnx.sha256 LICENSE.txt \
+            --prerelease --latest=false --title "Cursor control: icon detector" --notes-file notes.md
