@@ -29,9 +29,9 @@ PICKER_SEARCH_DELAY_MS = 180
 class OpenCodeModelPopup:
     """The OpenCode model drop-down of the home screen's "Model" row (the same look as the OpenRouter picker)."""
 
-    WIDTH = 380         # logical px: wide enough for "provider/model"
+    WIDTH = 420         # logical px: wide enough for "provider/model"
     LIST_ROWS = 9
-    ROW_H = 30
+    ROW_H = 34
 
     def __init__(self, anchor, lang: str, cli: str, config: dict | None = None, current: str = "",
                  on_pick=None, on_close=None):
@@ -63,8 +63,8 @@ class OpenCodeModelPopup:
         a = self.anchor
         scale = float(a._get_widget_scaling() or 1.0)
         dark = ctk.get_appearance_mode() == "Dark"
-        card_bg = "#1f1f23" if dark else "#ffffff"
-        edge = "#34343b" if dark else "#d9d9de"
+        card_bg = "#1a1a21" if dark else "#ffffff"
+        edge = theme.current_color(theme.COLOR_BORDER_STRONG)
         # A child of the window, not of the button: a redraw of the card must not take the pop-up with it
         # unnoticed (the owner closes it through close(), which reports back).
         pop = tk.Toplevel(a.winfo_toplevel())
@@ -76,8 +76,8 @@ class OpenCodeModelPopup:
         body = ctk.CTkFrame(pop, corner_radius=10, fg_color=card_bg, border_width=0)
         body.pack(fill="both", expand=True, padx=1, pady=1)
         self.search_var = ctk.StringVar()
-        self.search = ctk.CTkEntry(body, textvariable=self.search_var, height=32, corner_radius=theme.PILL,
-                                   font=theme.FONT_SMALL, placeholder_text=self._t("opencode_model_search"))
+        self.search = ctk.CTkEntry(body, textvariable=self.search_var, height=38, corner_radius=theme.PILL,
+                                   font=theme.FONT_BODY, placeholder_text=self._t("opencode_model_search"))
         theme.enable_paste(self.search)
         self.search.pack(fill="x", padx=8, pady=(8, 4))
         self.search.bind("<Return>", lambda _e: self._pick_first())
@@ -97,7 +97,7 @@ class OpenCodeModelPopup:
                                    anchor="w")
         self.synced.pack(side="left", fill="x", expand=True, padx=(6, 0))
         theme.Tooltip(self.synced, self._t("opencode_model_available_hint"))
-        theme.button(foot, self._t("opencode_model_refresh"), "ghost", height=26, font=theme.FONT_SMALL,
+        theme.button(foot, self._t("opencode_model_refresh"), "ghost", height=30, font=theme.FONT_SMALL,
                      command=lambda: self._load(force=True)).pack(side="right")
 
         pop.update_idletasks()

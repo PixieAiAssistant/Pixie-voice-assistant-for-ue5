@@ -27,9 +27,9 @@ STEP_ACTIVE = "active"
 STEP_DONE = "done"
 
 # Wraplength = page width − these paddings (the page follows the window: 480…540 px wide + DPI scaling).
-HEAD_WRAP_PAD = 44      # header card: page margins + card padding
-BODY_WRAP_PAD = 60      # card inside the scrollable body: plus the scrollbar
-TITLE_WRAP_PAD = 96     # step title: plus the number badge
+HEAD_WRAP_PAD = 28      # header card: page margins + card padding
+BODY_WRAP_PAD = 72      # card inside the scrollable body: plus the scrollbar
+TITLE_WRAP_PAD = 120    # step title: plus the number badge
 
 # Install error code from claude_agent.InstallState.code → the text that explains it.
 _INSTALL_ERROR_KEYS = {
@@ -113,7 +113,7 @@ class ClaudeSetupPage(ctk.CTkFrame):
     def _wrap_label(self, master, text: str, font, color, wrap_pad: int, **pack_kwargs) -> ctk.CTkLabel:
         """Left-aligned label that re-wraps with the window width (480…540 px)."""
         width = self._logical_width()
-        label = ctk.CTkLabel(master, text=text, font=font, text_color=color, justify="left", anchor="w",
+        label = ctk.CTkLabel(master, text=theme.clean_label(text), font=font, text_color=color, justify="left", anchor="w",
                              wraplength=max(160, width - wrap_pad) if width else 430)
         label.pack(**pack_kwargs)
         self._wrap_labels.append((label, wrap_pad))
@@ -132,16 +132,16 @@ class ClaudeSetupPage(ctk.CTkFrame):
     def _build(self):
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x")
-        theme.button(top, self._t("claude_setup_back"), "link", height=30, command=self._back).pack(side="left")
+        theme.button(top, self._t("claude_setup_back"), "ghost", height=34, width=60, command=self._back).pack(side="left")
 
         head = ctk.CTkFrame(self, fg_color="transparent")
         head.pack(fill="x", pady=(8, 14))
         ctk.CTkLabel(head, text=self._t("claude_setup_title"), font=theme.FONT_TITLE,
-                     text_color=theme.COLOR_TEXT, anchor="w").pack(fill="x", padx=4, pady=(0, 4))
+                     text_color=theme.COLOR_TEXT, anchor="w").pack(fill="x", padx=0, pady=(0, 4))
         self._wrap_label(head, self._t("claude_setup_subtitle"), theme.FONT_BODY, theme.COLOR_TEXT_DIM,
-                         HEAD_WRAP_PAD, fill="x", padx=4)
+                         HEAD_WRAP_PAD, fill="x", padx=0)
 
-        self._body = theme.ScrollArea(self, scrollbar=False)     # the wheel scrolls; an always visible bar was a stray line
+        self._body = theme.ScrollArea(self)
         self._body.pack(fill="both", expand=True)
         self._head_wrap_count = len(self._wrap_labels)
         self._render()
@@ -154,21 +154,15 @@ class ClaudeSetupPage(ctk.CTkFrame):
         card = theme.card(self._body)
         card.pack(fill="x", pady=(0, 10))
         row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=(12, 0))
-        if state == STEP_DONE:
-            badge_fg, badge_text, badge_color = theme.COLOR_SUCCESS, "✓", "#ffffff"
-        elif state == STEP_ACTIVE:
-            badge_fg, badge_text, badge_color = theme.ACCENT, number, "#ffffff"
-        else:
-            badge_fg, badge_text, badge_color = theme.COLOR_CONTROL, number, theme.COLOR_TEXT_DIM
-        ctk.CTkLabel(row, text=badge_text, font=theme.FONT_LABEL, width=26, height=26, corner_radius=13,
-                     fg_color=badge_fg, text_color=badge_color).pack(side="left", padx=(0, 10))
+        row.pack(fill="x", padx=18, pady=(16, 0))
+        theme.badge(row, number, {STEP_DONE: "done", STEP_ACTIVE: "active"}.get(state, "pending")).pack(
+            side="left", padx=(0, 12))
         self._wrap_label(row, title, theme.FONT_LABEL, theme.COLOR_TEXT, TITLE_WRAP_PAD,
                          side="left", fill="x", expand=True)
         self._wrap_label(card, desc, theme.FONT_BODY, theme.COLOR_TEXT_DIM, BODY_WRAP_PAD,
-                         fill="x", padx=16, pady=(6, 8))
+                         fill="x", padx=18, pady=(6, 8))
         body = ctk.CTkFrame(card, fg_color="transparent")
-        body.pack(fill="x", padx=16, pady=(0, 12))
+        body.pack(fill="x", padx=18, pady=(0, 16))
         return body
 
     # ------------------------------------------------------------------
@@ -196,9 +190,9 @@ class ClaudeSetupPage(ctk.CTkFrame):
         card = theme.card(self._body)
         card.pack(fill="x", pady=(0, 10))
         ctk.CTkLabel(card, text=self._t("claude_setup_disabled_title"), font=theme.FONT_LABEL,
-                     text_color=theme.COLOR_TEXT, anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+                     text_color=theme.COLOR_TEXT, anchor="w").pack(fill="x", padx=18, pady=(14, 2))
         self._wrap_label(card, self._t("claude_setup_disabled_text"), theme.FONT_BODY, theme.COLOR_TEXT_DIM,
-                         BODY_WRAP_PAD, fill="x", padx=16, pady=(0, 14))
+                         BODY_WRAP_PAD, fill="x", padx=18, pady=(0, 14))
 
     def _render_step1(self, installed: bool):
         state = STEP_DONE if installed else STEP_ACTIVE
@@ -217,7 +211,7 @@ class ClaudeSetupPage(ctk.CTkFrame):
                                                     text_color=theme.COLOR_TEXT_DIM, anchor="w")
                 self._progress_label.pack(fill="x", pady=(0, 6))
                 self._paint_progress()
-            busy = theme.button(body, self._t("claude_setup_step1_busy"), "secondary", height=36)
+            busy = theme.button(body, self._t("claude_setup_step1_busy"), "secondary", height=38)
             busy.configure(state="disabled")
             busy.pack(fill="x", pady=(0, 4))
             return
@@ -233,7 +227,7 @@ class ClaudeSetupPage(ctk.CTkFrame):
             return
         else:
             button_text = self._t("claude_setup_step1_install_btn")
-        theme.button(body, button_text, "primary", height=36, command=self._start_install).pack(
+        theme.button(body, button_text, "primary", height=38, command=self._start_install).pack(
             fill="x", pady=(0, 6))
         self._note(body, self._t("claude_setup_step1_note"), theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
 
@@ -278,7 +272,7 @@ class ClaudeSetupPage(ctk.CTkFrame):
                                theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
             link_text = self._t("claude_setup_step2_relink_btn") if self._login_error \
                 else self._t("claude_setup_step2_link_btn")
-            theme.button(body, link_text, "primary", height=36, command=self._start_login).pack(
+            theme.button(body, link_text, "primary", height=38, command=self._start_login).pack(
                 fill="x", pady=(0, 6))
             self._note(body, self._t("claude_setup_step2_region_note"), theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
             return
@@ -287,7 +281,7 @@ class ClaudeSetupPage(ctk.CTkFrame):
         if self._login_link:
             ctk.CTkLabel(body, text=self._t("claude_setup_step2_link_label"), font=theme.FONT_SMALL,
                          text_color=theme.COLOR_TEXT_DIM, anchor="w").pack(fill="x")
-            link_field = ctk.CTkEntry(body, height=34, corner_radius=theme.PILL, font=theme.FONT_SMALL,
+            link_field = ctk.CTkEntry(body, height=38, corner_radius=theme.PILL, font=theme.FONT_SMALL,
                                       border_width=1, text_color=theme.ACCENT_2)
             link_field.insert(0, self._login_link)
             link_field.configure(state="readonly")
@@ -296,11 +290,11 @@ class ClaudeSetupPage(ctk.CTkFrame):
             row = ctk.CTkFrame(body, fg_color="transparent")
             row.pack(fill="x", pady=(0, 8))
             row.grid_columnconfigure((0, 1), weight=1, uniform="half")
-            theme.button(row, self._t("claude_setup_step2_open_btn"), "secondary", height=32,
+            theme.button(row, self._t("claude_setup_step2_open_btn"), "secondary", height=38,
                          command=self._open_link).grid(row=0, column=0, sticky="ew", padx=(0, 4))
             copy_text = self._t("claude_setup_step2_copied_btn") if self._link_copied \
                 else self._t("claude_setup_step2_copy_btn")
-            theme.button(row, copy_text, "secondary", height=32,
+            theme.button(row, copy_text, "secondary", height=38,
                          command=self._copy_link).grid(row=0, column=1, sticky="ew", padx=(4, 0))
         else:
             self._note(body, self._t("claude_setup_step2_opening"), theme.ACCENT)
@@ -315,34 +309,34 @@ class ClaudeSetupPage(ctk.CTkFrame):
             self._code_var = ctk.StringVar(value=self._code_value)
             entry = ctk.CTkEntry(row, textvariable=self._code_var,
                                  placeholder_text=self._t("claude_setup_step2_code_placeholder"),
-                                 corner_radius=theme.PILL, height=36, font=theme.FONT_BODY)
+                                 corner_radius=theme.PILL, height=38, font=theme.FONT_BODY)
             theme.enable_paste(entry)     # Ctrl+V works with the Russian keyboard layout too
             entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
             entry.bind("<Return>", lambda _event: self._submit_code())
             self._code_var.trace_add("write", lambda *_args: self._remember_code())
-            theme.button(row, self._t("claude_setup_step2_confirm_btn"), "primary", height=36, width=110,
+            theme.button(row, self._t("claude_setup_step2_confirm_btn"), "primary", height=38, width=110,
                          command=self._submit_code).pack(side="right")
             self._note(body, self._t("claude_setup_step2_waiting"), theme.ACCENT)
         elif self._login_busy:
             self._note(body, self._t("claude_setup_step2_checking"), theme.ACCENT)
-        theme.button(body, self._t("claude_setup_step2_cancel_btn"), "ghost", height=30, font=theme.FONT_SMALL,
+        theme.button(body, self._t("claude_setup_step2_cancel_btn"), "ghost", height=38, font=theme.FONT_SMALL,
                      command=self._cancel_login).pack(fill="x")
         self._note(body, self._t("claude_setup_step2_region_note"), theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
 
     def _render_done(self):
         card = theme.card(self._body)
         card.pack(fill="x", pady=(0, 10))
-        ctk.CTkLabel(card, text=self._t("claude_setup_done_title"), font=theme.FONT_LABEL,
-                     text_color=theme.COLOR_SUCCESS, anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+        ctk.CTkLabel(card, text=theme.clean_label(self._t("claude_setup_done_title")), font=theme.FONT_LABEL,
+                     text_color=theme.COLOR_SUCCESS, anchor="w").pack(fill="x", padx=18, pady=(14, 2))
         self._wrap_label(card, self._t("claude_setup_done_text"), theme.FONT_BODY, theme.COLOR_TEXT_DIM,
-                         BODY_WRAP_PAD, fill="x", padx=16, pady=(0, 10))
+                         BODY_WRAP_PAD, fill="x", padx=18, pady=(0, 10))
         theme.button(card, self._t("claude_setup_done_btn"), "primary", height=38,
-                     command=self._back).pack(fill="x", padx=16, pady=(0, 6))
-        theme.button(card, self._t("claude_open_window_btn"), "secondary", height=34,
-                     command=self._open_window).pack(fill="x", padx=16, pady=(0, 12))
+                     command=self._back).pack(fill="x", padx=18, pady=(0, 6))
+        theme.button(card, self._t("claude_open_window_btn"), "secondary", height=38,
+                     command=self._open_window).pack(fill="x", padx=18, pady=(0, 12))
         if self._open_error:
             self._wrap_label(card, self._t("claude_open_window_failed"), theme.FONT_SMALL, theme.COLOR_DANGER,
-                             BODY_WRAP_PAD, fill="x", padx=16, pady=(0, 12))
+                             BODY_WRAP_PAD, fill="x", padx=18, pady=(0, 12))
 
     def _open_window(self):
         """Opens the interactive Claude Code window: for direct work with Claude next to Pixie."""

@@ -160,7 +160,7 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 
 ## What's new in 2.0.0
 
-* **Pixie has a cursor of her own (optional):** one button in the first setup or the switch under «Start». She presses buttons, fills in fields, picks from lists and scrolls in any program; her cursor is separate from yours, shows what she is doing and disappears after 5 seconds. Found through Windows UI Automation, then Windows text recognition, then a small icon detector. Works on ordinary PCs.
+* **Pixie has a cursor of her own (optional):** one button in the first setup or the switch on the home screen. She presses buttons, fills in fields, picks from lists and scrolls in any program; her cursor is separate from yours, shows what she is doing and disappears after 5 seconds. Found through Windows UI Automation, then Windows text recognition, then a small icon detector. Works on ordinary PCs.
 * **Safe:** Esc twice stops her, deleting, buying and sending need your yes, password managers are blacked out in every picture.
 * **Fewer comments:** a request of several steps is done silently, then she tells the result.
 * **Fixes in Unreal, game assets, the second-brain window and the interface:** see the [changelog](CHANGELOG.md).

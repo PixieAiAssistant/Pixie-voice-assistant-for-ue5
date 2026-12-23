@@ -33,9 +33,9 @@ STEP_ACTIVE = "active"
 STEP_DONE = "done"
 
 # Wraplength = page width − these paddings (the page follows the window: 480…540 px wide + DPI scaling).
-HEAD_WRAP_PAD = 44
-BODY_WRAP_PAD = 60
-TITLE_WRAP_PAD = 96
+HEAD_WRAP_PAD = 28
+BODY_WRAP_PAD = 72
+TITLE_WRAP_PAD = 120
 
 # The picker draws its rows in batches: OpenRouter lists 400+ tool-capable models, all at once is slow.
 PICKER_BATCH = 30
@@ -138,7 +138,7 @@ class OpenRouterSetupPage(ctk.CTkFrame):
 
     def _wrap_label(self, master, text: str, font, color, wrap_pad: int, **pack_kwargs) -> ctk.CTkLabel:
         width = self._logical_width()
-        label = ctk.CTkLabel(master, text=text, font=font, text_color=color, justify="left", anchor="w",
+        label = ctk.CTkLabel(master, text=theme.clean_label(text), font=font, text_color=color, justify="left", anchor="w",
                              wraplength=max(160, width - wrap_pad) if width else 430)
         label.pack(**pack_kwargs)
         self._wrap_labels.append((label, wrap_pad))
@@ -157,16 +157,16 @@ class OpenRouterSetupPage(ctk.CTkFrame):
     def _build(self):
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x")
-        theme.button(top, self._t("openrouter_setup_back"), "link", height=30, command=self._back).pack(side="left")
+        theme.button(top, self._t("openrouter_setup_back"), "ghost", height=34, width=60, command=self._back).pack(side="left")
 
         head = ctk.CTkFrame(self, fg_color="transparent")
         head.pack(fill="x", pady=(8, 14))
         ctk.CTkLabel(head, text=self._t("openrouter_setup_title"), font=theme.FONT_TITLE,
-                     text_color=theme.COLOR_TEXT, anchor="w").pack(fill="x", padx=4, pady=(0, 4))
+                     text_color=theme.COLOR_TEXT, anchor="w").pack(fill="x", padx=0, pady=(0, 4))
         self._wrap_label(head, self._t("openrouter_setup_subtitle"), theme.FONT_BODY, theme.COLOR_TEXT_DIM,
-                         HEAD_WRAP_PAD, fill="x", padx=4)
+                         HEAD_WRAP_PAD, fill="x", padx=0)
 
-        self._body = theme.ScrollArea(self, scrollbar=False)     # the wheel scrolls; an always visible bar was a stray line
+        self._body = theme.ScrollArea(self)
         self._body.pack(fill="both", expand=True)
         self._head_wrap_count = len(self._wrap_labels)
         self._render()
@@ -178,24 +178,18 @@ class OpenRouterSetupPage(ctk.CTkFrame):
         card = theme.card(self._body)
         card.pack(fill="x", pady=(0, 10))
         row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=(12, 0))
-        if state == STEP_DONE:
-            badge_fg, badge_text, badge_color = theme.COLOR_SUCCESS, "✓", "#ffffff"
-        elif state == STEP_ACTIVE:
-            badge_fg, badge_text, badge_color = theme.ACCENT, number, "#ffffff"
-        else:
-            badge_fg, badge_text, badge_color = theme.COLOR_CONTROL, number, theme.COLOR_TEXT_DIM
-        ctk.CTkLabel(row, text=badge_text, font=theme.FONT_LABEL, width=26, height=26, corner_radius=13,
-                     fg_color=badge_fg, text_color=badge_color).pack(side="left", padx=(0, 10))
+        row.pack(fill="x", padx=18, pady=(16, 0))
+        theme.badge(row, number, {STEP_DONE: "done", STEP_ACTIVE: "active"}.get(state, "pending")).pack(
+            side="left", padx=(0, 12))
         self._wrap_label(row, title, theme.FONT_LABEL, theme.COLOR_TEXT, TITLE_WRAP_PAD,
                          side="left", fill="x", expand=True)
         body = ctk.CTkFrame(card, fg_color="transparent")
         if state == STEP_DONE:
-            body.pack(fill="x", padx=16, pady=(6, 12))    # the explanation is only for a step still to do
+            body.pack(fill="x", padx=18, pady=(6, 16))    # the explanation is only for a step still to do
         else:
             self._wrap_label(card, desc, theme.FONT_BODY, theme.COLOR_TEXT_DIM, BODY_WRAP_PAD,
-                             fill="x", padx=16, pady=(6, 8))
-            body.pack(fill="x", padx=16, pady=(0, 12))
+                             fill="x", padx=18, pady=(6, 8))
+            body.pack(fill="x", padx=18, pady=(0, 16))
         return body
 
     # ------------------------------------------------------------------
@@ -219,9 +213,9 @@ class OpenRouterSetupPage(ctk.CTkFrame):
         card = theme.card(self._body)
         card.pack(fill="x", pady=(0, 10))
         ctk.CTkLabel(card, text=self._t("openrouter_setup_disabled_title"), font=theme.FONT_LABEL,
-                     text_color=theme.COLOR_TEXT, anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+                     text_color=theme.COLOR_TEXT, anchor="w").pack(fill="x", padx=18, pady=(14, 2))
         self._wrap_label(card, self._t("openrouter_setup_disabled_text"), theme.FONT_BODY, theme.COLOR_TEXT_DIM,
-                         BODY_WRAP_PAD, fill="x", padx=16, pady=(0, 14))
+                         BODY_WRAP_PAD, fill="x", padx=18, pady=(0, 14))
 
     def _render_step1(self, key_ok: bool):
         state = STEP_DONE if key_ok else STEP_ACTIVE
@@ -230,7 +224,7 @@ class OpenRouterSetupPage(ctk.CTkFrame):
         if key_ok and not self._key_form_open:
             tail = (self._status.key_tail if self._status else "") or ""
             self._note(body, self._t("openrouter_setup_step1_ready", masked=tail), theme.COLOR_SUCCESS)
-            theme.button(body, self._t("openrouter_setup_step1_change_btn"), "secondary", height=34,
+            theme.button(body, self._t("openrouter_setup_step1_change_btn"), "secondary", height=38,
                          command=self._open_key_form).pack(fill="x", pady=(0, 4))
             return
         ctk.CTkLabel(body, text=self._t("openrouter_setup_step1_key_label"), font=theme.FONT_SMALL,
@@ -238,14 +232,14 @@ class OpenRouterSetupPage(ctk.CTkFrame):
         self._key_var = ctk.StringVar(value=self._key_value)
         entry = ctk.CTkEntry(body, textvariable=self._key_var, show="•",
                              placeholder_text=self._t("openrouter_setup_step1_key_placeholder"),
-                             corner_radius=theme.PILL, height=36, font=theme.FONT_BODY)
+                             corner_radius=theme.PILL, height=38, font=theme.FONT_BODY)
         theme.enable_paste(entry)
         entry.pack(fill="x", pady=(0, 6))
         entry.bind("<Return>", lambda _event: self._start_check_key())
         self._key_var.trace_add("write", lambda *_args: self._remember_key())
         if self._checking:
             self._note(body, self._t("openrouter_setup_step1_checking"), theme.ACCENT)
-            busy = theme.button(body, self._t("openrouter_setup_step1_checking"), "secondary", height=36)
+            busy = theme.button(body, self._t("openrouter_setup_step1_checking"), "secondary", height=38)
             busy.configure(state="disabled")
             busy.pack(fill="x", pady=(0, 4))
         else:
@@ -255,9 +249,9 @@ class OpenRouterSetupPage(ctk.CTkFrame):
                 if self._key_detail:
                     self._note(body, self._t("openrouter_setup_detail", detail=self._key_detail),
                                theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
-            theme.button(body, self._t("openrouter_setup_step1_check_btn"), "primary", height=36,
+            theme.button(body, self._t("openrouter_setup_step1_check_btn"), "primary", height=38,
                          command=self._start_check_key).pack(fill="x", pady=(0, 6))
-        theme.button(body, self._t("openrouter_setup_step1_get_btn"), "ghost", height=30, font=theme.FONT_SMALL,
+        theme.button(body, self._t("openrouter_setup_step1_get_btn"), "ghost", height=38, font=theme.FONT_SMALL,
                      command=self._open_keys_page).pack(fill="x", pady=(0, 2))
         self._note(body, self._t("openrouter_setup_step1_note"), theme.COLOR_TEXT_DIM, theme.FONT_SMALL)
 
@@ -405,9 +399,9 @@ class ModelPickerPopup:
     on_pick(model_id) saves the choice; on_close() tells the owner the pop-up is gone.
     """
 
-    WIDTH = 380         # logical px: wide enough for "name · $in / $out"
+    WIDTH = 420         # logical px: wide enough for "name · $in / $out"
     LIST_ROWS = 9
-    ROW_H = 30
+    ROW_H = 34
 
     def __init__(self, anchor, lang: str, api_key: str, current: str, on_pick, on_close=None):
         self.anchor = anchor
@@ -445,8 +439,8 @@ class ModelPickerPopup:
         a = self.anchor
         scale = float(a._get_widget_scaling() or 1.0)
         dark = ctk.get_appearance_mode() == "Dark"
-        card_bg = "#1f1f23" if dark else "#ffffff"
-        edge = "#34343b" if dark else "#d9d9de"
+        card_bg = "#1a1a21" if dark else "#ffffff"
+        edge = theme.current_color(theme.COLOR_BORDER_STRONG)
         # A child of the window, not of the button: a redraw of the card must not take the pop-up with it
         # unnoticed (the owner closes it through close(), which reports back).
         pop = tk.Toplevel(a.winfo_toplevel())
@@ -458,8 +452,8 @@ class ModelPickerPopup:
         body = ctk.CTkFrame(pop, corner_radius=10, fg_color=card_bg, border_width=0)
         body.pack(fill="both", expand=True, padx=1, pady=1)
         self.search_var = ctk.StringVar()
-        self.search = ctk.CTkEntry(body, textvariable=self.search_var, height=32, corner_radius=theme.PILL,
-                                   font=theme.FONT_SMALL, placeholder_text=self._t("openrouter_setup_pick_search"))
+        self.search = ctk.CTkEntry(body, textvariable=self.search_var, height=38, corner_radius=theme.PILL,
+                                   font=theme.FONT_BODY, placeholder_text=self._t("openrouter_setup_pick_search"))
         theme.enable_paste(self.search)
         self.search.pack(fill="x", padx=8, pady=(8, 4))
         self.search.bind("<Return>", lambda _e: self._pick_first())
@@ -477,7 +471,7 @@ class ModelPickerPopup:
         foot.pack(fill="x", padx=8, pady=(4, 8))
         self.synced = ctk.CTkLabel(foot, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_FAINT, anchor="w")
         self.synced.pack(side="left", fill="x", expand=True, padx=(6, 0))
-        theme.button(foot, self._t("openrouter_setup_pick_sync_btn"), "ghost", height=26, font=theme.FONT_SMALL,
+        theme.button(foot, self._t("openrouter_setup_pick_sync_btn"), "ghost", height=30, font=theme.FONT_SMALL,
                      command=lambda: self._load(force=True)).pack(side="right")
 
         pop.update_idletasks()
@@ -653,7 +647,7 @@ class ModelPickerPopup:
                 self._row(model_id)
             if len(matches) > len(shown):
                 left = min(PICKER_BATCH, len(matches) - len(shown))
-                theme.button(self.list, self._t("openrouter_setup_pick_more", count=left), "ghost", height=28,
+                theme.button(self.list, self._t("openrouter_setup_pick_more", count=left), "ghost", height=38,
                              font=theme.FONT_SMALL, command=self._more).pack(fill="x", pady=(4, 4))
             if not matches:
                 ctk.CTkLabel(self.list, text=self._t("openrouter_setup_pick_empty"), font=theme.FONT_SMALL,

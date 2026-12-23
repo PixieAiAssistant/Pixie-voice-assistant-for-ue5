@@ -4520,3 +4520,27 @@ _CURSOR: dict[str, dict[str, str]] = {
 for _lang_code, _texts in _CURSOR.items():
     UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
 del _lang_code, _texts
+
+
+# The menu, the groups of the settings and the steps of the setup.
+_PAGES: dict[str, dict[str, str]] = {
+    "en": {"settings_assistant": "Assistant", "nav_home": "Home", "settings_look": "Interface", "settings_ai": "Voice AI", "step_check": "Summary",
+           "unsaved_drop": "Don't save", "unsaved_stay": "Keep editing"},
+    "ru": {"settings_assistant": "Ассистент", "nav_home": "Главная", "settings_look": "Интерфейс", "settings_ai": "Голосовой AI", "step_check": "Проверка",
+           "unsaved_drop": "Не сохранять", "unsaved_stay": "Вернуться к настройкам"},
+    "uk": {"settings_assistant": "Асистент", "nav_home": "Головна", "settings_look": "Інтерфейс", "settings_ai": "Голосовий AI", "step_check": "Перевірка",
+           "unsaved_drop": "Не зберігати", "unsaved_stay": "Повернутися до налаштувань"},
+    "es": {"settings_assistant": "Asistente", "nav_home": "Inicio", "settings_look": "Interfaz", "settings_ai": "IA de voz", "step_check": "Resumen",
+           "unsaved_drop": "No guardar", "unsaved_stay": "Seguir editando"},
+    "zh": {"settings_assistant": "助手", "nav_home": "主页", "settings_look": "界面", "settings_ai": "语音 AI", "step_check": "确认",
+           "unsaved_drop": "不保存", "unsaved_stay": "继续编辑"},
+    "hi": {"settings_assistant": "असिस्टेंट", "nav_home": "होम", "settings_look": "इंटरफ़ेस", "settings_ai": "वॉइस AI", "step_check": "सारांश",
+           "unsaved_drop": "सहेजें नहीं", "unsaved_stay": "संपादन जारी रखें"},
+    "fr": {"settings_assistant": "Assistant", "nav_home": "Accueil", "settings_look": "Interface", "settings_ai": "IA vocale", "step_check": "Récapitulatif",
+           "unsaved_drop": "Ne pas enregistrer", "unsaved_stay": "Continuer les modifications"},
+    "de": {"settings_assistant": "Assistent", "nav_home": "Start", "settings_look": "Oberfläche", "settings_ai": "Sprach-KI", "step_check": "Übersicht",
+           "unsaved_drop": "Nicht speichern", "unsaved_stay": "Weiter bearbeiten"},
+}
+for _lang_code, _texts in _PAGES.items():
+    UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
+del _lang_code, _texts

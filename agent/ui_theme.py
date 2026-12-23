@@ -10,53 +10,62 @@ import tkinter as tk
 
 import customtkinter as ctk
 
-# The window style mirrors the floating control panel (control_pill.py): a near-black HUD, hairline borders,
-# capsule controls, one quiet indigo accent and a soft status dot. Rules of the system:
-#   * surfaces, not boxes: content sits on rounded groups with a hairline edge, rows inside a group are split
-#     by hairlines (like macOS settings), never by nested bordered cards;
-#   * one primary action per screen (indigo capsule); everything else is a quiet secondary capsule or a link;
-#   * text is short and muted; no emoji on buttons (clean_label strips the ones the translations carry).
-RADIUS = 16                 # groups
-PILL = 100                  # buttons/fields: CTk caps the radius at half the height itself -> a capsule
-_UI = "Segoe UI"
-_UI_SEMI = "Segoe UI Semibold"
-FONT_HERO = (_UI_SEMI, 24)
-FONT_TITLE = (_UI_SEMI, 21)
-FONT_SUBTITLE = (_UI, 13)
-FONT_LABEL = (_UI_SEMI, 12)
-FONT_BODY = (_UI, 12)
-FONT_SMALL = (_UI, 11)
-FONT_CAPS = (_UI_SEMI, 10)
-FONT_BUTTON = (_UI_SEMI, 12)
+# The look of the app's windows (the floating control panel has its own style in control_pill.py):
+#   * ink and paper: a near-black or warm white ground, soft rounded cards with a hairline edge, a lot of air;
+#   * one strong button per screen, in the colour of the text (ivory on ink, ink on paper); the rest is quiet;
+#   * violet only marks what is chosen or alive: switches, links, Pixie's aura;
+#   * every icon comes from Windows' own icon font (icon()), never an emoji; text is short.
+RADIUS = 18                 # cards
+PILL = 11                   # buttons, fields, lists: one radius for every control
 
-ACCENT = ("#5856d6", "#5e5ce6")          # indigo, like the "Undo" chip on the panel
-ACCENT_HOVER = ("#4a48c4", "#6f6df0")
-ACCENT_SOFT = ("#ebebfb", "#25244a")     # selected segment / soft badges
-ACCENT_2 = ("#5856d6", "#a5a3ff")        # links
-COLOR_SUCCESS = ("#1f9d45", "#30d158")
-COLOR_WARNING = ("#c77700", "#ffb340")
-COLOR_DANGER = ("#e0352b", "#ff453a")
-COLOR_DANGER_HOVER = ("#c42b22", "#ff6259")
-COLOR_ONLINE = "#30d158"
-COLOR_OFFLINE = "#8e8e93"
+
+def _has_font(file_name: str) -> bool:
+    import os
+    return os.path.isfile(os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", file_name))
+
+
+# Windows 11 has the finer Segoe UI Variable (Tk knows its cuts by these shortened names), Windows 10 plain Segoe UI.
+_VARIABLE = _has_font("SegUIVar.ttf")
+_UI = "Segoe UI Variable Text" if _VARIABLE else "Segoe UI"
+_UI_SEMI = "Segoe UI Variable Text Semibold" if _VARIABLE else "Segoe UI Semibold"
+_UI_DISPLAY = "Segoe UI Variable Display Semib" if _VARIABLE else "Segoe UI Semibold"
+FONT_HERO = (_UI_DISPLAY, 28)
+FONT_TITLE = (_UI_DISPLAY, 24)
+FONT_SUBTITLE = (_UI, 14)
+FONT_LABEL = (_UI_SEMI, 13)
+FONT_BODY = (_UI, 13)
+FONT_SMALL = (_UI, 12)
+FONT_CAPS = (_UI_SEMI, 12)
+FONT_BUTTON = (_UI_SEMI, 13)
+
+ACCENT = ("#5b4fe0", "#7a6cff")
+ACCENT_HOVER = ("#4a3fca", "#8f83ff")
+ACCENT_SOFT = ("#eceafc", "#262245")     # the chosen row of a list, soft badges
+ACCENT_2 = ("#5145cf", "#b1a8ff")        # links
+COLOR_SUCCESS = ("#1b7f3b", "#4cd787")
+COLOR_WARNING = ("#a86200", "#ffbd59")
+COLOR_DANGER = ("#c8322b", "#ff6b62")
+COLOR_DANGER_HOVER = ("#a92620", "#ff857d")
+COLOR_ONLINE = "#3ddc84"
+COLOR_OFFLINE = "#8a8996"
 COLOR_SPEAKING = "#a78bfa"
 
 
 # (light, dark): color tuples for CTk that switch automatically
 # when ctk.set_appearance_mode(...) is called, without rebuilding the window.
-COLOR_BG = ("#f4f4f6", "#0e0e10")
-COLOR_CARD = ("#ffffff", "#18181b")      # groups: the panel's body color
-COLOR_TEXT = ("#1c1c1e", "#f2f2f5")
-COLOR_TEXT_DIM = ("#6e6e73", "#8e8e96")
-COLOR_TEXT_FAINT = ("#a1a1a6", "#5c5c64")
-COLOR_BORDER = ("#e2e2e7", "#27272c")    # hairlines
-COLOR_BORDER_STRONG = ("#d1d1d6", "#3a3a41")
-COLOR_ENTRY = ("#f2f2f5", "#1f1f23")
-COLOR_CONTROL = ("#ececf0", "#26262b")   # capsule buttons, like the panel's mic button
-COLOR_CONTROL_HOVER = ("#e1e1e6", "#313137")
-COLOR_HERO = ("#5856d6", "#1c1c1f")      # the big capsule on the home screen: indigo in light mode, the panel in dark
-COLOR_HERO_TEXT_DIM = ("#e2e1ff", "#9a9aa2")
-COLOR_HERO_BORDER = ("#5856d6", "#424248")
+COLOR_BG = ("#f4f3f0", "#0a0a0d")
+COLOR_CARD = ("#ffffff", "#141419")
+COLOR_TEXT = ("#17161c", "#f3f1ec")
+COLOR_TEXT_DIM = ("#5f5d68", "#a19fac")
+COLOR_TEXT_FAINT = ("#76747f", "#7d7b89")
+COLOR_BORDER = ("#e6e4de", "#23232b")    # hairlines
+COLOR_BORDER_STRONG = ("#d2cfc7", "#3a3945")
+COLOR_ENTRY = ("#f7f6f3", "#0f0f14")
+COLOR_CONTROL = ("#efede8", "#1f1f27")
+COLOR_CONTROL_HOVER = ("#e4e1da", "#2b2b35")
+COLOR_INK = ("#17161c", "#f3f1ec")       # the strong button
+COLOR_INK_HOVER = ("#34323d", "#ffffff")
+COLOR_INK_TEXT = ("#ffffff", "#111015")
 
 
 def clean_label(text: str) -> str:
@@ -81,14 +90,15 @@ def _install_ctk_theme() -> None:
                           border_color=L(COLOR_BORDER), text_color=["#ffffff", "#ffffff"],
                           text_color_disabled=["#a1a1a6", "#6e6e73"])
     t["CTkLabel"]["text_color"] = L(COLOR_TEXT)
-    t["CTkEntry"].update(corner_radius=12, border_width=1, fg_color=L(COLOR_ENTRY), border_color=L(COLOR_BORDER),
+    t["CTkEntry"].update(corner_radius=PILL, border_width=1, fg_color=L(COLOR_ENTRY), border_color=L(COLOR_BORDER),
                          text_color=L(COLOR_TEXT), placeholder_text_color=L(COLOR_TEXT_DIM))
     for name in ("CTkCheckBox", "CTkRadioButton"):
         t[name].update(fg_color=L(ACCENT), hover_color=L(ACCENT_HOVER), border_color=L(COLOR_BORDER),
                        text_color=L(COLOR_TEXT))
-    t["CTkCheckBox"]["corner_radius"] = 6
+    t["CTkCheckBox"].update(corner_radius=6, border_width=1, border_color=L(COLOR_BORDER_STRONG))
+    t["CTkRadioButton"].update(border_width_unchecked=1, border_color=L(COLOR_BORDER_STRONG))
     # No border: an invisible one made the track thinner than its own knob.
-    t["CTkSwitch"].update(border_width=0, fg_color=L(COLOR_CONTROL), progress_color=L(ACCENT), button_color=["#ffffff", "#ebebf0"],
+    t["CTkSwitch"].update(border_width=0, fg_color=["#cfccc4", "#34343f"], progress_color=L(ACCENT), button_color=["#ffffff", "#ebebf0"],
                           button_hover_color=["#ffffff", "#ffffff"], text_color=L(COLOR_TEXT))
     t["CTkProgressBar"].update(fg_color=L(COLOR_CONTROL), progress_color=L(ACCENT), border_color=L(COLOR_BORDER))
     t["CTkSlider"].update(fg_color=L(COLOR_CONTROL), progress_color=L(ACCENT), button_color=["#ffffff", "#ebebf0"],
@@ -101,17 +111,15 @@ def _install_ctk_theme() -> None:
                             text_color=L(COLOR_TEXT))
     t["CTkScrollbar"].update(fg_color="transparent", button_color=L(COLOR_BORDER),
                              button_hover_color=L(COLOR_BORDER_STRONG))
-    t["CTkSegmentedButton"].update(corner_radius=PILL, border_width=2, fg_color=L(COLOR_CONTROL),
-                                   selected_color=L(ACCENT), selected_hover_color=L(ACCENT_HOVER),
+    t["CTkSegmentedButton"].update(corner_radius=PILL, border_width=3, fg_color=L(COLOR_CONTROL),
+                                   selected_color=["#ffffff", "#3a3947"], selected_hover_color=["#ffffff", "#44434f"],
                                    unselected_color=L(COLOR_CONTROL), unselected_hover_color=L(COLOR_CONTROL_HOVER),
-                                   text_color=["#1c1c1e", "#ebebf0"])
-    t["CTkTextbox"].update(corner_radius=12, border_width=1, fg_color=L(COLOR_ENTRY), border_color=L(COLOR_BORDER),
+                                   text_color=L(COLOR_TEXT_DIM))
+    t["CTkTextbox"].update(corner_radius=PILL, border_width=1, fg_color=L(COLOR_ENTRY), border_color=L(COLOR_BORDER),
                            text_color=L(COLOR_TEXT))
     t["CTkScrollableFrame"]["label_fg_color"] = L(COLOR_CARD)
     t["DropdownMenu"].update(fg_color=L(COLOR_CARD), hover_color=L(COLOR_CONTROL_HOVER), text_color=L(COLOR_TEXT))
-    t["CTkFont"]["Windows"] = {"family": "Segoe UI", "size": 12, "weight": "normal"}
-    t["CTkOptionMenu"]["corner_radius"] = 10
-    t["CTkComboBox"]["corner_radius"] = 10
+    t["CTkFont"]["Windows"] = {"family": _UI, "size": 13, "weight": "normal"}
 
 
 THEMES = ("system", "light", "dark")
@@ -223,6 +231,11 @@ def _inset_switch_knob() -> None:
 _inset_switch_knob()
 
 
+def plain_title(text: str) -> str:
+    """A page title without the emoji at its end: Tk draws it as a black outline."""
+    return clean_label(text).rstrip(" \U0001f389\U0001f44b\ufe0f")
+
+
 def apply_theme(theme: str) -> None:
     """theme: 'system' | 'light' | 'dark'. Switches the CTk mode on the fly."""
     ctk.set_appearance_mode(resolve_theme(theme))
@@ -250,6 +263,7 @@ class freeze_redraw:
             import ctypes
             top = self.win.winfo_toplevel()
             if top.winfo_viewable():
+                top.update_idletasks()     # a size still on its way got lost in the freeze: Tk kept laying out for the old one
                 self.hwnd = ctypes.windll.user32.GetParent(top.winfo_id()) or top.winfo_id()
                 ctypes.windll.user32.SendMessageW(self.hwnd, self.WM_SETREDRAW, 0, 0)
         except Exception:
@@ -343,12 +357,13 @@ def center_window(win, width: int, height: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# One window shape for the whole app: home, settings and the first-run wizard open at the same portrait size,
+# One window shape for the whole app: home, settings and the first-run wizard open at the same size,
 # with the same frame (the title bar takes the window's background colour, rounded corners, a hairline edge).
 # ---------------------------------------------------------------------------
-APP_W, APP_H = 468, 760          # logical px: the home screen's size, now shared by settings and the wizard
-APP_MIN_W, APP_MIN_H = 420, 560
-APP_PAD_X = 22                   # the column's side margins in all three windows
+APP_W, APP_H = 960, 680          # logical px: Pixie's panel on the left, the page on the right
+APP_MIN_W, APP_MIN_H = 800, 480
+SIDE_W = 276                     # the panel on the left
+APP_PAD_X = 20                   # the margin around both
 _STYLED: list = []               # windows whose frame follows live theme switches
 
 
@@ -382,7 +397,7 @@ def _style_frame_now(win) -> None:
                 break
         pref = ctypes.c_int(2)                                  # DWMWCP_ROUND
         dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
-        for attr, pair in ((34, COLOR_BORDER_STRONG), (35, COLOR_BG), (36, COLOR_TEXT_DIM)):
+        for attr, pair in ((34, COLOR_BORDER_STRONG), (35, COLOR_BG), (36, COLOR_TEXT_FAINT)):
             color = _colorref(current_color(pair))              # border, caption, caption text
             dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(color), ctypes.sizeof(color))
     except Exception:
@@ -440,15 +455,15 @@ group = card
 
 def hairline(master, padx: int = 16) -> ctk.CTkFrame:
     """The separator between rows of one group."""
-    line = ctk.CTkFrame(master, height=1, corner_radius=0, fg_color=COLOR_BORDER)
+    # bg_color too: a 1 px high CTkFrame draws no body of its own, and the line was not seen at all.
+    line = ctk.CTkFrame(master, height=1, corner_radius=0, fg_color=COLOR_BORDER, bg_color=COLOR_BORDER)
     line.pack(fill="x", padx=padx)
     return line
 
 
 def caps(master, text: str) -> ctk.CTkLabel:
-    """A group caption above a group: small, uppercase, faint (like "SESSIONS" in the second-brain window)."""
-    return ctk.CTkLabel(master, text=clean_label(text).upper(), font=FONT_CAPS, text_color=COLOR_TEXT_FAINT,
-                        anchor="w", height=18)
+    """A caption above a group."""
+    return ctk.CTkLabel(master, text=clean_label(text), font=FONT_CAPS, text_color=COLOR_TEXT_DIM, anchor="w", height=18)
 
 
 def autowrap(label: ctk.CTkLabel, pad: int = 0, minimum: int = 120) -> ctk.CTkLabel:
@@ -457,6 +472,8 @@ def autowrap(label: ctk.CTkLabel, pad: int = 0, minimum: int = 120) -> ctk.CTkLa
     the label itself would wrap it narrower and narrower."""
     parent = label.master
     state = {"width": 0}
+    if label.cget("height") == 28:              # CTk's default is taller than a line and left odd gaps under titles
+        label.configure(height=18)
 
     def on_resize(_event=None):
         try:
@@ -477,40 +494,44 @@ def autowrap(label: ctk.CTkLabel, pad: int = 0, minimum: int = 120) -> ctk.CTkLa
 
 def _button_style(kind: str) -> dict:
     return {
-        "primary": dict(fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#ffffff"),
+        "primary": dict(fg_color=COLOR_INK, hover_color=COLOR_INK_HOVER, text_color=COLOR_INK_TEXT,
+                        text_color_disabled=("#a3a1aa", "#6b6a74")),
         "secondary": dict(fg_color=COLOR_CONTROL, hover_color=COLOR_CONTROL_HOVER, text_color=COLOR_TEXT),
         "ghost": dict(fg_color="transparent", hover_color=COLOR_CONTROL, text_color=COLOR_TEXT_DIM),
         "danger": dict(fg_color=COLOR_DANGER, hover_color=COLOR_DANGER_HOVER, text_color="#ffffff"),
         "link": dict(fg_color="transparent", hover_color=COLOR_CONTROL, text_color=ACCENT_2, anchor="w"),
-        "light": dict(fg_color=("#ffffff", "#f2f2f5"), hover_color=("#e9e9ee", "#ffffff"), text_color="#111113"),
-        "dark": dict(fg_color=("#2c2c30", "#2c2c30"), hover_color=("#3a3a40", "#3a3a40"), text_color="#f2f2f5"),
     }.get(kind) or {}
 
 
-def button(master, text: str = "", kind: str = "primary", height: int = 36, **kwargs) -> ctk.CTkButton:
-    """Capsule button. kind: primary (indigo) | secondary (like the panel buttons) | ghost | danger | link | light."""
+def button(master, text: str = "", kind: str = "primary", height: int = 38, icon_name: str = "", **kwargs) -> ctk.CTkButton:
+    """kind: primary (the strong one) | secondary | ghost | danger | link."""
     opts = dict(_button_style(kind) or _button_style("primary"))
     opts.update(corner_radius=PILL, border_width=0, height=height, font=FONT_BUTTON if kind != "link" else FONT_BODY)
+    if icon_name:
+        opts.update(image=icon(icon_name, 15, opts["text_color"]), compound="left")
     opts.update(kwargs)
     return ctk.CTkButton(master, text=clean_label(text), **opts)
 
 
-def restyle_button(btn: ctk.CTkButton, kind: str) -> None:
-    btn.configure(**{k: v for k, v in _button_style(kind).items() if k != "anchor"})
+def restyle_button(btn: ctk.CTkButton, kind: str, icon_name: str = "") -> None:
+    style = {k: v for k, v in _button_style(kind).items() if k != "anchor"}
+    if icon_name:
+        style["image"] = icon(icon_name, 15, style["text_color"])
+    btn.configure(**style)
 
 
 def option_menu(master, **kwargs) -> ctk.CTkOptionMenu:
     """Drop-down in the style of the panel buttons (colors come from the theme)."""
     for key in ("fg_color", "button_color", "button_hover_color", "corner_radius"):
         kwargs.pop(key, None)
-    kwargs.setdefault("height", 32)
+    kwargs.setdefault("height", 38)
     kwargs.setdefault("anchor", "w")
     # CTk's default grows the menu to its longest item: a long microphone name pushed the field (and the
     # window's content) past the right edge. A fixed width clips the text inside the field instead.
     kwargs.setdefault("dynamic_resizing", False)
     kwargs.setdefault("font", FONT_BODY)
     kwargs.setdefault("dropdown_font", FONT_BODY)
-    return _PopupOptionMenu(master, corner_radius=10, **kwargs)
+    return _PopupOptionMenu(master, corner_radius=PILL, **kwargs)
 
 
 class _PopupOptionMenu(ctk.CTkOptionMenu):
@@ -523,7 +544,7 @@ class _PopupOptionMenu(ctk.CTkOptionMenu):
     """
 
     MAX_ROWS = 9
-    ROW_H = 32
+    ROW_H = 36
 
     def __init__(self, *args, **kwargs):
         self._emoji_photo = None
@@ -585,6 +606,29 @@ class _PopupOptionMenu(ctk.CTkOptionMenu):
         super()._set_scaling(*args, **kwargs)
         self._decorate()
 
+    def _draw(self, no_color_updates=False):
+        """A thin chevron instead of CTk's thick tick."""
+        super()._draw(no_color_updates)
+        try:
+            from PIL import ImageTk
+            scale = float(self._get_widget_scaling() or 1.0)
+            colour = self._apply_appearance_mode(COLOR_TEXT_DIM)
+            size = round(11 * scale)
+            if getattr(self, "_chevron_key", None) != (colour, size):
+                glyph = _glyph("down", colour)
+                if glyph is None:
+                    return
+                from PIL import Image
+                self._chevron = ImageTk.PhotoImage(glyph.resize((size, size), Image.LANCZOS), master=self)
+                self._chevron_key = (colour, size)
+            self._canvas.itemconfigure("dropdown_arrow", state="hidden")
+            self._canvas.delete("pixie_chevron")
+            self._canvas.create_image(self._apply_widget_scaling(self._current_width - 19),
+                                      self._apply_widget_scaling(self._current_height / 2), image=self._chevron,
+                                      tags="pixie_chevron")
+        except Exception:            # another CustomTkinter version: its own arrow
+            self._canvas.itemconfigure("dropdown_arrow", state="normal")
+
     # CTk calls these two on a click
     def _clicked(self, event=0):
         import time
@@ -606,8 +650,8 @@ class _PopupOptionMenu(ctk.CTkOptionMenu):
     def _show_popup(self):
         scale = float(self._get_widget_scaling() or 1.0)
         dark = ctk.get_appearance_mode() == "Dark"
-        card_bg = "#1f1f23" if dark else "#ffffff"
-        edge = "#34343b" if dark else "#d9d9de"
+        card_bg = "#1a1a21" if dark else "#ffffff"
+        edge = current_color(COLOR_BORDER_STRONG)
         pop = tk.Toplevel(self)
         pop.withdraw()
         pop.overrideredirect(True)
@@ -828,10 +872,11 @@ class _Segmented(ctk.CTkSegmentedButton):
                 user_command(self._to_orig.get(shown, shown))
 
         super().__init__(master, values=list(self._to_clean.values()), command=relay, **kwargs)
-        # CTkButton keeps half its height free on both sides of the text; five brand names in the 480 px window lost
+        # CTkButton keeps half its height free on both sides of the text; five brand names in a narrow window lost
         # their first and last letters to it («laude Code», «OpenRoute»). The capsule's ends need only a few pixels.
         for item in self._buttons_dict.values():
             self._tighten(item)
+        self._keep_edge(list(self._buttons_dict.values())[-1])
 
     @staticmethod
     def _tighten(item) -> None:
@@ -845,7 +890,27 @@ class _Segmented(ctk.CTkSegmentedButton):
         item._create_grid = create_grid
         create_grid()
 
-    # The chosen part is the accent colour in both themes, so its label is white in both (it was black on violet in light).
+    def _keep_edge(self, item) -> None:
+        original = item._draw
+
+        def draw(*args, **kwargs):
+            original(*args, **kwargs)
+            self._clear_edge()
+
+        item._draw = draw
+        self._clear_edge()
+
+    def _draw(self, no_color_updates=False):
+        super()._draw(no_color_updates)
+        self._clear_edge()
+
+    def _clear_edge(self) -> None:
+        """At 125/150 % the last button's drawing ends a pixel before its canvas does, and the canvas is the colour of
+        the bar: that pixel was a stray line at the right end. Give it the colour behind the bar instead."""
+        buttons = list(getattr(self, "_buttons_dict", {}).values())
+        if buttons:
+            buttons[-1]._canvas.configure(bg=self._apply_appearance_mode(self._bg_color))
+
     def _unselect_button_by_value(self, value):
         super()._unselect_button_by_value(value)
         if value in self._buttons_dict:
@@ -853,7 +918,7 @@ class _Segmented(ctk.CTkSegmentedButton):
 
     def _select_button_by_value(self, value):
         super()._select_button_by_value(value)
-        self._buttons_dict[value].configure(text_color="#ffffff")
+        self._buttons_dict[value].configure(text_color=COLOR_TEXT)
 
     def set(self, value, *args, **kwargs):
         return super().set(self._to_clean.get(value, value), *args, **kwargs)
@@ -865,7 +930,7 @@ class _Segmented(ctk.CTkSegmentedButton):
 
 def segmented(master, values: list[str], command=None, **kwargs) -> ctk.CTkSegmentedButton:
     """Capsule toggle (theme, modes)."""
-    kwargs.setdefault("height", 30)
+    kwargs.setdefault("height", 38)
     kwargs.setdefault("font", FONT_BODY)
     return _Segmented(master, values=values, command=command, corner_radius=PILL, **kwargs)
 
@@ -876,9 +941,8 @@ class ScrollArea(ctk.CTkScrollableFrame):
     CustomTkinter registers a CTkScrollableFrame for light/dark switches but never repaints its
     canvas, so the area around the content would keep the old theme's colour. This subclass
     recolours it (the frame is transparent: the canvas shows the window background).
-    The scrollbar is invisible until hovered (it takes the background colour). scrollbar=False drops it
-    altogether: the column still scrolls with the mouse wheel (the short home screen — a gray bar along the
-    whole window edge looked like a stray line next to the cards).
+    The thin scrollbar is seen only while there is something to scroll. scrollbar=False drops it altogether: the
+    column still scrolls with the mouse wheel.
     """
 
     WHEEL_STEP = 72          # logical px per wheel notch (CTk's own was 20 px: the settings crawled)
@@ -895,9 +959,19 @@ class ScrollArea(ctk.CTkScrollableFrame):
             # Every move of the scrollbar used to scroll the canvas at once, faster than the cards could repaint:
             # dragging the bar left stripes of half-drawn cards ("ghosting"). Moves are now coalesced and each one
             # is painted completely before the next.
-            self._scrollbar.configure(command=self._on_scrollbar)
+            self._scrollbar.configure(command=self._on_scrollbar, width=12)
+            self._parent_canvas.configure(yscrollcommand=self._on_view)
         except Exception:
             pass
+        self._bar_needed = None
+
+    def _on_view(self, first, last) -> None:
+        self._scrollbar.set(first, last)
+        needed = float(first) > 0.0 or float(last) < 1.0
+        if needed != self._bar_needed:
+            self._bar_needed = needed
+            self._scrollbar.configure(button_color=COLOR_BORDER_STRONG if needed else COLOR_BG,
+                                      button_hover_color=COLOR_TEXT_FAINT if needed else COLOR_BG)
 
     def _step_px(self) -> int:
         try:
@@ -1032,9 +1106,12 @@ class Tooltip:
             tip.wm_overrideredirect(True)
             tip.attributes("-topmost", True)
             dark = ctk.get_appearance_mode() == "Dark"
-            tk.Label(tip, text=text, font=(_UI, 9), justify="left",
-                     bg="#2c2c30" if dark else "#1c1c1e", fg="#f2f2f5", padx=8, pady=4).pack()
+            back = "#2a2a33" if dark else "#201f26"
+            tk.Label(tip, text=text, font=(_UI, 9), justify="left", bg=back, fg="#f3f1ec", padx=11, pady=7,
+                     wraplength=round(340 * float(ctk.ScalingTracker.get_window_scaling(self.widget.winfo_toplevel())
+                                                  or 1.0))).pack()
             tip.update_idletasks()
+            _round_window(tip, back)
             x = self.widget.winfo_rootx() + self.widget.winfo_width() // 2 - tip.winfo_reqwidth() // 2
             y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
             screen_w = self.widget.winfo_screenwidth()
@@ -1060,37 +1137,18 @@ def section_title(master, text: str) -> ctk.CTkLabel:
 
 
 def orb_image(size: int, color: str, bg: str, glow: float, lit: bool = True):
-    """The status dot as a glass bead: a soft halo, a rim one shade darker, the core with a light-to-dark
-    fall-off and a small highlight. Drawn 4× and scaled down, so it is smooth at any size and DPI."""
+    """A lamp: a flat dot with a soft halo. Drawn 4× and scaled down, so it is smooth at any size and DPI."""
     from PIL import Image, ImageDraw, ImageFilter
-    k = 4
-    S = size * k
-    c = S / 2
-    rgb = _hex_to_rgb(color)
-    layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    side = size * 4
+    c, rgb = side / 2, _hex_to_rgb(color)
+    base = Image.new("RGBA", (side, side), _hex_to_rgb(bg) + (255,))
     if lit:
-        halo = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-        hr = S * (0.30 + 0.12 * glow)
-        ImageDraw.Draw(halo).ellipse((c - hr, c - hr, c + hr, c + hr), fill=rgb + (int(60 + 90 * glow),))
-        layer.alpha_composite(halo.filter(ImageFilter.GaussianBlur(S * 0.08)))
-    r = S * 0.24
-    draw = ImageDraw.Draw(layer)
-    draw.ellipse((c - r, c - r, c + r, c + r), fill=_hex_to_rgb(_blend(color, "#000000", 0.30)) + (255,))
-    # the core: concentric rings from the edge colour to a lighter centre shifted up-left (a lit sphere)
-    ri = r - max(k, S * 0.03)
-    steps = 14
-    for i in range(steps):
-        t = i / (steps - 1)
-        rr = ri * (1 - 0.55 * t)
-        ox, oy = -ri * 0.18 * t, -ri * 0.22 * t
-        col = _blend(color, "#ffffff", 0.32 * t)
-        draw.ellipse((c + ox - rr, c + oy - rr, c + ox + rr, c + oy + rr), fill=_hex_to_rgb(col) + (255,))
-    shine = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    sx, sy, sr = c - ri * 0.36, c - ri * 0.42, ri * 0.30
-    ImageDraw.Draw(shine).ellipse((sx - sr, sy - sr, sx + sr, sy + sr), fill=(255, 255, 255, 150))
-    layer.alpha_composite(shine.filter(ImageFilter.GaussianBlur(S * 0.025)))
-    base = Image.new("RGBA", (S, S), _hex_to_rgb(bg) + (255,))
-    base.alpha_composite(layer)
+        halo = Image.new("RGBA", (side, side), rgb + (0,))
+        r = side * (0.30 + 0.10 * glow)
+        ImageDraw.Draw(halo).ellipse((c - r, c - r, c + r, c + r), fill=rgb + (int(50 + 80 * glow),))
+        base.alpha_composite(halo.filter(ImageFilter.GaussianBlur(side * 0.06)))
+    r = side * 0.2
+    ImageDraw.Draw(base).ellipse((c - r, c - r, c + r, c + r), fill=rgb + (255,))
     return base.convert("RGB").resize((size, size), Image.LANCZOS)
 
 
@@ -1102,7 +1160,7 @@ class StatusOrb(tk.Canvas):
     ovals are the fallback when Pillow is missing.
     """
 
-    COLORS = {"offline": COLOR_OFFLINE, "starting": "#6d6bf0", "online": COLOR_ONLINE, "error": "#ff453a"}
+    COLORS = {"offline": COLOR_OFFLINE, "starting": "#7a6cff", "online": COLOR_ONLINE, "error": "#ff5a50"}
     LEVELS = 12                 # glow steps of the animation (pictures are cached per step)
 
     def __init__(self, master, size: int = 22, bg_pair=None, **kwargs):
@@ -1183,53 +1241,10 @@ class StatusOrb(tk.Canvas):
         super().destroy()
 
 
-def _icon_layer(size: int):
-    from PIL import Image, ImageDraw
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    return img, ImageDraw.Draw(img)
-
-
-def sun_icon(size: int = 96, color: str = "#f2f2f5"):
-    """A sun: a disc and eight rounded rays (the theme button in dark mode)."""
-    import math
-    img, d = _icon_layer(size)
-    c = size / 2
-    rgb = _hex_to_rgb(color) + (255,)
-    r = size * 0.19
-    d.ellipse((c - r, c - r, c + r, c + r), fill=rgb)
-    w = size * 0.085
-    for i in range(8):
-        a = math.pi / 4 * i
-        x0, y0 = c + math.cos(a) * size * 0.31, c + math.sin(a) * size * 0.31
-        x1, y1 = c + math.cos(a) * size * 0.43, c + math.sin(a) * size * 0.43
-        d.line((x0, y0, x1, y1), fill=rgb, width=int(w))
-        for x, y in ((x0, y0), (x1, y1)):
-            d.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=rgb)
-    return img
-
-
-def moon_icon(size: int = 96, color: str = "#1c1c1e"):
-    """A crescent moon (the theme button in light mode)."""
-    from PIL import Image, ImageChops, ImageDraw
-    c = size / 2
-    r = size * 0.36
-    disc = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(disc).ellipse((c - r, c - r, c + r, c + r), fill=255)
-    bite = Image.new("L", (size, size), 0)
-    bx, by, br = c + size * 0.17, c - size * 0.14, r * 0.86
-    ImageDraw.Draw(bite).ellipse((bx - br, by - br, bx + br, by + br), fill=255)
-    mask = ImageChops.subtract(disc, bite)
-    img = Image.new("RGBA", (size, size), _hex_to_rgb(color) + (0,))
-    img.putalpha(mask)
-    return img
-
-
 def theme_toggle_icon(px: int = 16):
     """One CTkImage for the theme button: a moon in light mode, a sun in dark mode (CTk swaps them itself)."""
-    try:
-        return ctk.CTkImage(light_image=moon_icon(96, "#1c1c1e"), dark_image=sun_icon(96, "#f2f2f5"), size=(px, px))
-    except Exception:
-        return None
+    moon, sun = _glyph("moon", COLOR_TEXT[0]), _glyph("sun", COLOR_TEXT[1])
+    return ctk.CTkImage(light_image=moon, dark_image=sun, size=(px, px)) if moon and sun else None
 
 
 def toggle_theme(current: str) -> str:
@@ -1340,56 +1355,467 @@ def current_color(pair) -> str:
     return pair[1] if ctk.get_appearance_mode() == "Dark" else pair[0]
 
 
-class LoadingSpinner(tk.Canvas):
-    """Loading animation: rays in a circle with a wave of brightness running over them.
+# ---------------------------------------------------------------------------
+# Icons: Windows' own icon font (Segoe Fluent Icons on 11, Segoe MDL2 Assets on 10; the same code points)
+# ---------------------------------------------------------------------------
+_CODES = {
+    "home": 0xE80F, "settings": 0xE713, "play": 0xE768, "stop": 0xE71A, "power": 0xE7E8, "globe": 0xE774, "mic": 0xE720,
+    "speaker": 0xE767, "folder": 0xE8B7, "document": 0xE8A5, "key": 0xE8D7, "eye": 0xE7B3, "eye_off": 0xED1A,
+    "star": 0xE734, "sun": 0xE706, "moon": 0xE708, "down": 0xE70D, "back": 0xE72B, "check": 0xE73E, "person": 0xE77B,
+    "smile": 0xE76E, "game": 0xE7FC, "robot": 0xE99A, "box": 0xE7B8, "palette": 0xE790, "link": 0xE71B, "picture": 0xE91B,
+    "pointer": 0xE7C9, "keyboard": 0xE765, "refresh": 0xE72C, "window": 0xE8A7, "info": 0xE946, "download": 0xE896,
+    "idea": 0xEA80, "monitor": 0xE7F4,
+}
+_GLYPHS: dict = {}
 
-    Drawn on a plain tk.Canvas (no images), so it needs no assets
-    and looks the same in the light and dark themes.
-    """
 
-    RAYS = 12
-    FRAME_MS = 70
+def _glyph(name: str, colour: str, side: int = 96):
+    """An icon as a side×side RGBA picture; None when the font is not there."""
+    key = (name, colour, side)
+    if key not in _GLYPHS:
+        picture = None
+        try:
+            import os
+            from PIL import Image, ImageDraw, ImageFont
+            fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+            path = next(p for p in (os.path.join(fonts, f) for f in ("SegoeIcons.ttf", "segmdl2.ttf")) if os.path.isfile(p))
+            picture = Image.new("RGBA", (side, side), _hex_to_rgb(colour) + (0,))
+            ImageDraw.Draw(picture).text((side / 2, side / 2), chr(_CODES[name]), font=ImageFont.truetype(path, round(side * 0.96)),
+                                         fill=_hex_to_rgb(colour) + (255,), anchor="mm")
+        except Exception:
+            picture = None
+        _GLYPHS[key] = picture
+    return _GLYPHS[key]
 
-    def __init__(self, master, size: int = 120, **kwargs):
-        self._bg = current_color(COLOR_BG)
-        super().__init__(master, width=size, height=size, bg=self._bg, highlightthickness=0, **kwargs)
-        self._size = size
-        self._step = 0
+
+def icon(name: str, size: int = 16, colour=None):
+    """A CTkImage that follows the theme; None (no picture) without the icon font."""
+    pair = colour or COLOR_TEXT
+    pair = (pair, pair) if isinstance(pair, str) else pair
+    light, dark = _glyph(name, pair[0]), _glyph(name, pair[1])
+    return ctk.CTkImage(light_image=light, dark_image=dark, size=(size, size)) if light and dark else None
+
+
+def icon_tile(master, name: str = "", image=None, size: int = 38) -> ctk.CTkLabel:
+    """The rounded square with an icon at the left of a card's heading."""
+    return _picture_label(master, lambda dark: _tile(name, dark), size) if image is None else ctk.CTkLabel(
+        master, text="", image=image, width=size, height=size)
+
+
+def _tile(name: str, dark: int, side: int = 152):
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    ImageDraw.Draw(img).rounded_rectangle((1, 1, side - 2, side - 2), radius=side * 0.29,
+                                          fill=_hex_to_rgb(ACCENT_SOFT[dark]) + (255,))
+    glyph = _glyph(name, ACCENT_2[dark]) if name else None
+    if glyph is not None:
+        inner = round(side * 0.46)
+        img.alpha_composite(glyph.resize((inner, inner), Image.LANCZOS), ((side - inner) // 2, (side - inner) // 2))
+    return img
+
+
+def _picture_label(master, draw, size: int) -> ctk.CTkLabel:
+    """A label with a picture drawn for each theme (draw(0) light, draw(1) dark)."""
+    try:
+        image = ctk.CTkImage(light_image=draw(0), dark_image=draw(1), size=(size, size))
+    except Exception:
+        image = None
+    return ctk.CTkLabel(master, text="", image=image, width=size, height=size)
+
+
+def badge(master, text: str, state: str = "active", size: int = 26) -> ctk.CTkLabel:
+    """The round number of a step: active | done (a tick) | pending."""
+    def draw(dark: int):
+        from PIL import Image, ImageDraw, ImageFont
+        import os
+        side = size * 5
+        img = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+        pen = ImageDraw.Draw(img)
+        fill, ink = {"active": (COLOR_INK, COLOR_INK_TEXT), "done": (ACCENT_SOFT, ACCENT_2)}.get(
+            state, (COLOR_CONTROL, COLOR_TEXT_FAINT))
+        pen.ellipse((2, 2, side - 3, side - 3), fill=_hex_to_rgb(fill[dark]) + (255,))
+        if state == "done":
+            width = round(side * 0.075)
+            pen.line([(side * 0.31, side * 0.52), (side * 0.45, side * 0.655), (side * 0.70, side * 0.37)],
+                     fill=_hex_to_rgb(ink[dark]) + (255,), width=width, joint="curve")
+        else:
+            font = ImageFont.truetype(os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "seguisb.ttf"),
+                                      round(side * 0.5))
+            pen.text((side / 2, side / 2), text, font=font, fill=_hex_to_rgb(ink[dark]) + (255,), anchor="mm")
+        return img
+    label = _picture_label(master, draw, size)
+    if label.cget("image") is None:
+        label.configure(text="✓" if state == "done" else text)
+    return label
+
+
+# ---------------------------------------------------------------------------
+# Building blocks of the pages
+# ---------------------------------------------------------------------------
+
+def card_head(card_frame, icon_name: str, title: str, image=None):
+    """The heading of a card: an icon, the title with room for a line under it, and room for a control on the right.
+    Returns (text column, right slot)."""
+    head = ctk.CTkFrame(card_frame, fg_color="transparent")
+    head.pack(fill="x", padx=18, pady=14)
+    icon_tile(head, icon_name, image).pack(side="left", padx=(0, 14))
+    right = ctk.CTkFrame(head, fg_color="transparent", width=1, height=1)
+    right.pack(side="right", padx=(14, 0))
+    texts = ctk.CTkFrame(head, fg_color="transparent")
+    texts.pack(side="left", fill="x", expand=True)
+    ctk.CTkLabel(texts, text=clean_label(title), font=(_UI_SEMI, 14), text_color=COLOR_TEXT, anchor="w", height=20).pack(
+        anchor="w", fill="x")
+    return texts, right
+
+
+def form_row(master, label: str, hint: str = "", first: bool = False, wide: bool = False) -> ctk.CTkFrame:
+    """A line of a form: the label (and a hint) on the left, the returned frame for the control on the right.
+    wide=True puts the control under the label, over the whole width."""
+    if not first:
+        hairline(master, padx=0)
+    row = ctk.CTkFrame(master, fg_color="transparent")
+    row.pack(fill="x", pady=13)
+    if not wide:
+        row.grid_columnconfigure(0, weight=5, uniform="form")
+        row.grid_columnconfigure(1, weight=7, uniform="form")
+    left = ctk.CTkFrame(row, fg_color="transparent")
+    right = ctk.CTkFrame(row, fg_color="transparent")
+    if wide:
+        left.pack(fill="x")
+        right.pack(fill="x", pady=(9, 0))
+    else:
+        left.grid(row=0, column=0, sticky="ew", padx=(0, 18))
+        right.grid(row=0, column=1, sticky="ew")
+    autowrap(ctk.CTkLabel(left, text=clean_label(label), font=FONT_LABEL, text_color=COLOR_TEXT, anchor="w", justify="left",
+                          height=20)).pack(anchor="w", fill="x")
+    if hint:
+        autowrap(ctk.CTkLabel(left, text=hint, font=FONT_SMALL, text_color=COLOR_TEXT_DIM, anchor="w",
+                              justify="left")).pack(anchor="w", fill="x", pady=(2, 0))
+    return right
+
+
+def secret_toggle(master, entry: ctk.CTkEntry, tip: str, variable) -> ctk.CTkButton:
+    """The eye next to a key field: shows and hides what is typed."""
+    def flip():
+        variable.set(not variable.get())
+        entry.configure(show="" if variable.get() else "•")
+        eye.configure(image=icon("eye_off" if variable.get() else "eye", 16, COLOR_TEXT_DIM))
+    eye = icon_button(master, "eye", flip, tip)
+    return eye
+
+
+def icon_button(master, name: str, command, tip="", size: int = 38, colour=None, **kwargs) -> ctk.CTkButton:
+    """A square button with an icon only; the tooltip says what it does."""
+    picture = kwargs.pop("image", None) or icon(name, 16, colour or COLOR_TEXT_DIM)
+    options = dict(fg_color=COLOR_CONTROL, hover_color=COLOR_CONTROL_HOVER, text_color=COLOR_TEXT)
+    options.update(kwargs)
+    made = ctk.CTkButton(master, text="" if picture else "•", image=picture, width=size, height=size, corner_radius=PILL,
+                         border_width=0, command=command, **options)
+    if tip:
+        Tooltip(made, tip)
+    return made
+
+
+def nav_button(master, name: str, text: str, command, colour=None) -> ctk.CTkButton:
+    """A line of the menu in the left panel."""
+    return ctk.CTkButton(master, text="  " + clean_label(text), image=icon(name, 16, colour or COLOR_TEXT_DIM), compound="left",
+                         anchor="w", height=38, corner_radius=PILL, border_width=0, font=FONT_BODY, fg_color="transparent",
+                         hover_color=COLOR_CONTROL, text_color=colour or COLOR_TEXT, command=command)
+
+
+def switch(master, variable, command) -> ctk.CTkSwitch:
+    """The app's switch, one size everywhere."""
+    made = ctk.CTkSwitch(master, text="", variable=variable, width=38, height=22, switch_width=38, switch_height=22,
+                         progress_color=ACCENT, command=command)
+    made.grid_columnconfigure(1, minsize=0)      # CTk's gap before the (empty) text pushed the switch off the edge
+    try:
+        made._text_label.grid_remove()
+    except AttributeError:
+        pass
+    return made
+
+
+def hint(master, text) -> ctk.CTkLabel:
+    """A small "i" right after a caption; the explanation is its tooltip."""
+    picture = icon("info", 13, COLOR_TEXT_FAINT)
+    mark = ctk.CTkLabel(master, text="" if picture else "ⓘ", image=picture, width=18, height=18, font=FONT_SMALL,
+                        text_color=COLOR_TEXT_FAINT)
+    mark.pack(side="left", padx=(5, 0))
+    Tooltip(mark, text)
+    return mark
+
+
+def picker_button(master, text: str, command, dim: bool = False) -> ctk.CTkButton:
+    """Looks like option_menu, opens a searchable list of its own."""
+    made = ctk.CTkButton(master, text=text, height=38, corner_radius=PILL, border_width=0, anchor="w", font=FONT_BODY,
+                         fg_color=COLOR_CONTROL, hover_color=COLOR_CONTROL_HOVER,
+                         text_color=COLOR_TEXT_DIM if dim else COLOR_TEXT, command=command)
+    picture = icon("down", 11, COLOR_TEXT_DIM)
+    arrow = ctk.CTkLabel(made, text="" if picture else "▾", image=picture, width=14, height=14, fg_color="transparent")
+    arrow.place(relx=1.0, x=-12, rely=0.5, anchor="e")
+    arrow.bind("<Button-1>", lambda _e: made.invoke())
+    return made
+
+
+class ChoiceGrid(ctk.CTkFrame):
+    """A few answers as tiles instead of a drop-down: all of them are seen at once."""
+
+    def __init__(self, master, labels: dict[str, str], command, columns: int = 2) -> None:
+        super().__init__(master, fg_color="transparent")
+        self._tiles: dict[str, ctk.CTkButton] = {}
+        for i in range(columns):
+            self.grid_columnconfigure(i, weight=1, uniform="choice")
+        for i, (key, text) in enumerate(labels.items()):
+            tile = ctk.CTkButton(self, text=clean_label(text), height=46, width=60, corner_radius=14, border_width=1,
+                                 anchor="w", font=FONT_BODY, hover_color=COLOR_CONTROL, text_color=COLOR_TEXT,
+                                 border_spacing=8, command=lambda k=key: command(k))
+            column = i % columns
+            tile.grid(row=i // columns, column=column, sticky="ew", pady=(0, 10),
+                      padx=(0 if column == 0 else 5, 0 if column == columns - 1 else 5))
+            self._tiles[key] = tile
+        tk.Misc.bind(self, "<Configure>", self._wrap, "+")
+
+    def _wrap(self, _event=None) -> None:
+        """A long answer takes two lines instead of running into the edge."""
+        for tile in self._tiles.values():
+            label = getattr(tile, "_text_label", None)
+            if label is not None and tile.winfo_width() > 1:
+                label.configure(wraplength=max(80, tile.winfo_width() - round(34 * float(tile._get_widget_scaling()))),
+                                justify="left")
+
+    def set(self, key: str) -> None:
+        for name, tile in self._tiles.items():
+            on = name == key
+            tile.configure(border_width=2 if on else 1, border_color=ACCENT if on else COLOR_BORDER,
+                           fg_color=ACCENT_SOFT if on else COLOR_CARD, font=FONT_LABEL if on else FONT_BODY)
+
+
+class ThemeTiles(ctk.CTkFrame):
+    """System / light / dark as three small pictures of the window."""
+
+    def __init__(self, master, labels: dict[str, str], command) -> None:
+        super().__init__(master, fg_color="transparent")
+        self._tiles: dict[str, ctk.CTkButton] = {}
+        for i, (key, text) in enumerate(labels.items()):
+            self.grid_columnconfigure(i, weight=1, uniform="tile")
+            try:
+                picture = ctk.CTkImage(self._preview(key), size=(132, 84))
+            except Exception:
+                picture = None
+            tile = ctk.CTkButton(self, text=clean_label(text), image=picture, compound="top", height=136, width=60,
+                                 corner_radius=16, border_width=1, font=FONT_BODY, fg_color=COLOR_CARD,
+                                 hover_color=COLOR_CONTROL, text_color=COLOR_TEXT, command=lambda k=key: command(k))
+            tile.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 6, 0 if i == len(labels) - 1 else 6))
+            self._tiles[key] = tile
+
+    def set(self, key: str) -> None:
+        for name, tile in self._tiles.items():
+            tile.configure(border_width=2 if name == key else 1, border_color=ACCENT if name == key else COLOR_BORDER)
+
+    @staticmethod
+    def _preview(key: str):
+        from PIL import Image, ImageDraw
+        w, h = 528, 336
+
+        def window(dark: int):
+            img = Image.new("RGB", (w, h), COLOR_BG[dark])
+            pen = ImageDraw.Draw(img)
+            pen.rounded_rectangle((26, 26, 176, h - 26), 26, fill=COLOR_CARD[dark], outline=COLOR_BORDER_STRONG[dark], width=3)
+            pen.ellipse((66, 60, 136, 130), fill=ACCENT[dark])
+            pen.rounded_rectangle((50, 166, 152, 200), 14, fill=COLOR_INK[dark])
+            for y in (26, 128, 230):
+                pen.rounded_rectangle((200, y, w - 26, y + 80), 22, fill=COLOR_CARD[dark], outline=COLOR_BORDER_STRONG[dark],
+                                      width=3)
+                pen.rounded_rectangle((224, y + 32, 350, y + 48), 8, fill=COLOR_BORDER_STRONG[dark])
+            return img
+
+        img = window(1 if key == "dark" else 0)
+        if key == "system":
+            half = Image.new("L", (w, h), 0)
+            ImageDraw.Draw(half).polygon([(w * 0.62, 0), (w, 0), (w, h), (w * 0.38, h)], fill=255)
+            img.paste(window(1), (0, 0), half)
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), 30, fill=255)
+        img.putalpha(mask)
+        return img
+
+
+def ask(window, title: str, text: str, choices, icon_name: str = "info"):
+    """A question in Pixie's own style instead of the grey Windows box. choices: [(value, label, kind)…], the last one is
+    Enter; Esc and closing give None."""
+    result = {"value": None}
+    pop = tk.Toplevel(window)
+    pop.withdraw()
+    pop.overrideredirect(True)
+    pop.transient(window)
+    pop.configure(bg=current_color(COLOR_CARD))
+    box = ctk.CTkFrame(pop, fg_color=COLOR_CARD, corner_radius=0)
+    box.pack(fill="both", expand=True)
+    icon_tile(box, icon_name, size=44).pack(pady=(26, 14))
+    ctk.CTkLabel(box, text=clean_label(title), font=(_UI_DISPLAY, 19), text_color=COLOR_TEXT, wraplength=340).pack(padx=30)
+    ctk.CTkLabel(box, text=text, font=FONT_BODY, text_color=COLOR_TEXT_DIM, wraplength=340, justify="center").pack(
+        padx=30, pady=(8, 22))
+
+    def finish(value=None):
+        result["value"] = value
+        try:
+            pop.grab_release()
+            pop.destroy()
+        except tk.TclError:
+            pass
+
+    for value, label, kind in reversed(choices):
+        button(box, label, kind, width=340, command=lambda v=value: finish(v)).pack(fill="x", padx=26, pady=(0, 8))
+    ctk.CTkFrame(box, fg_color="transparent", height=14, width=1).pack()
+    place_over(pop, window)
+    pop.bind("<Escape>", lambda _e: finish())
+    pop.bind("<Return>", lambda _e: finish(choices[-1][0]))
+    pop.grab_set()
+    pop.focus_force()
+    window.wait_window(pop)
+    return result["value"]
+
+
+def place_over(pop, window) -> None:
+    """Shows a borderless window over the middle of another one, inside the screen."""
+    pop.update_idletasks()
+    w, h = pop.winfo_reqwidth(), pop.winfo_reqheight()
+    left, top, right, bottom = _work_area(window)
+    x = max(left, min(window.winfo_rootx() + (window.winfo_width() - w) // 2, right - w))
+    y = max(top, min(window.winfo_rooty() + (window.winfo_height() - h) // 2, bottom - h))
+    pop.geometry(f"{w}x{h}+{x}+{y}")
+    pop.deiconify()
+    _round_window(pop, current_color(COLOR_BORDER_STRONG), large=True)
+    pop.lift()
+
+
+# ---------------------------------------------------------------------------
+# Pixie's aura: the sphere of light in the left panel. It also shows her state.
+# ---------------------------------------------------------------------------
+_AURAS = {                  # base of the sphere, its lights
+    "online": ("#1c1452", ("#8b5cff", "#3f7dff", "#5ee7ff", "#ff7ad1")),
+    "error": ("#3c0f1c", ("#ff5a50", "#ff9a5c", "#c23a6b", "#ff7a90")),
+}
+
+
+def aura_image(size: int, state: str, phase: float, bg: str):
+    """One frame: soft lights drifting inside a glass sphere with a glow around it. phase 0..1 is one full loop."""
+    import math
+    from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
+    base, lights = _AURAS["error" if state == "error" else "online"]
+    small = 112                                            # the lights are blurred anyway: a small picture is enough
+    ball = Image.new("RGB", (small, small), base)
+    for i, colour in enumerate(lights):
+        turn = 2 * math.pi * (phase * (1 if i % 2 == 0 else -1) + i / len(lights))
+        x = small * (0.5 + 0.27 * math.cos(turn))
+        y = small * (0.5 + 0.25 * math.sin(turn + i * 0.7))
+        r = small * (0.29 + 0.04 * math.sin(2 * math.pi * phase + i))
+        layer = Image.new("RGB", (small, small), "#000000")
+        ImageDraw.Draw(layer).ellipse((x - r, y - r, x + r, y + r), fill=colour)
+        ball = ImageChops.screen(ball, layer.filter(ImageFilter.GaussianBlur(small * 0.13)))
+    shade = Image.new("L", (small, small), 0)              # darker towards the lower right: a sphere, not a disc
+    ImageDraw.Draw(shade).ellipse((-small * 0.12, -small * 0.16, small * 0.92, small * 0.88), fill=255)
+    shade = shade.filter(ImageFilter.GaussianBlur(small * 0.16)).point(lambda v: 120 + v * 135 // 255)
+    ball = ImageChops.multiply(ball, Image.merge("RGB", (shade,) * 3))
+    if state == "offline":
+        ball = ImageEnhance.Brightness(ImageEnhance.Color(ball).enhance(0.72)).enhance(0.86)
+    side = size * 2
+    d = round(side * 0.64)
+    ball = ball.resize((d, d), Image.BICUBIC).convert("RGBA")
+    mask = Image.new("L", (d * 2, d * 2), 0)
+    ImageDraw.Draw(mask).ellipse((2, 2, d * 2 - 3, d * 2 - 3), fill=255)
+    mask = mask.resize((d, d), Image.LANCZOS)
+    gloss = Image.new("L", (d, d), 0)                      # the light on the glass and the thin rim
+    pen = ImageDraw.Draw(gloss)
+    pen.ellipse((d * 0.20, d * 0.07, d * 0.70, d * 0.36), fill=85)
+    gloss = gloss.filter(ImageFilter.GaussianBlur(d * 0.05))
+    ImageDraw.Draw(gloss).ellipse((3, 3, d - 4, d - 4), outline=95, width=max(2, round(d * 0.008)))
+    ball.alpha_composite(Image.merge("RGBA", (Image.new("L", (d, d), 255),) * 3 + (gloss.filter(ImageFilter.GaussianBlur(1.2)),)))
+    ball.putalpha(mask)
+    canvas = Image.new("RGBA", (side, side), _hex_to_rgb(bg) + (255,))
+    breath = 0.5 + 0.5 * math.sin(2 * math.pi * phase * 2)
+    dark = sum(_hex_to_rgb(bg)) < 380
+    strength = {"offline": 38, "error": 80}.get(state, 78 + 34 * breath) * (1.0 if dark else 0.75)
+    glow = Image.new("L", (small, small), 0)
+    r = small * 0.33
+    ImageDraw.Draw(glow).ellipse((small / 2 - r, small / 2 - r + 2, small / 2 + r, small / 2 + r + 2), fill=round(strength))
+    glow = glow.filter(ImageFilter.GaussianBlur(small * 0.065)).resize((side, side), Image.BICUBIC)
+    canvas.alpha_composite(Image.merge("RGBA", [Image.new("L", (side, side), v) for v in _hex_to_rgb(lights[0])] + [glow]))
+    canvas.alpha_composite(ball, ((side - d) // 2, (side - d) // 2))
+    return canvas.convert("RGB").resize((size, size), Image.LANCZOS)
+
+
+class Aura(tk.Canvas):
+    """state: offline (still) | starting (fast) | online (slow) | error (red, still). Frames are drawn once and kept; nothing
+    is drawn while the window is minimised."""
+
+    FRAMES = 60
+    TICK_MS = {"starting": 40, "online": 95}
+
+    def __init__(self, master, size: int = 200, bg_pair=None) -> None:
+        self._bg_pair = bg_pair or COLOR_CARD
+        try:
+            self._scale = float(ctk.ScalingTracker.get_widget_scaling(master) or 1.0)
+        except Exception:
+            self._scale = 1.0
+        self._px = round(size * self._scale)
+        super().__init__(master, width=self._px, height=self._px, highlightthickness=0, bd=0, bg=current_color(self._bg_pair))
+        self._state, self._step, self._job, self._photos = "offline", 0, None, {}
+        self._item = self.create_image(self._px // 2, self._px // 2)
+        self._draw()
+
+    def set_state(self, state: str) -> None:
+        state = state if state in ("offline", "starting", "online", "error") else "offline"
+        if state != self._state and {state, self._state} != {"starting", "online"}:
+            self._photos.clear()
+        self._state = state
+        self._draw()
+        if state in self.TICK_MS and self._job is None:
+            self._job = self.after(self.TICK_MS[state], self._tick)
+
+    def resize(self, size: int) -> None:
+        px = round(size * self._scale)
+        if abs(px - self._px) < 6:
+            return
+        self._px = px
+        self._photos.clear()
+        self.configure(width=px, height=px)
+        self.coords(self._item, px // 2, px // 2)
+        self._draw()
+
+    def _draw(self) -> None:
+        bg = current_color(self._bg_pair)
+        self.configure(bg=bg)
+        state = "online" if self._state == "starting" else self._state
+        step = self._step if self._state in self.TICK_MS else 0
+        key = (state, step, bg)
+        if key not in self._photos:
+            try:
+                from PIL import ImageTk
+                if self._photos and next(iter(self._photos))[2] != bg:
+                    self._photos.clear()
+                self._photos[key] = ImageTk.PhotoImage(aura_image(self._px, state, step / self.FRAMES, bg), master=self)
+            except Exception:              # no Pillow: a plain disc
+                self.delete("plain")
+                c, r = self._px / 2, self._px * 0.3
+                self.create_oval(c - r, c - r, c + r, c + r, outline="", fill=current_color(ACCENT), tags="plain")
+                return
+        self.itemconfigure(self._item, image=self._photos[key])
+
+    def _tick(self) -> None:
         self._job = None
-        self._rays: list[int] = []
-        import math
-        center = size / 2
-        inner, outer = size * 0.20, size * 0.44
-        width = max(3, round(size / 22))
-        for i in range(self.RAYS):
-            angle = 2 * math.pi * i / self.RAYS - math.pi / 2
-            x1, y1 = center + inner * math.cos(angle), center + inner * math.sin(angle)
-            x2, y2 = center + outer * math.cos(angle), center + outer * math.sin(angle)
-            self._rays.append(self.create_line(x1, y1, x2, y2, width=width, capstyle="round", fill=self._bg))
+        if self._state not in self.TICK_MS:
+            return
+        if self.winfo_viewable():
+            self._step = (self._step + 1) % self.FRAMES
+            self._draw()
+        self._job = self.after(self.TICK_MS[self._state] if self.winfo_viewable() else 500, self._tick)
 
-    def start(self) -> None:
-        if self._job is None:
-            self._tick()
-
-    def stop(self) -> None:
+    def destroy(self) -> None:
         if self._job is not None:
             try:
                 self.after_cancel(self._job)
             except Exception:
                 pass
             self._job = None
-
-    def _tick(self) -> None:
-        accent = current_color(ACCENT)
-        dim = _blend(self._bg, accent, 0.18)
-        for i, ray in enumerate(self._rays):
-            # Head of the wave is the brightest ray, the tail fades out smoothly.
-            age = (self._step - i) % self.RAYS
-            t = max(0.0, 1.0 - age / (self.RAYS * 0.75))
-            self.itemconfigure(ray, fill=_blend(dim, accent, t))
-        self._step = (self._step + 1) % self.RAYS
-        self._job = self.after(self.FRAME_MS, self._tick)
-
-    def destroy(self) -> None:
-        self.stop()
         super().destroy()

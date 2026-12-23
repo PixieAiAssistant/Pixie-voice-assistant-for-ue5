@@ -22,8 +22,8 @@ Claude Code desktop app:
   typing into a finished one continues the same conversation; "New chat" starts a direct task;
 * "Claude Code ↗" opens the interactive CLI (resuming the selected Claude session), with Unreal tools.
 
-Plain Tk (no customtkinter: this runs in the panel's Tk thread inside the agent process). Dark palette of
-the panel; fonts Segoe UI / Cascadia Mono.
+Plain Tk (no customtkinter: this runs in the panel's Tk thread inside the agent process). Dark, like the
+panel it opens from; fonts Segoe UI / Cascadia Mono.
 """
 
 from __future__ import annotations
@@ -41,23 +41,23 @@ import tkinter.font as tkfont
 
 logger = logging.getLogger("pixie")
 
-# ---- palette: the floating panel's HUD, one step lighter for a big window ----
-BG = "#18181b"
-SIDEBAR = "#121214"
-SURFACE = "#202024"         # user bubble, composer
-SURFACE_HI = "#2a2a2f"
-BORDER = "#2e2e34"
-BORDER_HI = "#3d3d45"
-TEXT = "#ececf1"
-TEXT_DIM = "#9a9aa2"
-TEXT_FAINT = "#64646c"
-ACCENT = "#5856d6"
-ACCENT_HI = "#6d6bf0"
+# ---- palette: the app's dark theme (ui_theme.py) ----
+BG = "#0a0a0d"
+SIDEBAR = "#141419"
+SURFACE = "#17171d"         # user bubble, composer
+SURFACE_HI = "#26262f"
+BORDER = "#23232b"
+BORDER_HI = "#3a3945"
+TEXT = "#f3f1ec"
+TEXT_DIM = "#a19fac"
+TEXT_FAINT = "#7d7b89"
+ACCENT = "#7a6cff"
+ACCENT_HI = "#b1a8ff"
 VIOLET = "#a78bfa"
-GREEN = "#30d158"
-AMBER = "#ffb340"
-RED = "#ff453a"
-CODE_BG = "#111113"
+GREEN = "#4cd787"
+AMBER = "#ffbd59"
+RED = "#ff6b62"
+CODE_BG = "#101015"
 
 STATE_COLORS = {"running": VIOLET, "queued": AMBER, "stopping": AMBER, "done": GREEN, "failed": RED,
                 "cancelled": TEXT_FAINT}
@@ -257,7 +257,7 @@ def _dark_title_bar(win: tk.Misc) -> None:
         for attr in (20, 19):
             if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(on), ctypes.sizeof(on)) == 0:
                 break
-        color = ctypes.c_int(0x001B1818)        # caption color (COLORREF 0x00BBGGRR), Windows 11
+        color = ctypes.c_int(0x000D0A0A)        # caption color (COLORREF 0x00BBGGRR), Windows 11
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(color), ctypes.sizeof(color))
     except Exception:
         pass
@@ -458,9 +458,9 @@ class BrainConsole:
                 logger.debug("brain image %s: %s", key, exc)
                 return None
             if len(self._photos) > 300:
-                # Only composer boxes and chips (one per width while the window is resized) are dropped: the others are
+                # Only boxes and chips (one per width while the window is resized; "round" ones are held by their widgets) are dropped: the others are
                 # on screen, and Tk blanks a picture nobody refers to (the lamp and the dots of the list vanished).
-                for old in [k for k in self._photos if k[0] in ("box", "chip")][:-2]:
+                for old in [k for k in self._photos if k[0] in ("box", "chip", "round")][:-2]:
                     del self._photos[old]
             self._photos[key] = photo
         return photo
@@ -497,10 +497,10 @@ class BrainConsole:
         self.new_btn.pack(fill="x", padx=px(12), pady=(0, px(14)))
         sess_head = tk.Frame(self.side, bg=SIDEBAR)
         sess_head.pack(fill="x", padx=px(18), pady=(0, px(6)))
-        tk.Label(sess_head, text=_t("brain_sessions").upper(), bg=SIDEBAR, fg=TEXT_FAINT,
-                 font=(self.f_small[0], 8, "bold"), anchor="w").pack(side="left")
+        tk.Label(sess_head, text=_t("brain_sessions"), bg=SIDEBAR, fg=TEXT_DIM,
+                 font=(self.f_small[0], 9, "bold"), anchor="w").pack(side="left")
         self.clear_btn = tk.Label(sess_head, text=_t("brain_clear_finished"), bg=SIDEBAR, fg=TEXT_FAINT,
-                                  font=(self.f_small[0], 8, "bold"), cursor="hand2")
+                                  font=self.f_small, cursor="hand2")
         self.clear_btn.bind("<Enter>", lambda _e: self.clear_btn.configure(fg=TEXT_DIM))
         self.clear_btn.bind("<Leave>", lambda _e: self.clear_btn.configure(fg=TEXT_FAINT))
         self.clear_btn.bind("<Button-1>", lambda _e: self._clear_finished())
@@ -716,13 +716,40 @@ class BrainConsole:
             self.list_sig = None               # re-ellipsize the session titles for the new width
 
     def _side_button(self, master, text, command, primary=False):
-        bg, hover = (SURFACE_HI, BORDER_HI) if primary else (SIDEBAR, SURFACE)
-        lbl = tk.Label(master, text=text, bg=bg, fg=TEXT, font=self.f_body, anchor="w", padx=self.px(12),
-                       pady=self.px(7), cursor="hand2")
-        lbl.bind("<Enter>", lambda _e: lbl.configure(bg=hover))
-        lbl.bind("<Leave>", lambda _e: lbl.configure(bg=bg))
+        """A rounded button over the whole width of the sidebar."""
+        fill, hover = (TEXT, "#ffffff") if primary else (SURFACE_HI, BORDER_HI)
+        lbl = tk.Label(master, text=text, bg=SIDEBAR, fg=BG if primary else TEXT, cursor="hand2", bd=0, padx=0, pady=0,
+                       font=(self.f_body[0], 10, "bold"))
+        self._round_label(lbl, fill, hover, SIDEBAR, self.px(38), stretch=True)
         lbl.bind("<Button-1>", lambda _e: command())
         return lbl
+
+    def _round_label(self, lbl, fill, hover, bg, height, stretch=False, width=0):
+        """Puts a rounded box under a label's text; `hover` replaces `fill` under the mouse."""
+        state = {"fill": fill, "width": width}
+
+        def draw(_event=None):
+            if stretch:
+                state["width"] = lbl.winfo_width()
+            w, colour = state["width"], state["fill"]
+            if w < 8:
+                return
+            img = self._photo(("round", w, height, colour, bg), lambda: box_image(w, height, self.px(11), colour, colour, bg))
+            if img is None:
+                lbl.configure(bg=colour, pady=self.px(7))
+            else:
+                lbl._img = img                       # the cache may drop it
+                lbl.configure(image=img, compound="center", width=1 if stretch else w, height=height)
+
+        def turn(colour):
+            state["fill"] = colour
+            draw()
+
+        lbl.bind("<Enter>", lambda _e: turn(hover), "+")
+        lbl.bind("<Leave>", lambda _e: turn(fill), "+")
+        if stretch:
+            lbl.bind("<Configure>", draw, "+")
+        draw()
 
     def _build_empty(self):
         px = self.px
@@ -738,7 +765,7 @@ class BrainConsole:
             star.pack()
             self._sparkle(star, d / 2, d / 2, d * 0.4, VIOLET)
         self._star = star
-        self._empty_title = tk.Label(box, text=_t("brain_empty_title"), bg=BG, fg=TEXT, font=(self.f_title[0], 17, "bold"))
+        self._empty_title = tk.Label(box, text=_t("brain_empty_title"), bg=BG, fg=TEXT, font=(self.f_title[0], 19, "bold"))
         self._empty_title.pack(pady=(px(12), px(4)))
         self.empty_sub = tk.Label(box, text="", bg=BG, fg=TEXT_DIM, font=self.f_body, wraplength=px(460),
                                   justify="center")
@@ -748,11 +775,9 @@ class BrainConsole:
         self._chips: list[tk.Label] = []
         for key in ("brain_suggest_1", "brain_suggest_2", "brain_suggest_3"):
             text = _t(key)
-            chip = tk.Label(chips, text=text, bg=SURFACE, fg=TEXT_DIM, font=self.f_small, padx=px(12), pady=px(6),
-                            cursor="hand2")
+            chip = tk.Label(chips, text=text, bg=BG, fg=TEXT, font=self.f_small, padx=0, pady=0, bd=0, cursor="hand2")
             self._chips.append(chip)
-            chip.bind("<Enter>", lambda _e, c=chip: c.configure(bg=SURFACE_HI, fg=TEXT))
-            chip.bind("<Leave>", lambda _e, c=chip: c.configure(bg=SURFACE, fg=TEXT_DIM))
+            self._round_label(chip, SURFACE_HI, BORDER_HI, BG, px(34), width=self._measure(text, self.f_small) + px(28))
             chip.bind("<Button-1>", lambda _e, t=text: self._prefill(t))
         self._chips_row: bool | None = None
         self.empty.bind("<Configure>", lambda e: self._flow_chips(e.width, e.height))
@@ -800,7 +825,7 @@ class BrainConsole:
         t.tag_configure("tool_dot_err", foreground=RED, font=self.f_mono)
         t.tag_configure("tool_name", foreground=TEXT, font=(self.f_mono[0], 10, "bold"))
         t.tag_configure("tool_out", foreground=TEXT_DIM, font=self.f_mono_small, spacing3=px(2))
-        t.tag_configure("tool_err", foreground="#ff8a80", font=self.f_mono_small, spacing3=px(2))
+        t.tag_configure("tool_err", foreground="#ff9a93", font=self.f_mono_small, spacing3=px(2))
         t.tag_configure("system", foreground=TEXT_FAINT, font=self.f_small, spacing1=px(2), spacing3=px(8))
         t.tag_configure("error", foreground=RED, spacing1=px(6), spacing3=px(6))
         t.tag_configure("done", foreground=GREEN, font=self.f_small, spacing1=px(12), spacing3=px(14))
@@ -1046,8 +1071,8 @@ class BrainConsole:
                 if chosen:
                     label = "✓  " + label
                 item = tk.Label(box, text=label, bg=SURFACE if chosen else SURFACE_HI,
-                                fg=TEXT if chosen else "#cfcfd6", font=self.f_small, anchor="w",
-                                padx=self.px(12), pady=self.px(6), cursor="hand2")
+                                fg=TEXT if chosen else "#cbc9d2", font=self.f_small, anchor="w",
+                                padx=self.px(14), pady=self.px(8), cursor="hand2")
                 item.pack(fill="x")
                 item.bind("<Enter>", lambda _e, w=item: w.configure(bg=SURFACE))
                 item.bind("<Leave>", lambda _e, w=item, cur=chosen: w.configure(
@@ -1064,6 +1089,11 @@ class BrainConsole:
             x = max(0, min(x, sw - pop.winfo_reqwidth() - 8))
             y = max(0, min(y, sh - pop.winfo_reqheight() - 8))
             pop.geometry(f"+{x}+{y}")
+            try:
+                from ui_theme import _round_window
+                _round_window(pop, BORDER_HI)
+            except Exception:
+                pass
             pop.bind("<Escape>", lambda _e: self._close_reason_menu())
             self._reason_popup = pop
             self._reason_opened_at = time.monotonic()
@@ -1256,8 +1286,22 @@ class BrainConsole:
         for job in reversed(jobs[-30:]):
             selected = job.id == self.selected
             bg = SURFACE_HI if selected else SIDEBAR
-            row = tk.Frame(self.list_frame, bg=bg, cursor="hand2")
+            row = tk.Frame(self.list_frame, bg=SIDEBAR, cursor="hand2")
             row.pack(fill="x", pady=1)
+            back = tk.Label(row, bg=SIDEBAR, bd=0, padx=0, pady=0)       # the rounded highlight under the row
+            back.place(x=0, y=0, relwidth=1, relheight=1)
+
+            def fill(colour, row=row, back=back):
+                w, h = row.winfo_width(), row.winfo_height()
+                back._colour = colour
+                if w > 8 and h > 8:
+                    img = None if colour == SIDEBAR else self._photo(
+                        ("round", w, h, colour, SIDEBAR), lambda: box_image(w, h, px(11), colour, colour, SIDEBAR))
+                    back.configure(image=img or "")
+                    back._img = img
+
+            back._colour = bg
+            row.bind("<Configure>", lambda _e, f=fill, b=back: f(b._colour))
             state_key = self._job_state_key(job)
             color = STATE_COLORS.get(state_key, TEXT_FAINT)
             d = px(9)
@@ -1274,7 +1318,7 @@ class BrainConsole:
             texts = tk.Frame(row, bg=bg)
             texts.pack(side="left", fill="x", expand=True, pady=px(6))
             title = self._fit(job.title, self.f_body, max(px(60), self.side_w - px(84)))
-            t1 = tk.Label(texts, text=title, bg=bg, fg=TEXT if selected else "#cfcfd6", font=self.f_body, anchor="w")
+            t1 = tk.Label(texts, text=title, bg=bg, fg=TEXT if selected else "#cbc9d2", font=self.f_body, anchor="w")
             t1.pack(fill="x")
             who = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini CLI",
                    "opencode": "OpenCode"}.get(job.kind, "OpenRouter")
@@ -1282,10 +1326,11 @@ class BrainConsole:
                                               _ago(job.finished or job.created))
             t2 = tk.Label(texts, text=sub, bg=bg, fg=TEXT_FAINT, font=self.f_small, anchor="w")
             t2.pack(fill="x")
-            widgets = (row, dot, texts, t1, t2)
-            all_bg = widgets + (delete_btn,)
+            widgets = (row, back, dot, texts, t1, t2)
+            all_bg = (dot, texts, t1, t2, delete_btn)
 
-            def paint(new_bg, ws=all_bg, dot=dot, d=d, color=color):
+            def paint(new_bg, ws=all_bg, dot=dot, d=d, color=color, fill=fill):
+                fill(new_bg)
                 for x in ws:
                     x.configure(bg=new_bg)
                 img = self._dot(d, color, new_bg)

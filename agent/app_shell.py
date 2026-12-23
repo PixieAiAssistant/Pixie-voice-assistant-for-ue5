@@ -39,10 +39,11 @@ from localization import _ as _loc, personality_label, project_label
 PRICING_URL = licensing.PRO_PURCHASE_URL  # single purchase URL: the website's pricing section
 WINDOW_W, WINDOW_H = theme.APP_W, theme.APP_H   # the same window shape as settings and the wizard
 WINDOW_SIZE = f"{WINDOW_W}x{WINDOW_H}"
-SETTINGS_PAD = {"padx": (theme.APP_PAD_X, 0), "pady": (18, 14)}      # the page keeps the right margin for its scroll bar
-HOME_PAD = {"padx": theme.APP_PAD_X, "pady": (18, 14)}   # the home column's margins (the same after a setup page closes)
+SETTINGS_PAD = {"padx": (theme.APP_PAD_X, 4), "pady": (12, 16)}      # the page keeps the right margin for its scroll bar
+HOME_PAD = dict(SETTINGS_PAD)               # the home column's margins (the same after a setup page closes)
 HOME_MAX_H = 880                            # the home window grows up to this (screen permitting) instead of scrolling
-HERO_NAME_MAX = 18                          # a longer assistant name is shortened with "…" in the hero
+HERO_NAME_MAX = 18                          # a longer assistant name is shortened with "…" in the panel
+AURA_MIN, AURA_MAX = 84, 216                # logical px: the sphere follows the window's height
 PLUGIN_RETRY_MS = 5000      # plugin files locked by a running editor: try again by itself
 PLUGIN_BUILD_POLL_MS = 4000  # PixieBridge being built on this PC for the selected version: check again
 
@@ -247,7 +248,7 @@ class Dashboard(ctk.CTk):
             pad = HOME_PAD["pady"][0] + HOME_PAD["pady"][1] + 8
             _left, top, _right, bottom = theme._work_area(self)
             room = (bottom - max(top, self.winfo_rooty())) / scale - 16
-            height = int(max(560, min(HOME_MAX_H, content + pad, room)))
+            height = int(min(max(WINDOW_H, min(HOME_MAX_H, content + pad)), room))
             # Only the height follows the content; the width is always the shared app width (until the user
             # resizes by hand, see _user_resized). Reading winfo_width here could catch a window that was not
             # mapped yet and shrink it to the 420 px minimum — narrower than settings and the wizard.
@@ -260,99 +261,125 @@ class Dashboard(ctk.CTk):
             pass
 
     def _build_ui(self):
-        # The home column scrolls: a connection page (Claude or OpenRouter) replaces it, and a short window
-        # scrolls it instead of cutting a group off.
+        # Two parts: Pixie's panel on the left stays on every page, the right side is the home column or the page that
+        # replaces it. The column scrolls when the window is short.
         self._setup_page = None
-        self._home = _ScrollArea(self, scrollbar=False)   # wheel scrolling only: no bar along the edge
+        self._side = self._build_side()
+        self._home = _ScrollArea(self)
         outer = self._home
-        name = self.data.get("assistant_name", "Pixie")
-        pro_status = licensing.get_license_status()
-        is_pro = getattr(pro_status, "valid", False)
 
-        # --- Top bar: plan badge on the left, theme switch on the right ---
-        top = ctk.CTkFrame(outer, fg_color="transparent")
-        top.pack(fill="x", pady=(0, 12))
-        ctk.CTkLabel(top, text=theme.clean_label(_loc("pro_active", self._lang) if is_pro
-                                                 else _loc("free_plan", self._lang)),
-                     font=theme.FONT_SMALL, height=24, corner_radius=12,
-                     fg_color=theme.ACCENT_SOFT if is_pro else theme.COLOR_CONTROL,
-                     text_color=theme.ACCENT_2 if is_pro else theme.COLOR_TEXT_DIM).pack(side="left", ipadx=10)
-        # A drawn sun/moon picture (CTk swaps it with the theme): the ☀/☾ font glyphs were blurry.
-        self._theme_icon = theme.theme_toggle_icon(16)
-        self.theme_switch = ctk.CTkButton(top, text="", width=30, height=30, corner_radius=15,
-                                          image=self._theme_icon,
-                                          fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER,
-                                          text_color=theme.COLOR_TEXT, font=("Segoe UI Symbol", 13),
-                                          command=self._toggle_theme)
-        self.theme_switch.pack(side="right")
-        theme.Tooltip(self.theme_switch, lambda: _loc(
-            "theme_tip_to_light" if theme.effective_theme() == "dark" else "theme_tip_to_dark", self._lang))
+        # --- Who Pixie is now: three quiet tiles, a click opens the settings ---
+        tiles = ctk.CTkFrame(outer, fg_color="transparent")
+        tiles.pack(fill="x", pady=(0, 12))
+        self._hero = tiles
+        facts = (("voice_row", self.data.get("voice_name", "Aoede")),
+                 ("personality_row", personality_label(self.data.get("personality", ""), self._lang)),
+                 ("project_row", project_label(self.data.get("project_type", ""), self._lang)))
+        for i, (key, value) in enumerate(facts):
+            tiles.grid_columnconfigure(i, weight=1, uniform="fact")
+            tile = theme.card(tiles)
+            tile.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0 if i == 2 else 6))
+            caption = ctk.CTkLabel(tile, text=theme.clean_label(_loc(key, self._lang)), font=theme.FONT_SMALL, height=16,
+                                   text_color=theme.COLOR_TEXT_DIM, anchor="w")
+            caption.pack(fill="x", padx=16, pady=(12, 2))
+            text = theme.autowrap(ctk.CTkLabel(tile, text=theme.clean_label(value), font=theme.FONT_LABEL, height=20,
+                                               text_color=theme.COLOR_TEXT, anchor="w", justify="left"), pad=32, minimum=90)
+            text.pack(fill="x", padx=16, pady=(0, 12))
+            for widget in (tile, caption, text):
+                widget.bind("<Button-1>", lambda _e: self._on_settings())
+                widget.configure(cursor="hand2")
 
-        # --- The hero: a big copy of the floating panel. Status dot, name, state, Start/Stop ---
-        # Its height follows the content: a long state line ("Pixie is running — press Stop…" in Russian or
-        # French) wraps to a second/third line instead of being cut off at a fixed 76 px. The button's
-        # vertical margins keep the capsule at least 76 px tall.
-        hero = ctk.CTkFrame(outer, corner_radius=38, fg_color=theme.COLOR_HERO,
-                            border_width=1, border_color=theme.COLOR_HERO_BORDER)
-        hero.pack(fill="x")
-        self._hero = hero
-        self.orb = theme.StatusOrb(hero, size=34, bg_pair=theme.COLOR_HERO)
-        self.orb.pack(side="left", padx=(20, 10))
-        # The button is packed BEFORE the titles: pack squeezes the last-packed widget first, so a long
-        # title used to push the Start button off the capsule's right edge.
-        self.start_stop_btn = theme.button(hero, _loc("start_btn", self._lang), "light", height=40, width=128,
-                                           command=self._on_start_stop)
-        self.start_stop_btn.pack(side="right", padx=(8, 18), pady=18)
-        titles = ctk.CTkFrame(hero, fg_color="transparent")
-        titles.pack(side="left", fill="x", expand=True, pady=10)
-        shown_name = name if len(name) <= HERO_NAME_MAX else name[:HERO_NAME_MAX - 1].rstrip() + "…"
-        ctk.CTkLabel(titles, text=shown_name, font=(theme._UI_SEMI, 17), text_color="#f2f2f5", anchor="w",
-                     height=22).pack(anchor="w", fill="x")
-        self.subtitle_label = theme.autowrap(ctk.CTkLabel(
-            titles, text=_loc("subtitle_ready", self._lang), font=theme.FONT_SMALL,
-            text_color=theme.COLOR_HERO_TEXT_DIM, anchor="w", justify="left"), minimum=90)
-        self.subtitle_label.pack(anchor="w", fill="x")
-
-        # Cursor control: right under Start, the most visible place after it.
+        # Cursor control: the first switch of the page.
         self.cursor_card = cursor_ui.CursorCard(outer, self._lang)
-        self.cursor_card.pack(fill="x", pady=(10, 0))
-
-        details = _loc("details_line", self._lang,
-                       voice=self.data.get('voice_name', 'Aoede'),
-                       # Labels without their emoji: Tk draws colour emoji off the text baseline (the 🎮 sat
-                       # higher than the words next to it).
-                       personality=theme.clean_label(personality_label(self.data.get("personality", ""), self._lang)),
-                       project=theme.clean_label(project_label(self.data.get("project_type", ""), self._lang)),
-                       )   # two lines (voice · personality / project): one long line broke mid-phrase
-        theme.autowrap(ctk.CTkLabel(outer, text=details, font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_FAINT,
-                                    justify="center")).pack(fill="x", pady=(10, 6))
-
+        self.cursor_card.pack(fill="x", pady=(0, 12))
         self._build_ue_card(outer)
         self._build_heavy_card(outer)
 
-        # --- Footer: quiet capsules ---
-        foot = ctk.CTkFrame(outer, fg_color="transparent")
-        foot.pack(fill="x", pady=(18, 4))
-        foot.grid_columnconfigure((0, 1), weight=1, uniform="half")
-        theme.button(foot, _loc("settings_btn", self._lang), "secondary", command=self._on_settings).grid(
-            row=0, column=0, sticky="ew", padx=(0, 5))
-        theme.button(foot, _loc("manage_sub", self._lang) if is_pro else _loc("get_pro", self._lang),
-                     "secondary", text_color=theme.ACCENT_2, command=lambda: webbrowser.open(PRICING_URL)).grid(
-            row=0, column=1, sticky="ew", padx=(5, 0))
-        if not is_pro:
-            theme.autowrap(ctk.CTkLabel(outer, text=_loc("pro_hint", self._lang), font=theme.FONT_SMALL,
-                                        text_color=theme.COLOR_TEXT_FAINT, justify="center")).pack(fill="x", pady=(10, 0))
-        theme.button(outer, _loc("exit_btn", self._lang), "ghost", height=28, font=theme.FONT_SMALL, width=90,
-                     command=self._on_exit).pack(pady=(8, 0))
-
-        # --- Update banner slot: right under the top bar, above the hero ---
-        # It used to be the lowest block (under Exit) and the column scrolled down to it on launch, which
-        # hid the Start button. Packed only while there is something to offer (see _show_update_banner),
-        # so with everything current it takes no space.
+        # --- Update banner slot: above everything else ---
+        # Packed only while there is something to offer (see _show_update_banner), so with everything current it
+        # takes no space.
         self._update_slot = ctk.CTkFrame(outer, fg_color="transparent")
         self._refresh_theme_buttons()
         # Packed only now, complete: packing it first showed every block appearing in turn.
         self._home.pack(fill="both", expand=True, **HOME_PAD)
+        self._mark_nav()
+
+    def _build_side(self) -> ctk.CTkFrame:
+        """The left panel: the plan and the theme button, Pixie's aura with her state, Start/Stop, the menu."""
+        name = self.data.get("assistant_name", "Pixie")
+        is_pro = getattr(licensing.get_license_status(), "valid", False)
+        side = theme.card(self, width=theme.SIDE_W)
+        side.pack_propagate(False)
+        side.pack(side="left", fill="y", padx=(theme.APP_PAD_X, 0), pady=(theme.APP_PAD_X - 8, theme.APP_PAD_X))
+
+        top = ctk.CTkFrame(side, fg_color="transparent")
+        top.pack(fill="x", padx=14, pady=(14, 0))
+        ctk.CTkLabel(top, text=theme.clean_label(_loc("pro_active" if is_pro else "free_plan", self._lang)),
+                     font=theme.FONT_SMALL, height=28, corner_radius=9,
+                     fg_color=theme.ACCENT_SOFT if is_pro else theme.COLOR_CONTROL,
+                     text_color=theme.ACCENT_2 if is_pro else theme.COLOR_TEXT_DIM).pack(side="left", ipadx=4)
+        # A drawn sun/moon picture (CTk swaps it with the theme).
+        self._theme_icon = theme.theme_toggle_icon(16)
+        self.theme_switch = theme.icon_button(side, "sun", self._toggle_theme, lambda: _loc(
+            "theme_tip_to_light" if theme.effective_theme() == "dark" else "theme_tip_to_dark", self._lang),
+            size=32, image=self._theme_icon, fg_color="transparent", hover_color=theme.COLOR_CONTROL)
+        self.theme_switch.pack(in_=top, side="right")
+
+        # The menu is packed (side=bottom) before the middle, so a short window never hides it.
+        menu = ctk.CTkFrame(side, fg_color="transparent")
+        menu.pack(side="bottom", fill="x", padx=12, pady=(0, 12))
+        self._nav = {"home": theme.nav_button(menu, "home", _loc("nav_home", self._lang), self._go_home),
+                     "settings": theme.nav_button(menu, "settings", _loc("settings_btn", self._lang), self._on_settings)}
+        pro = theme.nav_button(menu, "star", _loc("manage_sub" if is_pro else "get_pro", self._lang),
+                               lambda: webbrowser.open(PRICING_URL), colour=theme.ACCENT_2)
+        if not is_pro:
+            theme.Tooltip(pro, _loc("pro_hint", self._lang))
+        for item in (*self._nav.values(), pro, theme.nav_button(menu, "power", _loc("exit_btn", self._lang), self._on_exit)):
+            item.pack(fill="x", pady=1)
+
+        middle = ctk.CTkFrame(side, fg_color="transparent")
+        middle.pack(fill="both", expand=True, padx=18)
+        inner = ctk.CTkFrame(middle, fg_color="transparent")
+        inner.place(relx=0.5, rely=0.5, anchor="center", relwidth=1.0)
+        self.orb = theme.Aura(inner, size=AURA_MAX)
+        self.orb.pack()
+        shown_name = name if len(name) <= HERO_NAME_MAX else name[:HERO_NAME_MAX - 1].rstrip() + "…"
+        title = ctk.CTkLabel(inner, text=shown_name, font=theme.FONT_TITLE, text_color=theme.COLOR_TEXT, height=30)
+        title.pack(fill="x")
+        self.subtitle_label = theme.autowrap(ctk.CTkLabel(
+            inner, text=_loc("subtitle_ready", self._lang), font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
+            justify="center"), minimum=90)
+        self.subtitle_label.pack(fill="x", pady=(4, 14))
+        self.start_stop_btn = theme.button(inner, _loc("start_btn", self._lang), "primary", height=46,
+                                           icon_name="play", command=self._on_start_stop)
+        self.start_stop_btn.pack(fill="x")
+
+        def fit(_event=None):
+            """The aura takes what the texts and the button leave it: a low window shrinks it, never the button."""
+            try:
+                scale = float(self.start_stop_btn._get_widget_scaling() or 1.0)
+                rest = (title.winfo_reqheight() + self.subtitle_label.winfo_reqheight()
+                        + self.start_stop_btn.winfo_reqheight()) / scale + 36
+                self.orb.resize(max(AURA_MIN, min(AURA_MAX, middle.winfo_height() / scale - rest)))
+            except Exception:
+                pass
+
+        tkinter.Misc.bind(middle, "<Configure>", fit, "+")
+        tkinter.Misc.bind(self.subtitle_label, "<Configure>", fit, "+")
+        return side
+
+    def _mark_nav(self):
+        """Highlights the menu line of what the right side shows."""
+        shown = "home" if self._setup_page is None else (
+            "settings" if isinstance(self._setup_page, QuickSettingsPage) else "")
+        for key, item in self._nav.items():
+            on = key == shown
+            item.configure(fg_color=theme.COLOR_CONTROL if on else "transparent",
+                           font=theme.FONT_LABEL if on else theme.FONT_BODY)
+
+    def _go_home(self):
+        if self._setup_page is not None:
+            self._on_escape()               # the settings ask about unsaved edits first
 
     # ------------------------------------------------------------------
     # Unreal Engine: version + PixieBridge plugin (Blueprint logic)
@@ -365,14 +392,9 @@ class Dashboard(ctk.CTk):
         """
         if self.data.get("project_type") == "no_ue":
             return  # the user works without Unreal: no group needed
-        theme.caps(outer, "Unreal Engine").pack(fill="x", padx=6, pady=(14, 6))
         card = theme.card(outer)
-        card.pack(fill="x")
-
-        row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=(10, 10))
-        ctk.CTkLabel(row, text=_loc("ue_version_label", self._lang), font=theme.FONT_BODY,
-                     text_color=theme.COLOR_TEXT).pack(side="left")
+        card.pack(fill="x", pady=(0, 12))
+        texts, row = theme.card_head(card, "box", "Unreal Engine")
 
         versions = ue_versions.available_versions()
         project_version = ue_versions.best_version_for_project(self.data.get("ue_project_path"))
@@ -384,12 +406,11 @@ class Dashboard(ctk.CTk):
         theme.option_menu(
             row, values=[f"UE {v}" for v in versions], width=104,
             variable=self._ue_menu_var, command=self._on_ue_version_pick,
-        ).pack(side="right")
-        theme.hairline(card)
+        ).pack()
         self.ue_status_label = theme.autowrap(ctk.CTkLabel(
-            card, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w"), pad=32)
-        self.ue_status_label.pack(fill="x", padx=16, pady=(10, 12))
-        self.ue_retry_btn = theme.button(card, _loc("ue_retry_btn", self._lang), "secondary", height=30,
+            texts, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w"))
+        self.ue_status_label.pack(fill="x", pady=(1, 0))
+        self.ue_retry_btn = theme.button(texts, _loc("ue_retry_btn", self._lang), "secondary", height=30,
                                          command=lambda: self._ensure_plugin(force_note=True, rebuild=True))
         self._plugin_retry_job = None
         self._ensure_plugin()
@@ -483,10 +504,7 @@ class Dashboard(ctk.CTk):
         self.ue_status_label.configure(text=theme.clean_label("\n".join(lines)), text_color=color)
         self.ue_retry_btn.pack_forget()
         if retry:
-            self.ue_status_label.pack_configure(pady=(10, 6))
-            self.ue_retry_btn.pack(anchor="w", padx=16, pady=(0, 12))
-        else:
-            self.ue_status_label.pack_configure(pady=(10, 12))
+            self.ue_retry_btn.pack(anchor="w", pady=(8, 0))
         if self._update_slot is not None:
             self._refresh_update_banner()   # the plugin state may have changed (updated / locked / mismatch)
         return result
@@ -540,19 +558,16 @@ class Dashboard(ctk.CTk):
             return
         if not self._update_slot.winfo_manager():
             self._update_slot.pack(fill="x", pady=(0, 12), before=self._hero)
-        card = theme.card(self._update_slot)
+        card = theme.card(self._update_slot, border_color=theme.ACCENT)
         card.pack(fill="x")
         self._update_banner = card
 
-        row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=(12, 2))
-        theme.section_title(row, view["title"]).pack(side="left")
-        # The banner is ~390 px wide: a fixed wraplength of 460 ran the text past the card's right edge.
-        theme.autowrap(ctk.CTkLabel(card, text=view["desc"], font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
-                                    justify="left", anchor="w"), pad=32).pack(fill="x", padx=16, pady=(4, 10))
+        texts, _right = theme.card_head(card, "download", view["title"])
+        theme.autowrap(ctk.CTkLabel(texts, text=view["desc"], font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM,
+                                    justify="left", anchor="w")).pack(fill="x", pady=(1, 0))
 
         buttons = ctk.CTkFrame(card, fg_color="transparent")
-        buttons.pack(fill="x", padx=16, pady=(0, 14))
+        buttons.pack(fill="x", padx=18, pady=(0, 16))
         self._update_buttons = buttons
         self._update_status_label = theme.autowrap(ctk.CTkLabel(
             card, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_DANGER,
@@ -645,7 +660,7 @@ class Dashboard(ctk.CTk):
         if label is None:
             return
         label.configure(text=text, text_color=color or theme.COLOR_DANGER)
-        label.pack(fill="x", padx=16, pady=(0, 14))
+        label.pack(fill="x", padx=18, pady=(0, 16))
 
     def _open_release_page(self):
         info = self._update_info
@@ -777,62 +792,54 @@ class Dashboard(ctk.CTk):
     def _build_heavy_card(self, outer):
         # Shown without Unreal too: the second brain also does Windows tasks, and Pixie's prompt tells the user to
         # connect it "on the card on the home screen", which "Windows assistant only" users did not have.
-        cap = ctk.CTkFrame(outer, fg_color="transparent")
-        cap.pack(fill="x", padx=6, pady=(14, 6))
-        theme.caps(cap, _loc("heavy_card_title", self._lang)).pack(side="left")
-        self.heavy_switch_var = ctk.BooleanVar(value=self._provider_enabled(self._heavy_provider()))
-        self.heavy_switch = ctk.CTkSwitch(cap, text="", variable=self.heavy_switch_var, width=40, height=20,
-                                          switch_width=34, switch_height=18,
-                                          command=self._on_heavy_toggle, progress_color=theme.ACCENT)
-        self.heavy_switch.pack(side="right", padx=(0, 4))        # the three switches of the screen stand in one line
         card = theme.card(outer)
         card.pack(fill="x")
-        # Switcher: which brain takes the heavy tasks (brand names: the same in every language). Five names in one
-        # capsule need the small font to fit the card on a 480 px window.
-        self.provider_switch = theme.segmented(card, list(self._PROVIDER_LABELS.values()),
-                                               command=self._on_provider_pick, font=theme.FONT_SMALL)
-        self.provider_switch.pack(fill="x", padx=12, pady=(12, 8))
-        self.provider_switch.set(self._PROVIDER_LABELS[self._heavy_provider()])
-        theme.hairline(card)
-        # Status in ONE compact row: lamp · a short status line · the provider's action on the right. The full
-        # explanation (3–4 lines in Russian/French) is the line's tooltip: inline it made the home screen scroll.
-        status_row = ctk.CTkFrame(card, fg_color="transparent")
-        status_row.pack(fill="x", padx=(16, 12), pady=(8, 8))
+        texts, right = theme.card_head(card, "idea", _loc("heavy_card_title", self._lang))
+        self.heavy_switch_var = ctk.BooleanVar(value=self._provider_enabled(self._heavy_provider()))
+        self.heavy_switch = theme.switch(right, self.heavy_switch_var, self._on_heavy_toggle)
+        self.heavy_switch.pack()
+        # The lamp and a short status under the title. The full explanation (3–4 lines in Russian/French) is the
+        # line's tooltip.
+        status_row = ctk.CTkFrame(texts, fg_color="transparent")
+        status_row.pack(fill="x")
         self.heavy_lamp = theme.StatusOrb(status_row, size=16, bg_pair=theme.COLOR_CARD)
         self.heavy_lamp.pack(side="left")
-        self.heavy_btn = theme.button(status_row, "", "secondary", height=30, command=self._on_heavy_action)
-        self.heavy_status_label = ctk.CTkLabel(status_row, text="", font=theme.FONT_SMALL, height=30,
+        self.heavy_status_label = ctk.CTkLabel(status_row, text="", font=theme.FONT_SMALL, height=18,
                                                text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w")
-        self.heavy_status_label.pack(side="left", fill="x", expand=True, padx=(8, 6))
+        self.heavy_status_label.pack(side="left", fill="x", expand=True, padx=(5, 0))
         self._heavy_status_full = ""
         tkinter.Misc.bind(status_row, "<Configure>", self._wrap_heavy_status, "+")
         theme.Tooltip(self.heavy_status_label, lambda: self._heavy_status_full)
         theme.Tooltip(self.heavy_lamp, lambda: self._heavy_status_full)
-        # The second-brain window capsule: its own short row, only while Pixie runs.
+        # Switcher: which brain takes the heavy tasks (brand names: the same in every language). Five names in one
+        # capsule need the small font to fit the card in a narrow window.
+        self.provider_switch = theme.segmented(card, list(self._PROVIDER_LABELS.values()),
+                                               command=self._on_provider_pick, font=theme.FONT_SMALL)
+        self.provider_switch.pack(fill="x", padx=18, pady=(0, 14))
+        self.provider_switch.set(self._PROVIDER_LABELS[self._heavy_provider()])
+        # What can be done with this brain: its own action, and its window while Pixie runs.
         self.heavy_actions = ctk.CTkFrame(card, fg_color="transparent", height=1)
-        self.heavy_window_btn = theme.button(self.heavy_actions, _loc("brain_title", self._lang) + "  ↗", "secondary",
-                                             height=30, command=self._on_open_brain_window)
-        self.heavy_window_btn.pack(fill="x")
+        self.heavy_btn = theme.button(self.heavy_actions, "", "secondary", command=self._on_heavy_action)
+        self.heavy_window_btn = theme.button(self.heavy_actions, _loc("brain_title", self._lang), "secondary",
+                                             icon_name="window", command=self._on_open_brain_window)
         # Model / reasoning for the selected brain: two rows (hidden while this brain is switched off).
-        self._brain_line = theme.hairline(card)
+        self._brain_line = theme.hairline(card, padx=18)
         self._brain_cfg = ctk.CTkFrame(card, fg_color="transparent")
-        self._brain_cfg.pack(fill="x", padx=16, pady=(8, 8))
+        self._brain_cfg.pack(fill="x", padx=18, pady=14)
         self._brain_sig = None
         self._model_picker = None
         self._oc_model_popup = None
         # Pictures from prompts (generate_image): Google bills image models, so it is the user's explicit choice.
-        self._img_line = theme.hairline(card)
+        self._img_line = theme.hairline(card, padx=18)
         img_row = ctk.CTkFrame(card, fg_color="transparent")
-        img_row.pack(fill="x", padx=(16, 10), pady=(6, 8))
+        img_row.pack(fill="x", padx=18, pady=12)
         self.image_gen_var = ctk.BooleanVar(value=bool(self.data.get("image_generation_enabled", False)))
-        ctk.CTkSwitch(img_row, text="", variable=self.image_gen_var, width=40, height=20, switch_width=34,
-                      switch_height=18, progress_color=theme.ACCENT,
-                      command=lambda: setattr(self, "data", update_config(
-                          image_generation_enabled=bool(self.image_gen_var.get())))).pack(side="right")
-        img_label = ctk.CTkLabel(img_row, text=_loc("image_gen_short", self._lang) + "  ⓘ", font=theme.FONT_SMALL,
-                                 text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w")
-        img_label.pack(side="left", fill="x", expand=True)
-        theme.Tooltip(img_label, theme.clean_label(_loc("image_gen_label", self._lang)))
+        theme.switch(img_row, self.image_gen_var, lambda: setattr(self, "data", update_config(
+            image_generation_enabled=bool(self.image_gen_var.get())))).pack(side="right")
+        img_label = ctk.CTkLabel(img_row, text=_loc("image_gen_short", self._lang), font=theme.FONT_BODY,
+                                 text_color=theme.COLOR_TEXT, justify="left", anchor="w")
+        img_label.pack(side="left")
+        theme.hint(img_row, theme.clean_label(_loc("image_gen_label", self._lang)))
         self._claude_state = None
         self._openrouter_state = None
         self._cli_states: dict = {}
@@ -864,15 +871,14 @@ class Dashboard(ctk.CTk):
         self._wrap_heavy_status()
 
     def _wrap_heavy_status(self, _event=None):
-        """The status line wraps in the room the lamp and the action button leave it (up to two short lines)."""
+        """The status line wraps in the room the lamp leaves it."""
         try:
             label = self.heavy_status_label
             scale = float(label._get_widget_scaling() or 1.0)
             row = label.master.winfo_width()
             if row <= 1:
                 return
-            button = self.heavy_btn.winfo_reqwidth() if self.heavy_btn.winfo_manager() else 0
-            room = int((row - button - self.heavy_lamp.winfo_reqwidth()) / scale) - 24
+            room = int((row - self.heavy_lamp.winfo_reqwidth()) / scale) - 10
             room = max(90, room)
             if int(label.cget("wraplength") or 0) != room:
                 label.configure(wraplength=room)
@@ -888,18 +894,25 @@ class Dashboard(ctk.CTk):
             pass
 
     def _layout_heavy_actions(self, primary: tuple | None):
-        """The provider's own action at the right of the status row + the second-brain window (while Pixie runs)."""
-        self.heavy_btn.pack_forget()
+        """The provider's own action + the second-brain window (while Pixie runs), side by side."""
+        shown = []
         if primary:
             text, command = primary
             self.heavy_btn.configure(text=theme.clean_label(text), state="normal", command=command)
-            self.heavy_btn.pack(side="right", before=self.heavy_status_label)
+            shown.append(self.heavy_btn)
+        if self._is_agent_running() and self.heavy_switch_var.get():
+            shown.append(self.heavy_window_btn)
+        for i, button in enumerate((self.heavy_btn, self.heavy_window_btn)):
+            button.grid_forget()
+            self.heavy_actions.grid_columnconfigure(i, weight=1 if i < len(shown) else 0,
+                                                    uniform="action" if i < len(shown) else "")
+        for i, button in enumerate(shown):
+            button.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 5, 5 if i == 0 and len(shown) == 2 else 0))
         self.after_idle(self._wrap_heavy_status)
-        show_window = self._is_agent_running() and self.heavy_switch_var.get()
-        if show_window and not self.heavy_actions.winfo_manager():
+        if shown and not self.heavy_actions.winfo_manager():
             anchor = self._brain_line if self._brain_line.winfo_manager() else self._img_line
-            self.heavy_actions.pack(fill="x", padx=12, pady=(0, 10), before=anchor)
-        elif not show_window and self.heavy_actions.winfo_manager():
+            self.heavy_actions.pack(fill="x", padx=18, pady=(0, 14), before=anchor)
+        elif not shown and self.heavy_actions.winfo_manager():
             self.heavy_actions.pack_forget()
 
     def _on_provider_pick(self, label: str):
@@ -945,14 +958,14 @@ class Dashboard(ctk.CTk):
             self._brain_line.pack_forget()
             return
         if not frame.winfo_manager():
-            self._brain_line.pack(fill="x", padx=16, before=self._img_line)
-            frame.pack(fill="x", padx=16, pady=(8, 8), before=self._img_line)
-        label_w, menu_w = 104, 250
-
+            self._brain_line.pack(fill="x", padx=18, before=self._img_line)
+            frame.pack(fill="x", padx=18, pady=14, before=self._img_line)
+        # Two columns: the model and how hard it thinks, each field under its caption.
+        frame.grid_columnconfigure((0, 1), weight=1, uniform="half")
         model_row = ctk.CTkFrame(frame, fg_color="transparent")
-        model_row.pack(fill="x", pady=(0, 6))
-        ctk.CTkLabel(model_row, text=_loc("brain_model_label", self._lang), font=theme.FONT_SMALL,
-                     text_color=theme.COLOR_TEXT_DIM, width=label_w, anchor="w").pack(side="left")
+        model_row.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ctk.CTkLabel(model_row, text=_loc("brain_model_label", self._lang), font=theme.FONT_SMALL, height=18,
+                     text_color=theme.COLOR_TEXT_DIM, anchor="w").pack(fill="x", pady=(0, 5))
         if provider == "openrouter":
             # A real drop-down (search + prices) right here; the connection page only holds the API key now.
             has_key = bool(openrouter_agent.api_key_from(self.data))
@@ -961,27 +974,16 @@ class Dashboard(ctk.CTk):
                 text = _loc("brain_model_openrouter_need_key", self._lang)
             else:
                 text = self._short_model_name(model) if model else _loc("brain_model_openrouter_choose", self._lang)
-            self._or_model_btn = ctk.CTkButton(
-                model_row, text=text, width=menu_w, height=30, corner_radius=10, anchor="w", font=theme.FONT_SMALL,
-                fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER,
-                text_color=theme.COLOR_TEXT if has_key else theme.COLOR_TEXT_DIM,
-                command=self._on_openrouter_model_click)
-            self._or_model_btn.pack(side="right")
-            ctk.CTkLabel(self._or_model_btn, text="▾", font=theme.FONT_SMALL, fg_color="transparent",
-                         text_color=theme.COLOR_TEXT_DIM, width=14).place(relx=1.0, x=-12, rely=0.5, anchor="e")
+            self._or_model_btn = theme.picker_button(model_row, text, self._on_openrouter_model_click, dim=not has_key)
+            self._or_model_btn.pack(fill="x")
             if model:
                 theme.Tooltip(self._or_model_btn, model)
         elif provider == "opencode":
             # OpenCode knows its connected providers itself: the model is a free provider/model reference.
             oc_model = str(self.data.get(brain_settings.model_key("opencode")) or "").strip()
             text = self._short_model_name(oc_model) if oc_model else _loc("brain_model_opencode_default", self._lang)
-            self._oc_model_btn = ctk.CTkButton(
-                model_row, text=text, width=menu_w, height=30, corner_radius=10, anchor="w", font=theme.FONT_SMALL,
-                fg_color=theme.COLOR_CONTROL, hover_color=theme.COLOR_CONTROL_HOVER, text_color=theme.COLOR_TEXT,
-                command=self._on_opencode_model_click)
-            self._oc_model_btn.pack(side="right")
-            ctk.CTkLabel(self._oc_model_btn, text="▾", font=theme.FONT_SMALL, fg_color="transparent",
-                         text_color=theme.COLOR_TEXT_DIM, width=14).place(relx=1.0, x=-12, rely=0.5, anchor="e")
+            self._oc_model_btn = theme.picker_button(model_row, text, self._on_opencode_model_click)
+            self._oc_model_btn.pack(fill="x")
             if oc_model:
                 theme.Tooltip(self._oc_model_btn, oc_model)
         else:
@@ -992,26 +994,26 @@ class Dashboard(ctk.CTk):
             labels = [self._brain_choice_label(c) for c in choices]
             chosen = current if current in {c[0] for c in choices} else ""
             var = ctk.StringVar(value=self._brain_choice_label(next(c for c in choices if c[0] == chosen)))
-            theme.option_menu(model_row, values=labels, variable=var, width=menu_w, height=30,
-                              font=theme.FONT_SMALL,
-                              command=lambda label, p=provider: self._on_brain_model_pick(p, label)).pack(side="right")
+            theme.option_menu(model_row, values=labels, variable=var,
+                              command=lambda label, p=provider: self._on_brain_model_pick(p, label)).pack(fill="x")
 
         reason_row = ctk.CTkFrame(frame, fg_color="transparent")
-        reason_row.pack(fill="x")
-        # The note about the cost of higher reasoning lives in this label's tooltip (one line less on the card).
+        reason_row.grid(row=0, column=1, sticky="new", padx=(6, 0))
+        # The note about the cost of higher reasoning is the tooltip of the "i" next to the caption.
         note_key = "brain_gemini_orchestrator_note" if provider == "gemini" else "brain_reasoning_note"
-        reason_label = ctk.CTkLabel(reason_row, text=_loc("brain_reasoning_label", self._lang) + "  ⓘ",
-                                    font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, width=label_w, anchor="w")
-        reason_label.pack(side="left")
-        theme.Tooltip(reason_label, _loc(note_key, self._lang))
+        caption = ctk.CTkFrame(reason_row, fg_color="transparent")
+        caption.pack(fill="x", pady=(0, 5))
+        ctk.CTkLabel(caption, text=_loc("brain_reasoning_label", self._lang), font=theme.FONT_SMALL, height=18,
+                     text_color=theme.COLOR_TEXT_DIM, anchor="w").pack(side="left")
+        theme.hint(caption, _loc(note_key, self._lang))
         choices = list(brain_settings.REASONING_OPTIONS.get(provider, []))
         values = [c[0] for c in choices]
         labels = [self._brain_choice_label(c) for c in choices]
         current = brain_settings.normalize_reasoning(provider, self.data.get(brain_settings.reasoning_key(provider)))
         if provider == "codex":
             idx = values.index(current) if current in values else 0
-            val_lbl = ctk.CTkLabel(reason_row, text=labels[idx], font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT,
-                                   width=104, anchor="e")
+            val_lbl = ctk.CTkLabel(caption, text=labels[idx], font=theme.FONT_CAPS, text_color=theme.COLOR_TEXT,
+                                   height=18, anchor="e")
             val_lbl.pack(side="right")
 
             last = [idx]
@@ -1024,17 +1026,16 @@ class Dashboard(ctk.CTk):
                     self._save_brain_reasoning(p, values[i])
 
             slider = ctk.CTkSlider(reason_row, from_=0, to=max(1, len(values) - 1),
-                                   number_of_steps=max(1, len(values) - 1), width=136, height=18,
-                                   fg_color=theme.COLOR_BORDER, progress_color=theme.ACCENT,
+                                   number_of_steps=max(1, len(values) - 1), height=18,
+                                   fg_color=theme.COLOR_CONTROL_HOVER, progress_color=theme.ACCENT,
                                    button_color=theme.ACCENT, button_hover_color=theme.ACCENT_HOVER,
                                    command=moved)
             slider.set(idx)
-            slider.pack(side="right", padx=(0, 8))
+            slider.pack(fill="x", pady=(10, 10))
         else:
             var = ctk.StringVar(value=brain_settings.reasoning_label(provider, current, self._lang))
-            theme.option_menu(reason_row, values=labels, variable=var, width=menu_w, height=30,
-                              font=theme.FONT_SMALL,
-                              command=lambda label, p=provider: self._on_brain_reasoning_pick(p, label)).pack(side="right")
+            theme.option_menu(reason_row, values=labels, variable=var,
+                              command=lambda label, p=provider: self._on_brain_reasoning_pick(p, label)).pack(fill="x")
 
     # --- OpenRouter: the model drop-down on the home card ---
     def _on_openrouter_model_click(self):
@@ -1310,8 +1311,9 @@ class Dashboard(ctk.CTk):
         with theme.freeze_redraw(self):
             page = factory()
             self._home.pack_forget()
-            page.pack(fill="both", expand=True, **(pad or {"padx": 26, "pady": 22}))
+            page.pack(fill="both", expand=True, **(pad or SETTINGS_PAD))
             self._setup_page = page
+            self._mark_nav()
 
     def _open_claude_setup(self):
         self._open_setup(lambda: claude_setup.ClaudeSetupPage(
@@ -1362,6 +1364,7 @@ class Dashboard(ctk.CTk):
             self._close_setup_page()
             self.data = load_config()      # the page saved a new key/provider/model: pick it up
             self._home.pack(fill="both", expand=True, **HOME_PAD)
+            self._mark_nav()
         self._schedule_fit()
         self._refresh_heavy(use_cache=False)
 
@@ -1401,12 +1404,12 @@ class Dashboard(ctk.CTk):
         running = self._is_agent_running()
         if running:
             self.start_stop_btn.configure(text=theme.clean_label(_loc("stop_btn", self._lang)))
-            theme.restyle_button(self.start_stop_btn, "dark")
+            theme.restyle_button(self.start_stop_btn, "secondary", "stop")
             self.subtitle_label.configure(text=theme.clean_label(_loc("agent_running", self._lang)))
             self.orb.set_state("starting" if self._loading is not None else "online")
         else:
             self.start_stop_btn.configure(text=theme.clean_label(_loc("start_btn", self._lang)))
-            theme.restyle_button(self.start_stop_btn, "light")
+            theme.restyle_button(self.start_stop_btn, "primary", "play")
             self.subtitle_label.configure(text=_loc("subtitle_ready", self._lang))
             self.orb.set_state("offline")
         # The "second brain window" capsule exists only while the agent (and its panel) runs.
@@ -1500,10 +1503,6 @@ class Dashboard(ctk.CTk):
         self._hide_loading()
         self._loading_started = time.monotonic()
         self._loading_wall_start = time.time()
-        try:
-            scale = float(self._get_window_scaling() or 1.0)
-        except Exception:
-            scale = 1.0
         card_bg = theme.current_color(theme.COLOR_CARD)
         edge = theme.current_color(theme.COLOR_BORDER_STRONG)
         pop = tkinter.Toplevel(self)
@@ -1513,11 +1512,9 @@ class Dashboard(ctk.CTk):
         theme.set_window_icon(pop)
         box = ctk.CTkFrame(pop, fg_color=theme.COLOR_CARD, corner_radius=0, border_width=0)
         box.pack(fill="both", expand=True)
-        self._spinner = theme.LoadingSpinner(box, size=round(110 * scale))
-        self._spinner.configure(bg=card_bg)
-        self._spinner._bg = card_bg
-        self._spinner.pack(padx=40, pady=(34, 18))
-        self._spinner.start()
+        self._spinner = theme.Aura(box, size=200)
+        self._spinner.pack(padx=60, pady=(24, 6))
+        self._spinner.set_state("starting")
         ctk.CTkLabel(
             box, text=_loc("loading_title", self._lang, name=self.data.get("assistant_name", "Pixie")),
             font=theme.FONT_TITLE, text_color=theme.COLOR_TEXT, wraplength=300, justify="center",
@@ -1527,8 +1524,8 @@ class Dashboard(ctk.CTk):
             text_color=theme.COLOR_TEXT_DIM, wraplength=300, justify="center",
         )
         self._loading_step.pack(padx=30, pady=(8, 20))
-        theme.button(box, _loc("stop_btn", self._lang), "secondary", width=180, height=34,
-                     command=self._stop_agent).pack(pady=(0, 26))
+        theme.button(box, _loc("stop_btn", self._lang), "secondary", width=180, icon_name="stop",
+                     command=self._stop_agent).pack(pady=(0, 30))
 
         # The card gets a fixed size below, so measure it with the LONGEST step text: measured with step 1, the
         # longer «Загружаю инструменты и проект…» / «Подключаюсь к Gemini Live…» were cut off on both sides.
@@ -1576,7 +1573,7 @@ class Dashboard(ctk.CTk):
         if self._loading is not None:
             pop, self._loading = self._loading, None
             try:
-                self._spinner.stop()
+                self._spinner.set_state("offline")
             except Exception:
                 pass
             # The home window returns where the card was (the user may have moved it).
@@ -1653,8 +1650,10 @@ class Dashboard(ctk.CTk):
 
         The page is kept after the first visit and shown again while the values it displays are unchanged:
         building its ~240 widgets is what made opening the settings slow."""
-        if self._setup_page is not None:
+        if isinstance(self._setup_page, QuickSettingsPage):
             return
+        if self._setup_page is not None:
+            self._close_setup()             # from a connection page straight to the settings
         # A running Pixie keeps running: looking at the settings used to switch her off. After Save she is restarted
         # with the new values (see _settings_saved).
         current = load_config()
@@ -1687,6 +1686,7 @@ class Dashboard(ctk.CTk):
         with theme.freeze_redraw(self):
             self._hide_settings_page()
             self._home.pack(fill="both", expand=True, **HOME_PAD)
+            self._mark_nav()
         self._schedule_fit()
 
     def _settings_saved(self, _data, language_changed: bool):
@@ -1730,16 +1730,17 @@ class Dashboard(ctk.CTk):
                 pass
             self._plugin_retry_job = None
         self._close_model_picker()
-        old = self._home
+        old, old_side = self._home, self._side
         self._update_banner = None
         self._update_status_label = None
         self._update_buttons = None
         self._update_slot = None
         self._build_ui()
-        try:
-            old.destroy()
-        except Exception:
-            pass
+        for part in (old, old_side):
+            try:
+                part.destroy()
+            except Exception:
+                pass
         tkinter.Misc.bind(self._home, "<Configure>", lambda _e: self._schedule_fit(), "+")
         self._refresh_agent_state()
         if self._update_info is not None:

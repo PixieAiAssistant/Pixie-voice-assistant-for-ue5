@@ -14,12 +14,22 @@ from localization import _ as _loc
 POLL_MS = 300
 
 
-def cursor_icon(size: int = 26):
-    """Pixie's own cursor as a picture: the same drawing the user will see on the screen."""
+def cursor_icon(size: int = 26, tile: bool = False):
+    """Pixie's own cursor as a picture: the same drawing the user will see on the screen. tile=True puts it on the
+    rounded square the other cards' icons have."""
     try:
         from ghost_cursor import render
         image = render("move", 0.0, 4.0)
-        return ctk.CTkImage(image.crop(image.getbbox()), size=(size, size))
+        image = image.crop(image.getbbox())
+        if tile:
+            from PIL import Image
+            side = 152
+            image = image.convert("RGBA").resize((side // 2, side // 2), Image.LANCZOS)
+            pair = [theme._tile("", dark, side) for dark in (0, 1)]
+            for back in pair:
+                back.alpha_composite(image, (side // 4, side // 4))
+            return ctk.CTkImage(*pair, size=(size, size))
+        return ctk.CTkImage(image, size=(size, size))
     except Exception:
         return None
 
@@ -72,24 +82,17 @@ class CursorCard(ctk.CTkFrame):
     """The row right under Start: Pixie's cursor, what it does, a switch; while installing also the ring and the time left."""
 
     def __init__(self, master, lang: str, installer=None) -> None:
-        super().__init__(master, corner_radius=22, fg_color=theme.COLOR_CARD, border_width=1,
+        super().__init__(master, corner_radius=theme.RADIUS, fg_color=theme.COLOR_CARD, border_width=1,
                          border_color=theme.COLOR_BORDER)
         self._lang, self._installer = lang, installer or cursor_setup.INSTALLER
         self._job = self._question = None
-        icon = cursor_icon(20)
-        self._icon = ctk.CTkLabel(self, text="", image=icon, width=24)
-        self._icon.pack(side="left", padx=(20, 8), pady=12)
+        texts, self._right = theme.card_head(self, "pointer", _loc("cursor_title", lang), cursor_icon(38, tile=True))
         self.on = ctk.BooleanVar(value=False)
-        self.switch = ctk.CTkSwitch(self, text="", variable=self.on, width=40, height=20, switch_width=34,
-                                    switch_height=18, command=self._toggled, progress_color=theme.ACCENT)
-        self.switch.pack(side="right", padx=(4, 10))
-        self.ring = ProgressRing(self)
-        self.retry = theme.button(self, _loc("cursor_retry", lang), "secondary", height=28, width=84,
-                                  font=theme.FONT_SMALL, command=self._install)
-        texts = ctk.CTkFrame(self, fg_color="transparent")
-        texts.pack(side="left", fill="x", expand=True, pady=9)
-        ctk.CTkLabel(texts, text=_loc("cursor_title", lang), font=theme.FONT_LABEL, text_color=theme.COLOR_TEXT,
-                     anchor="w", height=20).pack(anchor="w", fill="x")
+        self.switch = theme.switch(self._right, self.on, self._toggled)
+        self.switch.pack(side="right")
+        self.ring = ProgressRing(self._right)
+        self.retry = theme.button(self._right, _loc("cursor_retry", lang), "secondary", height=32, width=84,
+                                  command=self._install)
         self.status = theme.autowrap(ctk.CTkLabel(texts, text="", font=theme.FONT_SMALL, height=16,
                                                   text_color=theme.COLOR_TEXT_DIM, anchor="w", justify="left"), minimum=90)
         self.status.pack(anchor="w", fill="x")
@@ -116,7 +119,7 @@ class CursorCard(ctk.CTkFrame):
 
     def _place(self, widget, visible: bool) -> None:
         if visible and not widget.winfo_manager():
-            widget.pack(side="right", padx=(4, 6), after=self.switch)
+            widget.pack(side="right", padx=(0, 12), after=self.switch)
         elif not visible and widget.winfo_manager():
             widget.pack_forget()
 
@@ -173,7 +176,7 @@ class InstallQuestion:
         pop.configure(bg=background)
         box = ctk.CTkFrame(pop, fg_color=theme.COLOR_CARD, corner_radius=0)
         box.pack(fill="both", expand=True)
-        ctk.CTkLabel(box, text="", image=cursor_icon(34)).pack(pady=(24, 10))
+        ctk.CTkLabel(box, text="", image=cursor_icon(52, tile=True)).pack(pady=(28, 14))
         ctk.CTkLabel(box, text=_loc("cursor_title", lang), font=theme.FONT_TITLE, text_color=theme.COLOR_TEXT,
                      wraplength=320).pack(padx=28)
         ctk.CTkLabel(box, text=_loc("cursor_about", lang), font=theme.FONT_BODY, text_color=theme.COLOR_TEXT_DIM,
@@ -221,11 +224,12 @@ class CursorOffer(ctk.CTkFrame):
     """The offer on the first-run setup: one big button; after it the setup simply goes on."""
 
     def __init__(self, master, data: dict, installer=None) -> None:
-        super().__init__(master, corner_radius=22, fg_color=theme.COLOR_CARD, border_width=2, border_color=theme.ACCENT)
+        super().__init__(master, corner_radius=22, fg_color=theme.COLOR_CARD, border_width=1,
+                         border_color=theme.COLOR_BORDER)
         self._lang, self._data = data.get("language", "en"), data
         self._installer = installer or cursor_setup.INSTALLER
         self._job = None
-        ctk.CTkLabel(self, text="", image=cursor_icon(52)).pack(pady=(28, 14))
+        ctk.CTkLabel(self, text="", image=cursor_icon(72, tile=True)).pack(pady=(34, 18))
         theme.autowrap(ctk.CTkLabel(self, text=_loc("cursor_about", self._lang), font=theme.FONT_BODY,
                                     text_color=theme.COLOR_TEXT, justify="center"), pad=48).pack(fill="x", padx=24)
         self.button = theme.button(self, _loc("cursor_install", self._lang), "primary", height=44, width=220,
