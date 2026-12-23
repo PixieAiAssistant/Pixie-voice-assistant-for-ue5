@@ -2,11 +2,10 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
-## Unreleased
+## 2.1.0
 
 * **New look of the app.** A wide window with a panel on the left that stays on every page: Pixie's living sphere shows her state, «Start» and the menu are always at hand. Home, settings, the first setup, the connection pages, the questions and the second brain's window share one calm black-and-ivory style in both themes. The control panel and Pixie's chat stay as they were.
   * Leaving the settings with changes offers to save, to drop them or to stay.
-
 * **Drag-and-drop by voice.** «Перетащи отчёт в папку Архив», «перетащи файл в другое окно», «поставь громкость на 70 %», «перенеси слой выше фона».
   * Works inside a window, between two windows (if one covers the other, Pixie puts them side by side) and with the desktop; sliders are set in per cent; a list item can be put above or below another one.
   * Only the named file is moved, even when several are selected; the whole selection goes when you ask for it.

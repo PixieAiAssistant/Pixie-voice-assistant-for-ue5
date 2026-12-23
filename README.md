@@ -89,12 +89,12 @@ finished task continues as a chat; **New chat** gives the model a task of your o
 
 ## The app
 
-The main window, settings and first-run wizard follow the panel's look: a quiet near-white (or near-black) background, hairline-separated groups, capsule buttons, one dark status capsule with the Start button, and an indigo accent. The light theme is the default; the moon/sun button in the corner switches it.
+The main window, settings and first-run wizard share one look: a warm white (or near-black) background, quiet cards, thin icons and one accent colour for what is chosen or alive. The panel on the left stays on every page: a living sphere shows Pixie's state, with Start and the menu under it; the moon/sun button switches the theme.
 
 <p align="center">
   <img src="docs/images/app-onboarding.png" width="520" alt="First-run wizard" />
   &nbsp;
-  <img src="docs/images/app-settings.png" width="300" alt="Settings" />
+  <img src="docs/images/app-settings.png" width="520" alt="Settings" />
 </p>
 
 ## Install
@@ -157,6 +157,12 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Make a mossy stone texture set and a material for the castle walls." *(procedural, free, imported into the project)*
 > "Ask Codex to model a wooden barrel in Blender and bring it into the level."
 > "Make a coin pickup sound."
+
+## What's new in 2.1.0
+
+* **New look of the app:** a wide window with a panel on the left that stays on every page: a living sphere that shows Pixie's state, «Start» and the menu. Home, settings, the first setup, the connection pages and the second brain's window share one calm style, light and dark.
+* **Drag-and-drop by voice:** «перетащи отчёт в папку Архив», «поставь громкость на 70 %». Works inside a window, between two windows, with the desktop and with sliders; only the named file is moved, Esc twice puts it back. Needs cursor control to be on.
+* **Leaving the settings with unsaved changes** now asks whether to save, drop them or stay.
 
 ## What's new in 2.0.0
 
@@ -448,6 +454,7 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 - [x] Game assets from the second brain: procedural textures and sounds, Blender, `ue_import` (1.9.0)
 - [x] Codex and Gemini CLI as second brains (1.9.0)
 - [x] Pixie's own cursor: pressing, typing and scrolling by voice (2.0.0)
+- [x] Drag-and-drop by voice (2.1.0)
 - [ ] More voice AI providers: OpenAI, Anthropic, local models (Claude Code is already available for background coding tasks)
 - [ ] Sequencer, Niagara and UMG on 5.5 – 5.8 (on 5.9 through the engine's Unreal MCP since 1.9.0)
 - [ ] Gameplay Ability System
