@@ -79,7 +79,7 @@ Pixie puts her plugin into the project herself, nothing to compile. If the edito
 
 **[Get Pixie Pro](https://pixie-ai.pro/#pricing)**, paste the key in **Settings → Pixie Pro license**, press **Activate**. The key works on one PC.
 
-No Unreal? **[Pixie Free](https://github.com/dmanucharyan-del/pixie-voice-cursor)** is the Windows part on its own: a free voice-controlled cursor.
+No Unreal? **[Pixie Free](https://github.com/PixieAiAssistant/pixie-voice-cursor)** is the Windows part on its own: a free voice-controlled cursor.
 
 ## Good to know
 
