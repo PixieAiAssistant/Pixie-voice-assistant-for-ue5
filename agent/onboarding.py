@@ -133,7 +133,12 @@ def _project_options(lang: str) -> dict[str, str]:
 
 
 def _gdd_display(path: str, lang: str) -> str:
-    return _loc("gdd_attached", lang, name=Path(path).name) if path else _loc("gdd_none", lang)
+    # The settings start with "./gdd.pdf" whether there is such a file or not: a new user was told it was attached.
+    return _loc("gdd_attached", lang, name=Path(path).name) if _gdd_exists(path) else _loc("gdd_none", lang)
+
+
+def _gdd_exists(path: str) -> bool:
+    return bool(path) and (BASE_DIR / path).is_file()
 
 
 def _gdd_filetypes(lang: str):
@@ -495,6 +500,16 @@ class UnrealSetupStep(_StepFrame):
         data["gdd_path"] = self._gdd_path_value
 
 
+class CursorStep(_StepFrame):
+    """The optional cursor control: one button, everything else happens in the background. "Next" skips it."""
+
+    def __init__(self, master, data: dict):
+        lang = _lang_of(data)
+        super().__init__(master, _loc("cursor_title", lang), _loc("cursor_step_sub", lang))
+        from cursor_ui import CursorOffer
+        CursorOffer(self.body, data).pack(fill="x")
+
+
 class SummaryStep(_StepFrame):
     def __init__(self, master, data: dict):
         lang = _lang_of(data)
@@ -509,7 +524,7 @@ class SummaryStep(_StepFrame):
             (_loc("personality_row", lang), personality_label(data.get("personality", DEFAULT_PERSONALITY), lang)),
             (_loc("project_row", lang), project_label(data.get("project_type", DEFAULT_PROJECT_TYPE), lang)),
             (_loc("ue_path_row", lang), data.get("ue_project_path") or _loc("not_set", lang)),
-            (_loc("gdd_path_row", lang), data.get("gdd_path") or _loc("not_attached", lang)),
+            (_loc("gdd_path_row", lang), Path(data["gdd_path"]).name if _gdd_exists(data.get("gdd_path", "")) else _loc("not_attached", lang)),
         ]
         for label, value in rows:
             row = ctk.CTkFrame(card, fg_color="transparent")
@@ -539,16 +554,18 @@ class OnboardingWizard(ctk.CTk):
         self.configure(fg_color=theme.COLOR_BG)
         theme.style_frame(self)
 
-        self.step_classes = [LanguageStep, WelcomeStep, ApiKeyStep, IdentityStep, UnrealSetupStep, SummaryStep]
+        self.step_classes = [LanguageStep, WelcomeStep, ApiKeyStep, IdentityStep, UnrealSetupStep, CursorStep,
+                             SummaryStep]
         self.step_index = 0
         self.current_step: _StepFrame | None = None
 
         outer = ctk.CTkFrame(self, fg_color="transparent")
-        outer.pack(fill="both", expand=True, padx=theme.APP_PAD_X, pady=(18, 16))
+        outer.pack(fill="both", expand=True, padx=(theme.APP_PAD_X, 0), pady=(18, 16))
+        edge = (0, theme.APP_PAD_X)              # everything but the scrolling column, whose bar lives in this margin
 
         # Top: the panel's status dot + the name, a thin progress line and "2 / 6".
         top = ctk.CTkFrame(outer, fg_color="transparent")
-        top.pack(fill="x")
+        top.pack(fill="x", padx=edge)
         orb = theme.StatusOrb(top, size=22, bg_pair=theme.COLOR_BG)
         orb.pack(side="left")
         orb.set_state("starting")
@@ -556,14 +573,14 @@ class OnboardingWizard(ctk.CTk):
         self.step_counter = ctk.CTkLabel(top, text="", font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_FAINT)
         self.step_counter.pack(side="right")
         self.progress = ctk.CTkProgressBar(outer, height=3, corner_radius=2)
-        self.progress.pack(fill="x", pady=(12, 22))
+        self.progress.pack(fill="x", padx=edge, pady=(12, 22))
 
         # The navigation is packed (side=bottom) before the content: with a long translation or a small
         # screen the step scrolls, and Back/Next always stay visible instead of being pushed off the window.
         nav = ctk.CTkFrame(outer, fg_color="transparent")
-        nav.pack(side="bottom", fill="x", pady=(16, 0))
+        nav.pack(side="bottom", fill="x", padx=edge, pady=(16, 0))
         nav_line = theme.hairline(outer, padx=0)
-        nav_line.pack_configure(side="bottom")
+        nav_line.pack_configure(side="bottom", padx=edge)
 
         self.content_area = theme.ScrollArea(outer)
         self.content_area.pack(fill="both", expand=True)
@@ -683,10 +700,11 @@ class QuickSettingsPage(ctk.CTkFrame):
         self.reopen = False  # True → the language changed: the host redraws everything in the new language
 
         outer = self
+        edge = (0, theme.APP_PAD_X)              # the host leaves the right margin to the page (SETTINGS_PAD)
 
         # Top bar like the home screen: the status dot + the title on the left.
         head = ctk.CTkFrame(outer, fg_color="transparent")
-        head.pack(fill="x", pady=(0, 2))
+        head.pack(fill="x", padx=edge, pady=(0, 2))
         orb = theme.StatusOrb(head, size=22, bg_pair=theme.COLOR_BG)
         orb.pack(side="left")
         orb.set_state("ready")
@@ -696,12 +714,12 @@ class QuickSettingsPage(ctk.CTkFrame):
         theme.autowrap(ctk.CTkLabel(
             outer, text=L("settings_subtitle"),
             font=theme.FONT_SMALL, text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
-        )).pack(anchor="w", fill="x", pady=(6, 14))
+        )).pack(anchor="w", fill="x", padx=edge, pady=(6, 14))
 
         # Save/Close are packed (side=bottom) before the list so they never leave a short window.
         nav = ctk.CTkFrame(outer, fg_color="transparent")
-        nav.pack(side="bottom", fill="x", pady=(14, 0))
-        theme.hairline(outer, padx=0).pack_configure(side="bottom")
+        nav.pack(side="bottom", fill="x", padx=edge, pady=(14, 0))
+        theme.hairline(outer, padx=0).pack_configure(side="bottom", padx=edge)
 
         # ScrollArea, not a bare CTkScrollableFrame: the theme switch below repaints the window live, and the
         # plain frame kept the old theme's colour around the cards.
@@ -1491,7 +1509,7 @@ class QuickSettingsWindow(ctk.CTk):
         self.saved = False
         self.reopen = False
         self.page = QuickSettingsPage(self, on_back=self.destroy, on_saved=self._saved)
-        self.page.pack(fill="both", expand=True, padx=theme.APP_PAD_X, pady=(18, 14))
+        self.page.pack(fill="both", expand=True, padx=(theme.APP_PAD_X, 0), pady=(18, 14))
         self.protocol("WM_DELETE_WINDOW", self.page._on_close)
         theme.bind_shortcut(self, "<Escape>", self.page._on_close)
 

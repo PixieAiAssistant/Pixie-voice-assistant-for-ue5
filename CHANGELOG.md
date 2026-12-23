@@ -2,6 +2,26 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 2.0.0
+
+Pixie gets a cursor of her own: say «нажми…» and she presses, types, picks and scrolls in any program.
+
+* **Cursor control (optional).** Turned on by one button in the first setup or by the switch under «Start»; the files download in the background with a progress ring and the time left.
+  * **A second cursor**, not yours: its own design, a drawing for every state (searching, clicking, typing, scrolling, waiting for a yes, done, not found), gone after 5 seconds of rest.
+  * **How it aims:** Windows UI Automation first, then Windows text recognition, then the OmniParser v3 icon detector (MIT) on the graphics card through DirectML, or on the processor. Nothing is guessed from the video: what is not found is said to be not found, and every action is checked afterwards. Typical time is 0.4–0.8 s.
+  * **Light:** no large models, no video memory reserved, no paid services. The detector is loaded only when a window gives neither names nor text. An icon without a name is picked with one request on your own Gemini key.
+  * **Safe:** Esc twice stops her; deleting, buying, sending and the like need your spoken yes; passwords are never typed; password managers are painted black in every picture, and typed text is not written to the log.
+* **Fewer comments during a task.** In a request of several steps Pixie works silently and tells the result.
+* **Unreal tools**
+  * A long reply of the editor that came in pieces was read as broken. A step the editor had already received could be run twice after a lost connection: now Pixie says it may or may not have been done.
+  * Renaming or duplicating with a bare name keeps the folder. A script may check with `hasattr` whether an API exists. Projects saved as UTF-16 are read.
+  * Material instances: a missing texture emptied the parameter and `"false"` turned a switch on; now the whole batch is checked before anything is written.
+  * Undo after a command that deleted an asset says so instead of «it changed nothing».
+* **Game assets:** Blender started by the second brain could hang and always ended in an error; an old file is no longer taken for a result. Normal maps are DirectX (Unreal's convention), bricks, stripes and hexagons tile without a seam, large textures need less memory.
+* **Second-brain window:** the list of sessions scrolls, the hint cards fit a narrow window, clearing keeps the running task open, Ctrl+C works in any keyboard layout.
+* **Interface:** readable selected buttons in the light theme, even margins and switches, no stray scroll bars, a design document is shown as attached only when it exists, one form of address in German.
+* **Tests:** `test_cursor_control.py`, `test_audit_200.py`.
+
 ## 1.9.9
 
 What Pixie cannot do herself she hands to the second brain on her own, and Blender is found wherever it is installed.

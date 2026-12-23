@@ -111,11 +111,15 @@ def __pixie_check(src):
             reassigned.update(node.names)
     types = {k: v for k, v in types.items() if v is not None and k not in reassigned}
 
+    # if hasattr(unreal, "X"): unreal.X — the script checks for itself, as code for several UE versions does.
+    probed = {n.args[1].value for n in __pa.walk(tree)
+              if isinstance(n, __pa.Call) and isinstance(n.func, __pa.Name) and n.func.id == "hasattr"
+              and len(n.args) == 2 and isinstance(n.args[1], __pa.Constant)}
     seen = set()
 
     def report(owner_name, owner, attr):
         key = (owner_name, attr)
-        if key in seen:
+        if key in seen or attr in probed:
             return
         seen.add(key)
         alts = __pixie_close(attr, dir(owner))

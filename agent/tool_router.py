@@ -43,7 +43,7 @@ _AGENT_LABELS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini CLI", "
                  "openrouter": "OpenRouter"}
 # Stateful tools: the same arguments twice in a row are two real actions ("undo" + "undo again" = two steps back),
 # so they are never skipped by the time window. Only a re-send of a call that is STILL running is merged.
-INFLIGHT_ONLY_TOOLS = {"ue_undo"}
+INFLIGHT_ONLY_TOOLS = {"ue_undo", "click_target"}
 DEDUP_WINDOW = 6.0
 UE_DOWN_WINDOW = 12.0   # after "Unreal is not reachable", further UE calls answer at once instead of retrying
 _UE_DOWN_MARKERS = ("ue5 not found", "unreal editor is not running", "connection refused", "connection reset",
@@ -138,7 +138,7 @@ class ToolRouter:
 
     # Tools that can change something in the outside world even though resource_locks does not track them.
     _STATEFUL_TOOLS = {"open_app", "open_url", "type_text", "window_control",
-                       "execute_terminal_command", "claude_delegate"}
+                       "execute_terminal_command", "claude_delegate", "click_target"}
 
     def _state_changed(self, name: str, args: dict) -> bool:
         """A call that can move the world on (so an identical earlier call is no longer the same action)."""

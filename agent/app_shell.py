@@ -24,6 +24,7 @@ import claude_agent
 import claude_setup
 import cli_brains
 import cli_setup
+import cursor_ui
 import licensing
 import openrouter_agent
 import openrouter_setup
@@ -38,6 +39,7 @@ from localization import _ as _loc, personality_label, project_label
 PRICING_URL = licensing.PRO_PURCHASE_URL  # single purchase URL: the website's pricing section
 WINDOW_W, WINDOW_H = theme.APP_W, theme.APP_H   # the same window shape as settings and the wizard
 WINDOW_SIZE = f"{WINDOW_W}x{WINDOW_H}"
+SETTINGS_PAD = {"padx": (theme.APP_PAD_X, 0), "pady": (18, 14)}      # the page keeps the right margin for its scroll bar
 HOME_PAD = {"padx": theme.APP_PAD_X, "pady": (18, 14)}   # the home column's margins (the same after a setup page closes)
 HOME_MAX_H = 880                            # the home window grows up to this (screen permitting) instead of scrolling
 HERO_NAME_MAX = 18                          # a longer assistant name is shortened with "…" in the hero
@@ -310,6 +312,10 @@ class Dashboard(ctk.CTk):
             titles, text=_loc("subtitle_ready", self._lang), font=theme.FONT_SMALL,
             text_color=theme.COLOR_HERO_TEXT_DIM, anchor="w", justify="left"), minimum=90)
         self.subtitle_label.pack(anchor="w", fill="x")
+
+        # Cursor control: right under Start, the most visible place after it.
+        self.cursor_card = cursor_ui.CursorCard(outer, self._lang)
+        self.cursor_card.pack(fill="x", pady=(10, 0))
 
         details = _loc("details_line", self._lang,
                        voice=self.data.get('voice_name', 'Aoede'),
@@ -778,7 +784,7 @@ class Dashboard(ctk.CTk):
         self.heavy_switch = ctk.CTkSwitch(cap, text="", variable=self.heavy_switch_var, width=40, height=20,
                                           switch_width=34, switch_height=18,
                                           command=self._on_heavy_toggle, progress_color=theme.ACCENT)
-        self.heavy_switch.pack(side="right")
+        self.heavy_switch.pack(side="right", padx=(0, 4))        # the three switches of the screen stand in one line
         card = theme.card(outer)
         card.pack(fill="x")
         # Switcher: which brain takes the heavy tasks (brand names: the same in every language). Five names in one
@@ -817,7 +823,7 @@ class Dashboard(ctk.CTk):
         # Pictures from prompts (generate_image): Google bills image models, so it is the user's explicit choice.
         self._img_line = theme.hairline(card)
         img_row = ctk.CTkFrame(card, fg_color="transparent")
-        img_row.pack(fill="x", padx=16, pady=(6, 8))
+        img_row.pack(fill="x", padx=(16, 10), pady=(6, 8))
         self.image_gen_var = ctk.BooleanVar(value=bool(self.data.get("image_generation_enabled", False)))
         ctk.CTkSwitch(img_row, text="", variable=self.image_gen_var, width=40, height=20, switch_width=34,
                       switch_height=18, progress_color=theme.ACCENT,
@@ -1659,7 +1665,7 @@ class Dashboard(ctk.CTk):
         self.title(_loc("settings_window_title", self._lang))
         if cached is not None:
             cached.reuse(current)
-            self._open_setup(lambda: cached, pad=HOME_PAD)
+            self._open_setup(lambda: cached, pad=SETTINGS_PAD)
             return
 
         def build():
@@ -1667,7 +1673,7 @@ class Dashboard(ctk.CTk):
             self._settings_page = page
             return page
 
-        self._open_setup(build, pad=HOME_PAD)
+        self._open_setup(build, pad=SETTINGS_PAD)
 
     def _hide_settings_page(self):
         """Takes the settings page off screen but keeps it built for the next visit."""

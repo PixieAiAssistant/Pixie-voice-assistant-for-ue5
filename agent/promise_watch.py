@@ -152,6 +152,16 @@ class PromiseWatch:
             return [" ".join(text.split())[:400] for at, text in self._words
                     if text.strip() and now - at < WORDS_WINDOW]
 
+    def words_since(self, moment: float) -> str:
+        """What the user said in phrases begun after `moment`: the answer to a question asked then."""
+        with self._lock:
+            return " ".join(" ".join(text.split()) for at, text in self._words if at > moment and text.strip())
+
+    def close_phrase(self) -> None:
+        """The next words start a new phrase (a question is being asked now)."""
+        with self._lock:
+            self._phrase_open = False
+
     def pixie_said(self, text: str) -> None:
         if text:
             with self._lock:

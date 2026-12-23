@@ -494,6 +494,27 @@ elif isinstance(material, unreal.MaterialInstance):
     for name, value in params.items():
         if name not in names:
             errors.append("parameter '%s' not found. Real parameters: %s" % (name, ", ".join(names) or "(none: add parameter nodes to the parent material)"))
+            continue
+        # Every value is turned into its type before anything is written: a wrong one used to stop half-way, a
+        # missing texture emptied the parameter, and "false" switched a switch on.
+        kind = names[name]
+        try:
+            if kind == "scalar":
+                params[name] = float(value)
+            elif kind == "vector":
+                value = _parse_value(value) if isinstance(value, str) else value
+                vals = [float(v) for v in value]
+                if len(vals) not in (3, 4):
+                    raise ValueError("give [r, g, b] or [r, g, b, a]")
+                params[name] = unreal.LinearColor(*(vals + [1.0])[:4])
+            elif kind == "texture":
+                params[name] = unreal.EditorAssetLibrary.load_asset(_normalize_game_path(value))
+                if not isinstance(params[name], unreal.Texture):
+                    raise ValueError("texture not found: %s" % value)
+            else:
+                params[name] = value if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
+        except Exception as exc:
+            errors.append("parameter '%s' (%s): %s" % (name, kind, exc))
     if errors:
         _output({"error": "Nothing changed: " + " | ".join(errors)})
     else:
@@ -501,15 +522,13 @@ elif isinstance(material, unreal.MaterialInstance):
         for name, value in params.items():
             kind = names[name]
             if kind == "scalar":
-                MEL.set_material_instance_scalar_parameter_value(material, name, float(value))
+                MEL.set_material_instance_scalar_parameter_value(material, name, value)
             elif kind == "vector":
-                vals = [float(v) for v in value] + [1.0] * (4 - len(value))
-                MEL.set_material_instance_vector_parameter_value(material, name, unreal.LinearColor(*vals[:4]))
+                MEL.set_material_instance_vector_parameter_value(material, name, value)
             elif kind == "texture":
-                tex = unreal.EditorAssetLibrary.load_asset(_normalize_game_path(value))
-                MEL.set_material_instance_texture_parameter_value(material, name, tex)
+                MEL.set_material_instance_texture_parameter_value(material, name, value)
             else:
-                MEL.set_material_instance_static_switch_parameter_value(material, name, bool(value))
+                MEL.set_material_instance_static_switch_parameter_value(material, name, value)
             done.append(name)
         MEL.update_material_instance(material)
         saved = unreal.EditorAssetLibrary.save_asset(material.get_path_name().split(".")[0], only_if_is_dirty=False)

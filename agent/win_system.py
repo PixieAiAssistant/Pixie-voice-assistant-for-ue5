@@ -632,6 +632,10 @@ def screenshot(path: str = "") -> str:
         # Physical pixels on every monitor, whatever the process awareness.
         with win_display._dpi_scope():
             image = ImageGrab.grab(all_screens=True)
+            import ctypes
+            import screen_privacy
+            user32 = ctypes.windll.user32
+            screen_privacy.redact(image, (user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)))
         image.save(target)
         try:
             note = win_display.screenshot_note(image.size[0], image.size[1])

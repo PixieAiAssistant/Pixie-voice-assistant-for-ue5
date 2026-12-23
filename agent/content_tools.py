@@ -21,6 +21,7 @@ object → Blender (or a primitive in the editor).
 
 from __future__ import annotations
 
+import array
 import base64
 import json
 import math
@@ -155,7 +156,7 @@ class TileNoise:
     def grid(self, width: int, height: int, cells: int, octaves: int = 5, persistence: float = 0.5,
              stretch_x: float = 1.0) -> list[list[float]]:
         """fBm in 0..1 for the whole image; `cells` = lattice cells across the image at the first octave."""
-        out = [[0.0] * width for _ in range(height)]
+        out = [array.array("d", bytes(8 * width)) for _ in range(height)]
         amp, total = 1.0, 0.0
         for o in range(octaves):
             cx = max(1, int(round(cells * (2 ** o) / stretch_x)))
@@ -225,14 +226,21 @@ PRESETS: dict[str, dict] = {
 PATTERNS = tuple(PRESETS)
 
 
-def _texture(pattern: str, size: int, c1, c2, scale: float, seed: int) -> tuple[list[list[tuple]], list[list[float]]]:
-    """Returns (colors[y][x] as float RGB 0..255, height[y][x] 0..1)."""
+class _PixelRows(list):
+    """Finished rows are packed to bytes at once: 2048×2048 pixels kept as tuples of floats took over 600 MB."""
+
+    def append(self, row) -> None:
+        super().append(bytes(0 if c < 0 else 255 if c > 255 else int(c) for px in row for c in px))
+
+
+def _texture(pattern: str, size: int, c1, c2, scale: float, seed: int) -> tuple[list[bytes], list]:
+    """Returns (RGB bytes per row, height[y][x] 0..1)."""
     n = TileNoise(seed)
     w = h = size
     s = max(0.25, min(8.0, float(scale or 1.0)))
     cells = max(1, int(round(4 * s)))
     height: list[list[float]]
-    colors: list[list[tuple]] = []
+    colors = _PixelRows()
 
     if pattern in ("noise", "clouds", "rock", "sand", "dirt", "grass", "snow", "lava", "water", "rust"):
         octaves = {"clouds": 6, "sand": 4, "water": 4}.get(pattern, 6)
@@ -268,7 +276,7 @@ def _texture(pattern: str, size: int, c1, c2, scale: float, seed: int) -> tuple[
 
     if pattern in ("marble", "wood"):
         turb = n.grid(w, h, max(1, cells // 2), 5, 0.55)
-        height = [[0.0] * w for _ in range(h)]
+        height = [array.array("d", bytes(8 * w)) for _ in range(h)]
         rings = 5 * s
         for y in range(h):
             row = []
@@ -288,13 +296,13 @@ def _texture(pattern: str, size: int, c1, c2, scale: float, seed: int) -> tuple[
 
     if pattern in ("bricks", "tiles", "planks", "checker", "stripes", "dots", "hexagons", "gradient"):
         grain = n.grid(w, h, cells * 4, 4, 0.5)
-        height = [[0.0] * w for _ in range(h)]
+        height = [array.array("d", bytes(8 * w)) for _ in range(h)]
         rnd = random.Random(seed)
         if pattern == "bricks":
-            rows_n = max(2, int(round(8 * s)))
+            rows_n = 2 * max(1, int(round(4 * s)))      # even: every other row is shifted, an odd count has a seam
             cols_n = max(1, rows_n // 2)
             mortar = 0.06
-            jitter = {(i, j): rnd.uniform(-0.12, 0.12) for i in range(cols_n * 2 + 2) for j in range(rows_n + 1)}
+            jitter = {(i, j): rnd.uniform(-0.12, 0.12) for i in range(cols_n) for j in range(rows_n)}
         elif pattern == "planks":
             cols_n = max(2, int(round(5 * s)))
             jitter = {i: rnd.uniform(-0.15, 0.15) for i in range(cols_n + 1)}
@@ -313,13 +321,13 @@ def _texture(pattern: str, size: int, c1, c2, scale: float, seed: int) -> tuple[
                     fx = u * cols_n + (0.5 if j % 2 else 0.0)
                     i = int(fx)
                     lx, ly = fx - i, fy - j
-                    edge = min(lx, 1 - lx) * 2 / cols_n * rows_n, min(ly, 1 - ly)
+                    edge = min(lx, 1 - lx) / cols_n * rows_n, min(ly, 1 - ly)     # both in brick heights
                     is_mortar = edge[0] < mortar or edge[1] < mortar
                     if is_mortar:
                         height[y][x] = 0.15 * g
                         row.append(_mix(c2, (60, 60, 60), 0.15 + 0.3 * g))
                     else:
-                        k = jitter.get((i % (cols_n * 2 + 2), j % (rows_n + 1)), 0.0)
+                        k = jitter[i % cols_n, j]        # the brick cut by the right edge goes on at the left one
                         height[y][x] = 0.7 + 0.3 * g
                         base = _mix(c1, (20, 10, 8), 0.25 * g)
                         row.append(tuple(max(0.0, min(255.0, ch * (1 + k))) for ch in base))
@@ -354,7 +362,7 @@ def _texture(pattern: str, size: int, c1, c2, scale: float, seed: int) -> tuple[
                     height[y][x] = float(on)
                     row.append(_mix(c1, c2, on * 0.95 + 0.05 * g))
                 elif pattern == "stripes":
-                    k = max(1, int(round(6 * s)))
+                    k = 2 * max(1, int(round(3 * s)))       # even, or the edges do not meet
                     on = int((u + v_) * k) % 2
                     height[y][x] = float(on)
                     row.append(_mix(c1, c2, on * 0.95 + 0.05 * g))
@@ -366,8 +374,8 @@ def _texture(pattern: str, size: int, c1, c2, scale: float, seed: int) -> tuple[
                     height[y][x] = t
                     row.append(_mix(c1, c2, t))
                 elif pattern == "hexagons":
-                    k = max(1, int(round(4 * s)))
-                    # axial hex distance on a wrapping grid (k columns, 2k rows keep it tileable)
+                    k = 2 * max(1, int(round(2 * s)))
+                    # axial hex distance on a wrapping grid (odd columns are shifted: an even count keeps it tileable)
                     qx = u * k * 1.5
                     qy = v_ * k * math.sqrt(3)
                     best = 9.0
@@ -403,9 +411,9 @@ def _normal_rows(height: list[list[float]], strength: float) -> list[bytes]:
             dy = (dn[xl] + 2 * dn[x] + dn[xr]) - (up[xl] + 2 * up[x] + up[xr])
             nx, ny, nz = -dx * strength, -dy * strength, 1.0
             inv = 1.0 / math.sqrt(nx * nx + ny * ny + nz * nz)
-            # Unreal uses DirectX normal maps: green points down (flip Y)
+            # Unreal uses DirectX normal maps: green grows DOWN the image, as y does here
             buf[x * 3] = int((nx * inv * 0.5 + 0.5) * 255)
-            buf[x * 3 + 1] = int((-ny * inv * 0.5 + 0.5) * 255)
+            buf[x * 3 + 1] = int((ny * inv * 0.5 + 0.5) * 255)
             buf[x * 3 + 2] = int((nz * inv * 0.5 + 0.5) * 255)
         rows.append(bytes(buf))
     return rows
@@ -442,7 +450,7 @@ def make_texture(pattern: str, name: str = "", size: int = DEFAULT_TEXTURE, colo
     wanted.add("basecolor")
     files: dict[str, str] = {}
     path = out_folder / (base + "_BaseColor.png" if len(wanted) > 1 else base + ".png")
-    write_png(path, size, size, [bytes(int(max(0, min(255, c))) for px in row for c in px) for row in colors])
+    write_png(path, size, size, colors)
     files["basecolor"] = str(path)
     if "normal" in wanted:
         p = out_folder / (base + "_Normal.png")
@@ -852,6 +860,14 @@ def run_blender(script: str, output: str = "", name: str = "", blend_file: str =
     body = BLENDER_PRELUDE + "\n" + script
     if "pixie_export(" not in script and "export_scene" not in script and "obj_export" not in script:
         body += "\npixie_export()\n"
+    try:
+        return _run_blender_script(exe, body, work, out, blend_file, timeout, runner)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_blender_script(exe: str, body: str, work: Path, out: Path, blend_file: str, timeout: int,
+                        runner: Callable[..., Any]) -> dict:
     script_file = work / "pixie_script.py"
     script_file.write_text(body, encoding="utf-8")
     cmd = [exe, "--background"]
@@ -865,6 +881,10 @@ def run_blender(script: str, output: str = "", name: str = "", blend_file: str =
     for secret in ("GEMINI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         env.pop(secret, None)
     started = time.time()
+    try:
+        before = out.stat().st_mtime_ns
+    except OSError:
+        before = 0
     max_timeout = max(10, min(900, int(timeout or BLENDER_TIMEOUT)))
     cancel = None
     try:
@@ -876,37 +896,25 @@ def run_blender(script: str, output: str = "", name: str = "", blend_file: str =
         raise RuntimeError("cancelled by the user")
     if runner is subprocess.run and cancel is not None:
         # A background task owns this call: poll so Stop kills Blender instead of waiting up to 5 minutes.
+        # Its output goes to a file: a pipe nobody reads fills up after a few KB and Blender then waits forever.
+        log_file = work / "blender.log"
         try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                    encoding="utf-8", errors="replace", env=env,
-                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            with open(log_file, "wb") as sink:
+                proc = subprocess.Popen(cmd, stdout=sink, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as exc:
             raise RuntimeError("Could not start Blender: %s" % exc)
         deadline = time.monotonic() + max_timeout
         while proc.poll() is None:
             if cancel():
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-                try:
-                    proc.communicate(timeout=3)
-                except Exception:
-                    pass
+                _end_process(proc)
                 raise RuntimeError("cancelled by the user")
             if time.monotonic() > deadline:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-                try:
-                    proc.communicate(timeout=3)
-                except Exception:
-                    pass
+                _end_process(proc)
                 raise RuntimeError("Blender did not finish in %ss (the script may loop or render too long)" % timeout)
             time.sleep(0.15)
-        out, err = proc.communicate()
-        proc = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+        proc = subprocess.CompletedProcess(cmd, proc.returncode,
+                                           log_file.read_text(encoding="utf-8", errors="replace"), "")
     else:
         try:
             proc = runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -918,12 +926,26 @@ def run_blender(script: str, output: str = "", name: str = "", blend_file: str =
         raise RuntimeError("cancelled by the user")
     log = (proc.stdout or "") + (proc.stderr or "")
     errors = [ln for ln in log.splitlines() if "Error" in ln or "Traceback" in ln or ln.startswith("  File")]
-    exported = re.findall(r"PIXIE_EXPORTED (.+)", log)
-    if proc.returncode != 0 or not out.is_file():
+    exported = [path.strip() for path in re.findall(r"PIXIE_EXPORTED (.+)", log)]
+    fresh = out.is_file() and out.stat().st_mtime_ns != before
+    if not fresh and proc.returncode == 0 and exported and Path(exported[-1]).is_file():
+        out, fresh = Path(exported[-1]), True              # the script chose its own file name
+    if proc.returncode == 0 and not fresh and out.is_file():
+        raise RuntimeError("the script ran but did not export: %s is still the file of an earlier run. End the script "
+                           "with pixie_export()." % out)
+    if proc.returncode != 0 or not fresh:
         tail = "\n".join((errors or log.splitlines())[-15:])
         raise RuntimeError("Blender script failed (exit %s):\n%s" % (proc.returncode, tail[-1800:]))
     return {"file": str(out), "exported": exported, "blender": exe, "seconds": round(time.time() - started, 1),
             "warnings": errors[-5:]}
+
+
+def _end_process(proc) -> None:
+    try:
+        proc.kill()
+        proc.wait(timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 # ================================================================================================ ue_import

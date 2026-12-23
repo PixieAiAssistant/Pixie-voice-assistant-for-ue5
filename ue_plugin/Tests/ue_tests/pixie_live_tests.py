@@ -593,6 +593,11 @@ def material_instance_parameters():
     check(abs(val - 0.9) < 1e-4, "scalar param not set", val)
     err(mt.run_tool("ue_material_edit", {"material_path": mi, "ops": json.dumps(
         [{"op": "set_param", "name": "Roughnes", "value": 1}])}), "Rough")
+    # One value of the wrong kind: nothing of the batch is written (it used to stop half-way).
+    err(mt.run_tool("ue_material_edit", {"material_path": mi, "ops": json.dumps(
+        [{"op": "set_param", "name": "Rough", "value": 0.1}, {"op": "set_param", "name": "Tint", "value": "green"}])}), "Tint")
+    val = unreal.MaterialEditingLibrary.get_material_instance_scalar_parameter_value(EAL.load_asset(mi), "Rough")
+    check(abs(val - 0.9) < 1e-4, "a refused batch changed the instance", val)
 
 
 # ---------------------------------------------------------------------------

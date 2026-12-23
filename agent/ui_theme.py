@@ -87,7 +87,8 @@ def _install_ctk_theme() -> None:
         t[name].update(fg_color=L(ACCENT), hover_color=L(ACCENT_HOVER), border_color=L(COLOR_BORDER),
                        text_color=L(COLOR_TEXT))
     t["CTkCheckBox"]["corner_radius"] = 6
-    t["CTkSwitch"].update(fg_color=L(COLOR_CONTROL), progress_color=L(ACCENT), button_color=["#ffffff", "#ebebf0"],
+    # No border: an invisible one made the track thinner than its own knob.
+    t["CTkSwitch"].update(border_width=0, fg_color=L(COLOR_CONTROL), progress_color=L(ACCENT), button_color=["#ffffff", "#ebebf0"],
                           button_hover_color=["#ffffff", "#ffffff"], text_color=L(COLOR_TEXT))
     t["CTkProgressBar"].update(fg_color=L(COLOR_CONTROL), progress_color=L(ACCENT), border_color=L(COLOR_BORDER))
     t["CTkSlider"].update(fg_color=L(COLOR_CONTROL), progress_color=L(ACCENT), button_color=["#ffffff", "#ebebf0"],
@@ -183,6 +184,43 @@ def _skip_idle_flush_in_draw() -> None:
 
 
 _skip_idle_flush_in_draw()
+
+
+def _inset_switch_knob() -> None:
+    """CTkSwitch draws the knob as high as the track: a white knob on a white card had no edge and seemed to bite a piece
+    out of the switch. Here the knob is a little smaller and lies inside the track, like the switches of Windows 11."""
+    original = ctk.CTkSwitch._draw
+    if getattr(original, "_pixie", False):
+        return
+
+    def _draw(self, no_color_updates=False):
+        original(self, no_color_updates)
+        try:
+            canvas, on = self._canvas, bool(self._check_state)
+            width, height = (self._apply_widget_scaling(v) for v in (self._switch_width, self._switch_height))
+            x, radius = (width - height / 2 if on else height / 2), round(height / 2 - self._apply_widget_scaling(2.5))
+            canvas.itemconfigure("slider_parts", state="hidden")
+            if canvas.find_withtag("pixie_knob"):
+                canvas.coords("pixie_knob", x, height / 2, radius)
+            else:
+                canvas.create_aa_circle(x, height / 2, radius, tags="pixie_knob")
+            canvas.itemconfigure("pixie_knob", fill=self._apply_appearance_mode(self._button_color))
+            canvas.tag_raise("pixie_knob")
+            colour = self._apply_appearance_mode(self._progress_color if on else self._fg_color)
+            for part in ("inner_parts", "progress_parts"):       # one colour behind the knob too
+                for item in canvas.find_withtag(part):
+                    if canvas.type(item) == "text":
+                        canvas.itemconfigure(item, fill=colour)
+                    else:
+                        canvas.itemconfigure(item, fill=colour, outline=colour)
+        except Exception:                # another CustomTkinter version: its own look
+            self._canvas.itemconfigure("slider_parts", state="normal")
+
+    _draw._pixie = True
+    ctk.CTkSwitch._draw = _draw
+
+
+_inset_switch_knob()
 
 
 def apply_theme(theme: str) -> None:
@@ -790,6 +828,32 @@ class _Segmented(ctk.CTkSegmentedButton):
                 user_command(self._to_orig.get(shown, shown))
 
         super().__init__(master, values=list(self._to_clean.values()), command=relay, **kwargs)
+        # CTkButton keeps half its height free on both sides of the text; five brand names in the 480 px window lost
+        # their first and last letters to it («laude Code», «OpenRoute»). The capsule's ends need only a few pixels.
+        for item in self._buttons_dict.values():
+            self._tighten(item)
+
+    @staticmethod
+    def _tighten(item) -> None:
+        original = item._create_grid
+
+        def create_grid():
+            original()
+            side = item._apply_widget_scaling(5)
+            item.grid_columnconfigure((0, 4), minsize=side)
+
+        item._create_grid = create_grid
+        create_grid()
+
+    # The chosen part is the accent colour in both themes, so its label is white in both (it was black on violet in light).
+    def _unselect_button_by_value(self, value):
+        super()._unselect_button_by_value(value)
+        if value in self._buttons_dict:
+            self._buttons_dict[value].configure(text_color=self._sb_text_color)
+
+    def _select_button_by_value(self, value):
+        super()._select_button_by_value(value)
+        self._buttons_dict[value].configure(text_color="#ffffff")
 
     def set(self, value, *args, **kwargs):
         return super().set(self._to_clean.get(value, value), *args, **kwargs)
@@ -894,6 +958,9 @@ class ScrollArea(ctk.CTkScrollableFrame):
 
     def _create_grid(self):
         super()._create_grid()
+        if self._orientation == "vertical":
+            # The bar goes over the window's right margin, so the cards end exactly where the header and the buttons do.
+            self._scrollbar.grid_configure(padx=(self._apply_widget_scaling(6), 0))
         if not getattr(self, "_show_scrollbar", True):
             try:
                 self._scrollbar.grid_remove()

@@ -169,12 +169,16 @@ class Client:
             raise UnrealMcpError(f"HTTP {exc.code}: {body}")
         except (urllib.error.URLError, OSError) as exc:
             raise UnrealMcpError(f"not reachable ({exc})")
-        with resp:
-            sid = resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id")
-            if sid:
-                self.session = sid
-            raw = resp.read().decode("utf-8", "replace")
-            ctype = (resp.headers.get("Content-Type") or "").lower()
+        try:
+            with resp:
+                sid = resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id")
+                if sid:
+                    self.session = sid
+                raw = resp.read().decode("utf-8", "replace")
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+        except OSError as exc:                # the reply had begun: the engine is still working on it (or has crashed)
+            raise UnrealMcpError(f"no answer within {int(timeout)} s ({exc}). The engine may still be working on it: check "
+                                 "the result before repeating the call")
         if "id" not in payload:
             return None
         return _parse_body(raw, ctype, payload["id"])

@@ -167,6 +167,8 @@ Type: files; Name: "{app}\_internal\*"
 Type: dirifempty; Name: "{app}\_internal"
 Type: dirifempty; Name: "{app}\ue_versions"
 Type: filesandordirs; Name: "{app}\plugin_builds"
+; Cursor control: the icon model and its runtime, downloaded when the user switched it on.
+Type: filesandordirs; Name: "{app}\cursor"
 Type: dirifempty; Name: "{app}"
 
 [Code]

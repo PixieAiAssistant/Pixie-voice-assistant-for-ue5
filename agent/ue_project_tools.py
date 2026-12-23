@@ -281,6 +281,8 @@ def _pkg(p):
 
 try:
     if act in ("rename", "move"):
+        if act == "rename" and new_path and "/" not in str(new_path):
+            new_path = _pkg(asset_path).rsplit("/", 1)[0] + "/" + str(new_path)    # only a new name: same folder
         src, dst = _pkg(asset_path), _pkg(new_path)
         if not asset_path or not new_path:
             raise ValueError("give asset_path and new_path (/Game/Folder/NewName)")
@@ -298,6 +300,10 @@ try:
                                                      "fix them with Fix Up Redirectors in the Content Browser)"})
     elif act == "duplicate":
         src, dst = _pkg(asset_path), _pkg(new_path)
+        if new_path and "/" not in str(new_path):
+            dst = src.rsplit("/", 1)[0] + "/" + str(new_path)
+        elif new_path and (str(new_path).endswith("/") or eal.does_directory_exist(dst)):
+            dst = _normalize_game_path(new_path).rstrip("/") + "/" + src.rsplit("/", 1)[-1]
         if not eal.does_asset_exist(src):
             raise ValueError("asset not found: " + src)
         if not new_path or eal.does_asset_exist(dst):

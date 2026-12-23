@@ -124,6 +124,14 @@ jobs:
             --hidden-import=control_pill `
             --hidden-import=brain_console `
             --hidden-import=brain_settings `
+            --hidden-import=cursor_engine `
+            --hidden-import=cursor_setup `
+            --hidden-import=cursor_ui `
+            --hidden-import=ghost_cursor `
+            --hidden-import=icon_detector `
+            --hidden-import=screen_privacy `
+            --hidden-import=screen_targets `
+            --hidden-import=win_com `
             --hidden-import=ue_bridge `
             --hidden-import=ue58_core `
             --hidden-import=plugin_builder `
@@ -141,6 +149,9 @@ jobs:
             --hidden-import=winreg `
             --add-data "presets.py;." `
             --add-data "icon.ico;." `
+            --add-binary "$env:SystemRoot\System32\msvcp140.dll;." `
+            --add-binary "$env:SystemRoot\System32\msvcp140_1.dll;." `
+            --add-binary "$env:SystemRoot\System32\vcruntime140_1.dll;." `
             --icon=icon.ico `
             main.py
 
@@ -151,6 +162,11 @@ jobs:
             exit 1
           }
           Get-Item "dist\Pixie\Pixie.exe" | Select-Object Name, Length
+          # ONNX Runtime (cursor control, downloaded by the user on demand) needs the C++ runtime next to Pixie:
+          # a clean Windows does not have it.
+          foreach ($dll in "msvcp140.dll", "msvcp140_1.dll", "vcruntime140_1.dll") {
+            if (!(Test-Path "dist\Pixie\_internal\$dll")) { Write-Error "$dll is missing from the build"; exit 1 }
+          }
 
       - name: Package portable build into .zip archive
         run: |

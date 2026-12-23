@@ -431,6 +431,7 @@ class BrainConsole:
         self.sending = False
         self.notice = ""
         self.notice_until = 0.0
+        self._composer_sig = None
         self._dots = 0                       # tool-call markers ("●") drawn so far: recoloured by their result
         self._last_assistant = ""
         self._fonts: dict = {}
@@ -456,8 +457,11 @@ class BrainConsole:
             except Exception as exc:
                 logger.debug("brain image %s: %s", key, exc)
                 return None
-            if len(self._photos) > 400:
-                self._photos.clear()
+            if len(self._photos) > 300:
+                # Only composer boxes and chips (one per width while the window is resized) are dropped: the others are
+                # on screen, and Tk blanks a picture nobody refers to (the lamp and the dots of the list vanished).
+                for old in [k for k in self._photos if k[0] in ("box", "chip")][:-2]:
+                    del self._photos[old]
             self._photos[key] = photo
         return photo
 
@@ -500,8 +504,7 @@ class BrainConsole:
         self.clear_btn.bind("<Enter>", lambda _e: self.clear_btn.configure(fg=TEXT_DIM))
         self.clear_btn.bind("<Leave>", lambda _e: self.clear_btn.configure(fg=TEXT_FAINT))
         self.clear_btn.bind("<Button-1>", lambda _e: self._clear_finished())
-        self.list_frame = tk.Frame(self.side, bg=SIDEBAR)
-        self.list_frame.pack(fill="both", expand=True, padx=px(8))
+        # The foot is packed first and the list scrolls: ten sessions used to push the button and the hint out of the window.
         foot = tk.Frame(self.side, bg=SIDEBAR)
         foot.pack(fill="x", side="bottom", padx=px(12), pady=px(14))
         self.cli_btn = self._side_button(foot, _t("brain_open_cli") + "  ↗", self._open_cli)
@@ -509,6 +512,19 @@ class BrainConsole:
         self.hint_lbl = tk.Label(foot, text=_t("brain_hotkey_hint", hotkey=_brain_hotkey()), bg=SIDEBAR, fg=TEXT_FAINT,
                                  font=self.f_small, anchor="w", justify="left", wraplength=self.side_w - px(32))
         self.hint_lbl.pack(fill="x", pady=(px(10), 0))
+        holder = tk.Frame(self.side, bg=SIDEBAR)
+        holder.pack(fill="both", expand=True, padx=(px(8), 0))
+        self.list_view = tk.Canvas(holder, bg=SIDEBAR, highlightthickness=0, bd=0, height=px(60), width=px(100))
+        self.list_scroll = SlimScrollbar(holder, self.list_view.yview, bg=SIDEBAR, scale=self.s)
+        self.list_scroll.pack(side="right", fill="y")
+        self.list_view.pack(side="left", fill="both", expand=True)
+        self.list_view.configure(yscrollcommand=self.list_scroll.set)
+        self.list_frame = tk.Frame(self.list_view, bg=SIDEBAR)
+        inner = self.list_view.create_window(0, 0, anchor="nw", window=self.list_frame)
+        self.list_view.bind("<Configure>", lambda e: self.list_view.itemconfigure(inner, width=e.width))
+        self.list_frame.bind("<Configure>", lambda _e: self.list_view.configure(
+            scrollregion=(0, 0, 1, self.list_frame.winfo_reqheight())))
+        self.side.bind_all("<MouseWheel>", self._list_wheel, add="+")
         self._build_splitter()
 
         # ---- main column ----
@@ -604,6 +620,15 @@ class BrainConsole:
             widget.bind("<ButtonPress-1>", self._split_press)
             widget.bind("<B1-Motion>", self._split_motion)
             widget.bind("<ButtonRelease-1>", self._split_release)
+
+    def _list_wheel(self, e):
+        """The wheel anywhere over the list of sessions."""
+        try:
+            path = str(e.widget)
+            if path.startswith(str(self.list_view)) and self.list_frame.winfo_reqheight() > self.list_view.winfo_height():
+                self.list_view.yview_scroll(-1 if e.delta > 0 else 1, "units")
+        except tk.TclError:
+            pass
 
     def _split_enter(self, _e=None):
         self.split_line.configure(bg=ACCENT, width=max(2, self.px(2)))
@@ -706,26 +731,46 @@ class BrainConsole:
         d = px(60)
         star_img = self._photo(("sparkle", d), lambda: sparkle_image(d, VIOLET, BG))
         if star_img is not None:
-            tk.Label(box, image=star_img, bg=BG, bd=0).pack()
+            star = tk.Label(box, image=star_img, bg=BG, bd=0)
+            star.pack()
         else:
             star = tk.Canvas(box, width=d, height=d, bg=BG, highlightthickness=0)
             star.pack()
             self._sparkle(star, d / 2, d / 2, d * 0.4, VIOLET)
-        tk.Label(box, text=_t("brain_empty_title"), bg=BG, fg=TEXT,
-                 font=(self.f_title[0], 17, "bold")).pack(pady=(px(12), px(4)))
+        self._star = star
+        self._empty_title = tk.Label(box, text=_t("brain_empty_title"), bg=BG, fg=TEXT, font=(self.f_title[0], 17, "bold"))
+        self._empty_title.pack(pady=(px(12), px(4)))
         self.empty_sub = tk.Label(box, text="", bg=BG, fg=TEXT_DIM, font=self.f_body, wraplength=px(460),
                                   justify="center")
         self.empty_sub.pack()
         chips = tk.Frame(box, bg=BG)
         chips.pack(pady=(px(18), 0))
+        self._chips: list[tk.Label] = []
         for key in ("brain_suggest_1", "brain_suggest_2", "brain_suggest_3"):
             text = _t(key)
             chip = tk.Label(chips, text=text, bg=SURFACE, fg=TEXT_DIM, font=self.f_small, padx=px(12), pady=px(6),
                             cursor="hand2")
-            chip.pack(side="left", padx=px(4))
+            self._chips.append(chip)
             chip.bind("<Enter>", lambda _e, c=chip: c.configure(bg=SURFACE_HI, fg=TEXT))
             chip.bind("<Leave>", lambda _e, c=chip: c.configure(bg=SURFACE, fg=TEXT_DIM))
             chip.bind("<Button-1>", lambda _e, t=text: self._prefill(t))
+        self._chips_row: bool | None = None
+        self.empty.bind("<Configure>", lambda e: self._flow_chips(e.width, e.height))
+
+    def _flow_chips(self, width: int, height: int):
+        """The suggestions side by side, or one under another when the window is too narrow for them."""
+        px = self.px
+        self.empty_sub.configure(wraplength=max(px(200), min(px(460), width - px(40))))
+        if height < px(360):
+            self._star.pack_forget()              # a low window: the words matter more than the star
+        elif not self._star.winfo_manager():
+            self._star.pack(before=self._empty_title)
+        row = sum(c.winfo_reqwidth() + px(8) for c in self._chips) <= width - px(16)
+        if row != self._chips_row:
+            self._chips_row = row
+            for chip in self._chips:
+                chip.pack_forget()
+                chip.pack(**({"side": "left", "padx": px(4)} if row else {"side": "top", "pady": px(3)}))
 
     @staticmethod
     def _sparkle(canvas, cx, cy, r, color):
@@ -781,9 +826,15 @@ class BrainConsole:
         t.tag_configure("codeblock", lmargin1=side + px(14), lmargin2=side + px(14), rmargin=side)
         self._draw_composer()
 
-    def _draw_composer(self):
+    def _draw_composer(self, force: bool = True):
         c = self.composer
         px = self.px
+        if not force:
+            # The poll asks for this five times a second: nothing is redrawn while nothing has changed.
+            sig = (c.winfo_width(), self._job_active(), self.sending, self._composer_caption(), self._reasoning_chip_text())
+            if sig == self._composer_sig:
+                return
+            self._composer_sig = sig
         c.delete("bg")
         c.delete("send")
         c.delete("stop")
@@ -1124,7 +1175,7 @@ class BrainConsole:
             self.cli_btn.pack_forget()
         self.cli_btn.configure(fg=TEXT if self._can_open_cli() else TEXT_FAINT)
         self._update_placeholder()
-        self._draw_composer()
+        self._draw_composer(force=False)
 
     def _measure(self, text: str, font) -> int:
         try:
@@ -1453,10 +1504,7 @@ class BrainConsole:
     def _cleared(self, ok: bool, info: str, removed: int):
         if not ok:
             self._flash(str(info).lstrip("❌ ").split(". ")[0][:140])
-        self.selected = None
-        self.rendered, self.rendered_version = 0, -1
-        self.text.delete("1.0", "end")
-        self.list_sig = None
+        self.list_sig = None              # a running session stays open; a deleted one is left by _refresh
         self._refresh()
 
     def _new_chat(self):
@@ -1582,10 +1630,13 @@ class BrainConsole:
         self.placeholder.configure(text=_t(key))
         self.composer.itemconfigure(self.placeholder_win, state="normal" if empty else "hidden")
 
-    @staticmethod
-    def _readonly_key(e):
-        if e.state & 0x4 and e.keysym.lower() in ("c", "a") or e.keycode in (67, 65) and e.state & 0x4:
-            return None
+    def _readonly_key(self, e):
+        if e.state & 0x4 and e.keycode in (67, 65):       # by the physical key: with a Cyrillic layout Tk copies nothing
+            if e.keycode == 67:
+                self.text.event_generate("<<Copy>>")
+            else:
+                self.text.tag_add("sel", "1.0", "end-1c")
+            return "break"
         if e.keysym in ("Up", "Down", "Prior", "Next", "Home", "End", "Left", "Right"):
             return None
         return "break"

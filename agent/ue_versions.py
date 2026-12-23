@@ -446,8 +446,7 @@ def _remote_execution_in_ini(path: Path) -> bool:
 
 def _enable_python_plugin(uproject: Path) -> bool:
     """Lists PythonScriptPlugin as enabled in the .uproject. True if the file changed."""
-    raw = uproject.read_text(encoding="utf-8-sig")
-    data = json.loads(raw)
+    data = json.loads(read_ini(uproject)[0])        # UTF-16 when it holds a non-English description
     plugins = data.setdefault("Plugins", [])
     if not isinstance(plugins, list):
         return False
@@ -501,10 +500,10 @@ def project_engine_version(uproject: Path | None) -> str:
     if not uproject:
         return ""
     try:
-        data = json.loads(uproject.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(read_ini(uproject)[0])
+    except (OSError, ValueError):
         return ""
-    return major_minor(str(data.get("EngineAssociation", "")))
+    return major_minor(str(data.get("EngineAssociation", ""))) if isinstance(data, dict) else ""
 
 
 def _read_uplugin(folder: Path) -> dict:

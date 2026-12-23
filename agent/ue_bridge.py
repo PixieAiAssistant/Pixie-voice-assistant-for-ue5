@@ -8,6 +8,8 @@ from __future__ import annotations
 import contextvars
 import json
 import os
+import select
+import socket
 import threading
 import time
 from typing import Any
@@ -214,7 +216,7 @@ class UEBridge:
 
     def _ensure_connected(self) -> tuple[remote_execution.RemoteExecution, str]:
         if self._remote and self._node_id and self._remote.has_command_connection():
-            nodes = self._remote.remote_nodes
+            nodes = [] if self._peer_gone(self._remote) else self._remote.remote_nodes
             if any(n.get("node_id") == self._node_id for n in nodes):
                 return self._remote, self._node_id
 
@@ -272,6 +274,18 @@ class UEBridge:
             pass
         raise RuntimeError(str(last_error) or "UE remote execution handshake failed")
 
+    @staticmethod
+    def _peer_gone(remote) -> bool:
+        """The editor on the other end was closed since the last command (its TCP side is shut)."""
+        sock = getattr(getattr(remote, "_command_connection", None), "_command_channel_socket", None)
+        if sock is None:
+            return False
+        try:
+            ready, _w, _x = select.select([sock], [], [], 0)
+            return bool(ready) and sock.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError, TypeError):
+            return True
+
     def disconnect(self) -> None:
         if not self._remote:
             return
@@ -293,10 +307,16 @@ class UEBridge:
             mode = exec_mode or remote_execution.MODE_EXEC_FILE
             try:
                 data = remote.run_command(wrapped, unattended=True, exec_mode=mode)
-            except Exception:
+            except Exception as exc:
                 # A REAL transport error (socket/protocol): here we really
                 # need to drop and reopen the TCP connection.
                 self.disconnect()
+                if "send failed" not in str(exc):
+                    # The editor had already received the script: it may have run. Sending it again made a second
+                    # actor / a second import, so the model is told to look first.
+                    raise RuntimeError("the connection to Unreal broke while this step was running (the editor crashed, was "
+                                       "closed or is busy). The step may or may not have been done: check the state before "
+                                       f"repeating it ({exc})") from exc
                 remote, _ = self._ensure_connected()
                 data = remote.run_command(wrapped, unattended=True, exec_mode=mode)
 

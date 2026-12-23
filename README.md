@@ -10,11 +10,11 @@ Every change it makes can be undone.
 
 [![Release](https://img.shields.io/github/v/release/PixieAiAssistant/Pixie-voice-assistant-for-ue5?label=release&color=5856d6)](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)](#requirements)
-[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.0%E2%80%935.9-1c1c1f)](#unreal-engine-setup)
+[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.5%E2%80%935.9-1c1c1f)](#unreal-engine-setup)
 [![Gemini Live](https://img.shields.io/badge/voice-Gemini%20Live-a78bfa)](https://aistudio.google.com/app/apikey)
 [![License](https://img.shields.io/badge/license-proprietary-8e8e93)](LICENSE)
 
-[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-161)
+[**Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Pixie Pro](https://pixie-ai.pro/#pricing) · [What's new](#whats-new-in-200)
 
 <img src="docs/images/app-dashboard.png" width="760" alt="Pixie app, light and dark theme" />
 
@@ -35,7 +35,8 @@ You say *"put a point light above the table and make it warmer"*, and Pixie does
 | ↩️ **Undo for every action** | Each change is one step in the editor's own undo history. Undo it by voice, from the panel, or with Ctrl+Z. |
 | 🛡 **Guard rails** | Names are checked against the engine and close matches are suggested for typos. Graph edits are atomic, so a batch either applies in full or not at all. Dangerous Python and shell commands are blocked. |
 | 🖥 **Windows helper** | Opens installed apps and websites, switches windows, types text into the right window, presses shortcuts, manages files, runs safe terminal commands. |
-| 👁 **Screen vision** | Pixie sees the desktop through a steady stream: **one frame of the primary screen every 3 seconds** (a few seconds behind, well under the API's 1 FPS video cap, cheap at `MEDIA_RESOLUTION_LOW`). She uses it to understand what is on the screen; there is no mouse control — actions go through the tools (apps, windows, typing, keys, files, terminal, Unreal). |
+| 👁 **Screen vision** | Pixie sees the desktop through a steady stream: **one frame of the primary screen every 3 seconds** (a few seconds behind, well under the API's 1 FPS video cap, cheap at `MEDIA_RESOLUTION_LOW`). She uses it to understand what is on the screen; she never aims by it. |
+| 🖱 **A cursor of her own** (optional) | Say *"click Sign in"*, *"type my name there"*, *"scroll down"*: Pixie's second cursor finds the button and presses it, usually in under a second, without large models or paid services. Esc twice stops her, serious actions need your spoken yes, passwords are never typed. |
 | 📄 **Knows your game** | Attach your design document (PDF, TXT or Markdown). Pixie reads it and searches it when needed. |
 | 🤝 **Second brain for heavy tasks** (optional) | Connect **Claude Code** (your Claude Pro/Max subscription), **Codex** (your ChatGPT plan), **Gemini CLI** (your Google account), **OpenCode** (one CLI for the providers you connected in it: ChatGPT, Claude, Google, OpenRouter keys …) or **OpenRouter** (one API key: DeepSeek, Qwen, Claude, GPT and more, pay per use) and hand off C++, refactoring, debugging, builds, game assets and complex Windows work. It works across the whole Windows PC like a desktop IDE agent — files, PowerShell, programs, windows, processes — not only in Unreal, while you keep talking to Pixie. |
 | 🎨 **Game assets, free** | Seamless textures with normal and roughness maps, game sounds, 3D models from your own Blender — made and imported into the project (`ue_import`) with no keys and no fees. Pictures from Google image models are an opt-in extra. |
@@ -156,6 +157,13 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Make a mossy stone texture set and a material for the castle walls." *(procedural, free, imported into the project)*
 > "Ask Codex to model a wooden barrel in Blender and bring it into the level."
 > "Make a coin pickup sound."
+
+## What's new in 2.0.0
+
+* **Pixie has a cursor of her own (optional):** one button in the first setup or the switch under «Start». She presses buttons, fills in fields, picks from lists and scrolls in any program; her cursor is separate from yours, shows what she is doing and disappears after 5 seconds. Found through Windows UI Automation, then Windows text recognition, then a small icon detector. Works on ordinary PCs.
+* **Safe:** Esc twice stops her, deleting, buying and sending need your yes, password managers are blacked out in every picture.
+* **Fewer comments:** a request of several steps is done silently, then she tells the result.
+* **Fixes in Unreal, game assets, the second-brain window and the interface:** see the [changelog](CHANGELOG.md).
 
 ## What's new in 1.9.9
 
@@ -428,7 +436,8 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 * Unreal Engine 4 is not supported.
 * The Free tier has no Unreal Engine tools — everything under `ue_*` requires Pro.
 * Pixie needs its own internet connection to Gemini; it does not work offline.
-* Screen vision is a steady stream — one frame of the primary screen every ~3 seconds (the Gemini API caps streamed video at 1 FPS): the picture can be a few seconds behind and shows only the primary display. Pixie cannot move or click the mouse; she acts with her tools (open apps, focus windows, type, press keys, files, terminal, Unreal).
+* Screen vision is a steady stream — one frame of the primary screen every ~3 seconds (the Gemini API caps streamed video at 1 FPS): the picture can be a few seconds behind and shows only the primary display. Pixie never clicks by this picture: her cursor (when it is turned on) looks at the window itself at that moment.
+* Cursor control does not reach windows started as administrator (Windows forbids it) and games that draw their own picture without text or familiar icons.
 * Changing C++ code still needs a normal rebuild, which Claude can run for you when Claude Code is connected.
 * Screen frames are context, not proof: the stream is a few seconds behind — Pixie trusts the text result of a tool as the completion criterion, not the picture.
 
@@ -438,9 +447,17 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 - [x] Prebuilt PixieBridge for every supported version 5.5 – 5.9, so Blueprint graph editing needs no Visual Studio
 - [x] Game assets from the second brain: procedural textures and sounds, Blender, `ue_import` (1.9.0)
 - [x] Codex and Gemini CLI as second brains (1.9.0)
+- [x] Pixie's own cursor: pressing, typing and scrolling by voice (2.0.0)
 - [ ] More voice AI providers: OpenAI, Anthropic, local models (Claude Code is already available for background coding tasks)
 - [ ] Sequencer, Niagara and UMG on 5.5 – 5.8 (on 5.9 through the engine's Unreal MCP since 1.9.0)
 - [ ] Gameplay Ability System
+
+## Third-party components
+
+Cursor control downloads two components when you turn it on:
+
+* the icon detector of [OmniParser v3](https://github.com/microsoft/OmniParser) by Microsoft (MIT), converted to ONNX;
+* [ONNX Runtime](https://github.com/microsoft/onnxruntime) with DirectML by Microsoft (MIT).
 
 ## License
 

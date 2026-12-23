@@ -46,6 +46,7 @@ _KEY_ERROR_KEYS = {
     "empty": "openrouter_setup_step1_err_empty",
     "auth": "openrouter_setup_step1_err_auth",
     "network": "openrouter_setup_step1_err_network",
+    "timeout": "openrouter_setup_step1_err_network",
     "default": "openrouter_setup_step1_err_start",
 }
 
@@ -165,7 +166,7 @@ class OpenRouterSetupPage(ctk.CTkFrame):
         self._wrap_label(head, self._t("openrouter_setup_subtitle"), theme.FONT_BODY, theme.COLOR_TEXT_DIM,
                          HEAD_WRAP_PAD, fill="x", padx=4)
 
-        self._body = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self._body = theme.ScrollArea(self, scrollbar=False)     # the wheel scrolls; an always visible bar was a stray line
         self._body.pack(fill="both", expand=True)
         self._head_wrap_count = len(self._wrap_labels)
         self._render()

@@ -167,6 +167,11 @@ def undo_last(redo: bool = False) -> str:
             journal.mark_redone(group)
         else:
             journal.mark_undone(group)
+        if deleted:
+            # Deleting an asset clears the editor's undo history: the command did change something.
+            return (f"❌ Not undone: the last command DELETED the asset(s) {', '.join(deleted)}. Unreal cannot bring "
+                    "deleted assets back and drops the undo steps of that command. Nothing was changed now; say so "
+                    "plainly and offer to make them again.")
         return (f"✅ Nothing to {'redo' if redo else 'undo'} in the editor: the last command ({labels}) left no step "
                 "in the edit history (it changed nothing). Say so plainly; do not claim anything was rolled back.")
     if redo:

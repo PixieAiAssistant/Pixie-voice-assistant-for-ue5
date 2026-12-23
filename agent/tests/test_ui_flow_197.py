@@ -33,7 +33,7 @@ class SettingsPageSourceTest(unittest.TestCase):
         self.assertNotIn("self.destroy()", body)
         self.assertNotIn("run_onboarding", body)
         self.assertIn("QuickSettingsPage(", body)
-        self.assertIn("pad=HOME_PAD", body)
+        self.assertIn("pad=SETTINGS_PAD", body)
 
     def test_settings_page_has_back_arrow_and_save_returns_home(self):
         ob = _src("onboarding.py")

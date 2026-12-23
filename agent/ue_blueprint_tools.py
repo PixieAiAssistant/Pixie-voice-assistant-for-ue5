@@ -956,7 +956,7 @@ def ue_bp_components(args: dict) -> str:
     if plugin_cannot(result):
         # No plugin: UE's Python SubobjectData API can still add components on 5.1+ (UE 5.0 loses the native
         # handle pointer in Python, which is why the plugin has a C++ components command).
-        return _run(
+        return _keep_install_note(result, _run(
             COMPONENTS_SCRIPT,
             blueprint_path=_s(args, "blueprint_path"),
             action=action,
@@ -964,7 +964,7 @@ def ue_bp_components(args: dict) -> str:
             component_class=_s(args, "component_class"),
             parent_name=_s(args, "parent"),
             new_name=_s(args, "new_name"),
-        )
+        ))
     return result
 
 

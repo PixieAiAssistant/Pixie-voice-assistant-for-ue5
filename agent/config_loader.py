@@ -149,8 +149,9 @@ DEFAULTS: dict[str, Any] = {
     "vad_prefix_ms": 300,               # speech needed before the server commits the start of a turn
     "vad_end_sensitivity": "low",       # low = the server ends the user's speech less often
     "voice_hold_ms": 450,               # local hold of a reply while the microphone still hears the user
+    "cursor_control": False,            # Pixie's own cursor (cursor_engine.py); its files: cursor_setup.py
     # Screen vision (vision_stream.py): a steady stream — one frame of the primary screen every 3 seconds
-    # (the Live API caps streamed video at 1 FPS). No on-demand frames and no mouse control.
+    # (the Live API caps streamed video at 1 FPS). The model never aims by it: see cursor_engine.py.
     "vision_frame_interval_s": 3.0,         # seconds between streamed screen frames (1..30)
     "telemetry": False,  # reserved: telemetry is not implemented yet and sends nothing
     "onboarding_complete": False,

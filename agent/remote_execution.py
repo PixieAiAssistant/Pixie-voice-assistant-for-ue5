@@ -470,8 +470,8 @@ class _RemoteExecutionCommandConnection(object):
             if not part:
                 raise RuntimeError('Remote connection closed by peer during receive!')
             data += part
-            if len(part) < DEFAULT_RECEIVE_BUFFER_SIZE:
-                break
+            if len(part) < DEFAULT_RECEIVE_BUFFER_SIZE and _is_whole_json(data):
+                break       # a long reply can arrive in pieces: a short piece alone does not mean the end
         if data:
             message = _RemoteExecutionMessage(None, None)
             if message.from_json_bytes(data) and message.passes_receive_filter(self._node_id) and message.type_ == expected_type:
@@ -507,6 +507,15 @@ class _RemoteExecutionCommandConnection(object):
             except _socket.timeout:
                 continue
         raise RuntimeError('Remote party failed to attempt the command socket connection!')
+
+def _is_whole_json(data):
+    if not data.rstrip().endswith(b'}'):
+        return False
+    try:
+        _json.loads(data.decode('utf-8'))
+        return True
+    except ValueError:
+        return False
 
 class _RemoteExecutionMessage(object):
     '''

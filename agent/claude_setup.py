@@ -141,7 +141,7 @@ class ClaudeSetupPage(ctk.CTkFrame):
         self._wrap_label(head, self._t("claude_setup_subtitle"), theme.FONT_BODY, theme.COLOR_TEXT_DIM,
                          HEAD_WRAP_PAD, fill="x", padx=4)
 
-        self._body = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self._body = theme.ScrollArea(self, scrollbar=False)     # the wheel scrolls; an always visible bar was a stray line
         self._body.pack(fill="both", expand=True)
         self._head_wrap_count = len(self._wrap_labels)
         self._render()

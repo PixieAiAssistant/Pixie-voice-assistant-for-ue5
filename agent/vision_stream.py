@@ -41,11 +41,13 @@ def grab_primary_jpeg(max_width: int = MAX_WIDTH, max_height: int = MAX_HEIGHT,
     """One JPEG of the primary screen: physical pixels (DPI-aware), downscaled to fit max_width x max_height."""
     import mss
     from PIL import Image
+    import screen_privacy
     with wd._dpi_scope():
         with mss.mss() as sct:
             monitor = wd.pick_video_monitor(sct.monitors[1:]) or sct.monitors[1]
             shot = sct.grab(monitor)
-        image = Image.frombytes("RGB", shot.size, shot.rgb)
+            image = Image.frombytes("RGB", shot.size, shot.rgb)
+            screen_privacy.redact(image, (monitor["left"], monitor["top"]))     # password managers never leave the PC
     image.thumbnail((int(max_width), int(max_height)), Image.LANCZOS)
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=int(quality))
