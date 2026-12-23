@@ -157,6 +157,13 @@ Pixie Pro is available at **[pixie-ai.pro](https://pixie-ai.pro/#pricing)**. Pas
 > "Ask Codex to model a wooden barrel in Blender and bring it into the level."
 > "Make a coin pickup sound."
 
+## What's new in 1.9.8
+
+* **OpenCode is the second brain now:** a fifth connection method and the default one — OpenCode (opencode.ai) connects the model providers itself, so its `provider/model#variant` can be any model connected there; the home card, model picker and «Change account» work like OpenRouter's, and Pixie runs the native `opencode.exe`.
+* **Windows audit after the live stress run:** Stop / Exit end only Pixie and her helpers (the Unreal editor, Notepad or a game she opened stay open), Settings can be opened while Pixie runs, `config.json` is never replaced with defaults while locked or damaged, «close without saving» presses the real «Don't save» button through UI Automation, windows are matched by program first, licence keys saved with «Save» are activated, and file edits keep the encoding (cp1251, UTF-16) and CRLF line ends.
+* **Notepad works on the active tab:** no more «Pixie's own tab» protection — `type_text` writes where the cursor is (also after Notepad renamed the tab from the user's own text), «закрой важно» closes that document's tab and keeps the rest, and «закрой блокнот» closes the window.
+* **Text that cannot be copied:** the new `read_screen_text` tool takes a fresh full-resolution screenshot (the whole screen or one window) and returns the text — pictures, PDF viewers, video frames, apps without selection — ready to type into Notepad or write into a file.
+
 ## What's new in 1.9.7
 
 * **No more lag or blinking between screens:** Settings open inside the home window (no closing and reopening), every page appears whole in one paint, and the CustomTkinter slow-downs behind the 3–4 s settings load are fixed. «← Back» replaces «Close»; Save returns to the home screen.

@@ -2,7 +2,9 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
-## Unreleased
+## 1.9.8
+
+OpenCode becomes the default second brain, the Windows audit after the live stress run keeps programs and unsaved work safe, Notepad works on the active tab, and Pixie reads text that cannot be copied.
 
 * **Audit after the Windows stress run — programs and unsaved work are safe now.**
   * **Stop / Exit no longer closes the programs Pixie opened.** Windows makes every program she starts a child of her process, and Stop ended the whole tree (`taskkill /T`): Unreal Editor, Notepad or a game opened by voice was killed without saving. Only Pixie herself and her helpers (second-brain CLIs, commands) are ended now.
