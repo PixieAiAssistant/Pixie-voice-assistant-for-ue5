@@ -3,92 +3,164 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Free month of Pixie Pro — AI voice assistant for Unreal Engine 5</title>
-<meta name="description" content="Get a free month of Pixie Pro: a voice-controlled AI assistant for Unreal Engine 5 and Windows. Limited number of keys.">
-<meta property="og:title" content="Free month of Pixie Pro">
-<meta property="og:description" content="Voice-controlled AI assistant for Unreal Engine 5. Limited free keys for early testers.">
+<title>A free month of Pixie Pro — voice assistant for Unreal Engine 5</title>
+<meta name="description" content="1,000 free months of Pixie Pro, the voice assistant for Unreal Engine 5.5 – 5.9. No card, no auto-renewal. Available while they last.">
+<meta property="og:title" content="1,000 free months of Pixie Pro">
+<meta property="og:description" content="Talk to Unreal Engine 5 and it gets built: levels, Blueprints, materials. A free month of Pro, no card needed.">
 <meta property="og:image" content="https://pixie-ai.pro/pixie-og.png">
+<meta property="og:url" content="https://pixie-ai.pro/promo">
+<link rel="canonical" href="https://pixie-ai.pro/promo">
+<meta name="theme-color" content="#0b0b0d">
 <meta name="referrer" content="no-referrer">
-<link rel="icon" href="favicon.ico">
+<link rel="icon" type="image/png" href="assets/pixie-ai-icon.png">
+<link rel="apple-touch-icon" href="assets/pixie-ai-icon.png">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.classList.add("js")</script>
 <style>
-  :root {
-    --bg: #0b0b0d; --card: #121215; --accent: #5e5ce6; --accent-2: #a78bfa;
-    --text: #f2f2f5; --text-dim: #8e8e96; --border: #232328;
-    --ok: #30d158; --warn: #ffb340; --err: #ff453a;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: var(--bg); color: var(--text);
-    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased;
-    min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px;
-  }
-  a { color: var(--accent-2); }
-  .box { max-width: 560px; width: 100%; background: var(--card); border: 1px solid var(--border);
-         border-radius: 24px; padding: 40px; }
-  h1 { font-size: 1.6rem; margin-bottom: 8px; text-align: center; }
-  .lead { color: var(--text-dim); margin-bottom: 20px; text-align: center; line-height: 1.5; }
-  .counter { text-align: center; font-weight: 600; margin-bottom: 24px; min-height: 1.4em; color: var(--accent-2); }
-  label { display: block; font-size: 0.85rem; color: var(--text-dim); margin: 14px 0 6px; }
-  input[type=text], input[type=email] {
-    width: 100%; padding: 12px; border-radius: 999px; border: 1px solid var(--border);
-    background: var(--bg); color: var(--text); font-size: 1rem;
-  }
-  .consent { display: flex; gap: 10px; align-items: flex-start; margin: 16px 0 4px; font-size: 0.85rem; color: var(--text-dim); }
-  .consent input { margin-top: 3px; }
-  .btn { display: block; width: 100%; padding: 13px 22px; border-radius: 999px; font-weight: 600; border: none;
-         background: #f2f2f5; color: #0b0b0d;
-         cursor: pointer; font-size: 1rem; margin-top: 18px; text-align: center; text-decoration: none; }
-  .btn:disabled { opacity: 0.5; cursor: default; }
-  .btn-secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
-  #status { margin-top: 14px; font-size: 0.9rem; min-height: 1.2em; text-align: center; line-height: 1.5; }
-  .steps { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); color: var(--text-dim);
-           font-size: 0.88rem; line-height: 1.6; }
-  .steps ol { padding-left: 20px; }
-  .note { font-size: 0.8rem; color: var(--text-dim); margin-top: 18px; text-align: center; line-height: 1.5; }
+  /* Only what the giveaway page adds to assets/site.css */
+  .gift { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 56px; align-items: center; }
+  .gift h1 { font-size: clamp(2.5rem, 5.4vw, 4rem); padding-bottom: 0.06em;
+             background: linear-gradient(180deg, #ffffff, #b9b6ff 140%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .gift .points { margin-top: 30px; }
+  .claim { border: 1px solid rgba(94, 92, 230, 0.55); border-radius: 24px; padding: 30px 28px;
+           background: radial-gradient(420px 220px at 50% 0%, rgba(94, 92, 230, 0.18), transparent 75%), var(--bg-2);
+           box-shadow: 0 40px 80px rgba(0, 0, 0, 0.45); }
+  .claim h2 { font-size: 1.35rem; letter-spacing: -0.02em; }
+  .counter { margin-top: 8px; font-size: 0.92rem; font-weight: 600; color: var(--violet); min-height: 1.6em; }
+  .bar { height: 6px; margin-top: 10px; border-radius: 3px; background: var(--line-2); overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, var(--accent), var(--violet)); transition: width .8s cubic-bezier(.16, 1, .3, 1); }
+  .claim label { display: block; margin: 18px 0 7px; font-size: 0.85rem; color: var(--dim); }
+  .claim input[type=text], .claim input[type=email] { width: 100%; height: 46px; border-radius: 999px; border: 1px solid var(--line-2);
+           background: var(--surface); color: var(--text); padding: 0 18px; font: 1rem var(--sans); outline: none;
+           transition: border-color .15s ease, box-shadow .15s ease; }
+  .claim input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+  .claim #code { text-transform: uppercase; }
+  .claim #code::placeholder { text-transform: none; }
+  .claim .consent { display: flex; gap: 10px; align-items: flex-start; margin-top: 18px; }
+  .claim .consent input { width: 16px; height: 16px; margin-top: 3px; accent-color: var(--accent); flex: none; }
+  .claim .consent label { margin: 0; }
+  .claim .btn { width: 100%; margin-top: 20px; }
+  .claim .btn:disabled { opacity: 0.5; cursor: default; }
+  #status { font-size: 0.9rem; }
+  #status:not(:empty) { margin-top: 14px; }
+  .step-n { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; margin-bottom: 16px;
+            font-size: 0.85rem; font-weight: 600; color: var(--violet); background: var(--accent-soft); border: 1px solid rgba(167, 139, 250, 0.35); }
+  .why-card h3 { margin-bottom: 8px; font-size: 1.1rem; }
+  .why-card .btn { margin-top: 18px; }
+  @media (max-width: 900px) { .gift { grid-template-columns: 1fr; gap: 40px; } .steps3 { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 
-<div class="box">
-  <h1>🎁 Free month of Pixie Pro</h1>
-  <p class="lead">Pixie is a voice-controlled AI assistant for Unreal Engine&nbsp;5 and Windows —
-    talk to the editor: spawn and tweak actors, edit Blueprint graphs, build materials and Enhanced Input, set up cameras, look things up.
-    We're giving away a limited number of one-month Pro subscriptions to early testers in exchange for honest feedback — once they're gone, the giveaway ends.</p>
+<header class="top" id="top">
+  <div class="wrap">
+    <a class="brand" href="index.html"><span class="dot"></span>Pixie</a>
+    <nav>
+      <a href="index.html#why">Why Pixie</a>
+      <a href="index.html#features">Features</a>
+      <a href="index.html#pricing">Pricing</a>
+      <a href="#start">How to start</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <span class="spacer"></span>
+    <a class="btn btn-light btn-sm" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">Download</a>
+  </div>
+</header>
 
-  <div class="counter" id="counter"></div>
-
-  <div id="formArea">
-    <label for="code">Promo code</label>
-    <input type="text" id="code" autocomplete="off" maxlength="32" placeholder="e.g. REDDIT">
-
-    <label for="email">Email — the key is sent here</label>
-    <input type="email" id="email" autocomplete="email" maxlength="254" placeholder="you@example.com">
-
-    <div class="consent">
-      <input type="checkbox" id="consent">
-      <label for="consent" style="margin:0;">I agree to the <a href="terms.html" target="_blank">Terms</a> and
-        <a href="privacy.html" target="_blank">Privacy Policy</a>. One gift subscription per person.</label>
+<main>
+<section class="first">
+  <div class="wrap gift">
+    <div>
+      <div class="eyebrow"><span class="dot"></span>Giveaway</div>
+      <h1>A free month of Pixie Pro.</h1>
+      <p class="lead">Talk to Unreal Engine 5 and it gets built, right in the open editor. We are giving away 1,000 months of Pro. All we ask for is honest feedback.</p>
+      <ul class="points">
+        <li><span><b>Levels, Blueprints, materials and input by voice.</b> You say it, Pixie does it in your project.</span></li>
+        <li><span><b>Every editor change can be undone,</b> by voice or with Ctrl+Z.</span></li>
+        <li><span><b>Good for a first game.</b> No need to know where the button is or what the node is called.</span></li>
+        <li><span><b>No card, no auto-renewal.</b> After the month you keep the Free version.</span></li>
+      </ul>
     </div>
 
-    <button class="btn" id="redeemBtn">Send me my gift subscription</button>
+    <div class="claim">
+      <h2>Get your gift</h2>
+      <div class="counter" id="counter" aria-live="polite"></div>
+      <div class="bar" id="bar" hidden><i id="barFill"></i></div>
+
+      <div id="formArea">
+        <label for="code">Promo code</label>
+        <input type="text" id="code" autocomplete="off" maxlength="32" placeholder="The code from the post or video">
+
+        <label for="email">Email, the key is sent here</label>
+        <input type="email" id="email" autocomplete="email" maxlength="254" placeholder="you@example.com">
+
+        <div class="consent">
+          <input type="checkbox" id="consent">
+          <label for="consent">I agree to the <a class="link" href="terms.html" target="_blank">Terms</a> and
+            <a class="link" href="privacy.html" target="_blank">Privacy Policy</a>. One gift per person.</label>
+        </div>
+
+        <button class="btn btn-accent" id="redeemBtn">Send me my free month</button>
+      </div>
+
+      <div id="status" role="status"></div>
+    </div>
   </div>
+</section>
 
-  <div id="status"></div>
-
-  <div class="steps">
-    <strong>How it works</strong>
-    <ol>
-      <li>Get the key by email (check spam, usually within a minute).</li>
-      <li><a href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">Download Pixie for Windows</a> and install it. If Windows shows "Windows protected your PC", click <i>More info → Run anyway</i> (Pixie is not code-signed yet). "Error 4551" means Smart App Control is on — <a href="index.html#faq">see the FAQ</a>.</li>
-      <li>Click the <code>pixie://</code> link in the email, or paste the key in Settings → Pixie Pro License.</li>
-      <li>You need your own free <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Google Gemini API key</a> — the onboarding walks you through it.</li>
-    </ol>
+<section id="start">
+  <div class="wrap">
+    <div class="eyebrow rv">How to start</div>
+    <h2 class="rv">Three steps to the first command.</h2>
+    <div class="why steps3 rv">
+      <div class="why-card">
+        <div class="step-n">1</div>
+        <h3>Install Pixie</h3>
+        <p>Windows 10 or 11. If you see "Windows protected your PC", click <b>More info → Run anyway</b>: Pixie is not code-signed yet.</p>
+        <a class="btn btn-light btn-sm" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">Download for Windows</a>
+      </div>
+      <div class="why-card">
+        <div class="step-n">2</div>
+        <h3>Follow the setup</h3>
+        <p>Paste your own free <a class="link" href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Google Gemini key</a>, choose your Unreal project and switch on Remote Execution where the setup shows it. Pixie adds her plugin herself, nothing to compile.</p>
+      </div>
+      <div class="why-card">
+        <div class="step-n">3</div>
+        <h3>Turn on Pro and talk</h3>
+        <p>Click the link in the email, or paste the key in <b>Settings → Pixie Pro license</b>. Then say: "Put eight crates in a circle and make them glow."</p>
+      </div>
+    </div>
   </div>
+</section>
 
-  <p class="note">Windows 10/11. The Pro features need Unreal Engine 5.5 – 5.9 with Python Remote Execution enabled and your own free Gemini API key.
-    Questions or feedback: <a href="mailto:pixie.ai.delivery@ya.ru">pixie.ai.delivery@ya.ru</a> ·
-    <a href="index.html">pixie-ai.pro</a></p>
-</div>
+<section id="faq">
+  <div class="wrap center">
+    <div class="eyebrow rv">FAQ</div>
+    <h2 class="rv">About the gift</h2>
+    <div class="faq rv" style="text-align:left">
+      <details><summary>What do I need?</summary><p>Windows 10 or 11, a microphone, the internet, your own free Google Gemini key, and Unreal Engine 5.5 – 5.9 for the Unreal tools.</p></details>
+      <details><summary>What happens after the month?</summary><p>Pro switches off and nothing is charged. The Free version stays: voice conversation, control of Windows and the second brain. To keep the Unreal tools, Pro is $10 a month or $100 a year.</p></details>
+      <details><summary>The email did not arrive</summary><p>It usually comes within a minute. Check the spam folder, then use <a class="link" href="index.html#lost-key">Lost your key?</a> with the same email address.</p></details>
+      <details><summary>How long does the giveaway last?</summary><p>There is no end date. It ends when all the gifts are claimed. One gift per person and per PC.</p></details>
+      <details><summary>What goes online?</summary><p>Your voice and a picture of the screen go to Google Gemini with your own key. Tasks for the second brain go to the service you connected. More in the <a class="link" href="privacy.html">Privacy Policy</a>.</p></details>
+      <details><summary>The installer fails with "Error 4551"</summary><p>This is Windows 11 Smart App Control. What you can do is described in the <a class="link" href="index.html#faq">main FAQ</a>.</p></details>
+    </div>
+    <p class="small-print rv">Questions or feedback: <a class="link" href="mailto:pixie.ai.delivery@ya.ru">pixie.ai.delivery@ya.ru</a></p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span class="brand"><span class="dot"></span>Pixie</span>
+    <span>© 2026 Pixie Assistant</span>
+    <span class="spacer"></span>
+    <a href="mailto:pixie.ai.delivery@ya.ru">Contact</a>
+    <a href="privacy.html">Privacy</a>
+    <a href="terms.html">Terms</a>
+    <a href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5" target="_blank" rel="noopener">GitHub</a>
+  </div>
+</footer>
 
 <script>
   const LICENSE_API_BASE = "https://api.pixie-ai.pro";
@@ -113,6 +185,7 @@
 
   async function refreshCounter(countView) {
     const code = codeInput.value.trim().toUpperCase();
+    $("bar").hidden = true;
     if (code.length < 3) { counter.textContent = ""; return; }
     const view = countView && takeView(code) ? "&view=1" : "";
     try {
@@ -120,15 +193,18 @@
       if (!resp.ok) return;
       const d = await resp.json();
       if (d.available) {
-        counter.textContent = `${d.remaining} of ${d.total} gift subscriptions left · ${d.days} days of Pro each`;
+        const n = (x) => x.toLocaleString("en-US");
+        counter.textContent = `${n(d.remaining)} of ${n(d.total)} gifts left · ${d.days} days of Pro each`;
         counter.style.color = "";
+        $("bar").hidden = false;
+        $("barFill").style.width = `${100 * d.remaining / d.total}%`;
       } else if (d.reason === "ended") {
-        counter.textContent = "The giveaway has ended — all gift subscriptions have been claimed. Thank you!";
-        counter.style.color = "var(--warn)";
+        counter.textContent = "The giveaway has ended: all gift subscriptions have been claimed. Thank you!";
+        counter.style.color = "var(--amber)";
         $("formArea").style.display = "none";
       } else {
         counter.textContent = "Unknown promo code.";
-        counter.style.color = "var(--warn)";
+        counter.style.color = "var(--amber)";
       }
     } catch (e) { /* counter is optional */ }
   }
@@ -140,13 +216,13 @@
   $("redeemBtn").addEventListener("click", async () => {
     const code = codeInput.value.trim().toUpperCase();
     const email = emailInput.value.trim();
-    if (code.length < 3) return setStatus("Please enter the promo code.", "var(--err)");
-    if (!email.includes("@")) return setStatus("Please enter a valid email.", "var(--err)");
-    if (!$("consent").checked) return setStatus("Please accept the Terms and Privacy Policy.", "var(--err)");
+    if (code.length < 3) return setStatus("Please enter the promo code.", "var(--red)");
+    if (!email.includes("@")) return setStatus("Please enter a valid email.", "var(--red)");
+    if (!$("consent").checked) return setStatus("Please accept the Terms and Privacy Policy.", "var(--red)");
 
     const btn = $("redeemBtn");
     btn.disabled = true;
-    setStatus("Sending...", "");
+    setStatus("Sending…", "var(--dim)");
     try {
       const resp = await fetch(`${LICENSE_API_BASE}/promo/redeem`, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -156,28 +232,35 @@
       try { data = await resp.json(); } catch (e) {}
       if (resp.ok) {
         $("formArea").style.display = "none";
-        setStatus(`✅ Done! Your key is on its way to ${email}. Check your inbox (and spam folder).`, "var(--ok)");
+        setStatus(`Done! Your key is on its way to ${email}. Check your inbox and the spam folder, then follow the three steps below.`, "var(--green)");
         refreshCounter();
         return;
       }
-      if (resp.status === 429) setStatus("Too many attempts from your network. Please try again tomorrow.", "var(--warn)");
+      if (resp.status === 429) setStatus("Too many attempts from your network. Please try again tomorrow.", "var(--amber)");
       else {
         const err = (data.detail && data.detail.error) || "";
         const messages = {
           invalid_code: "Unknown promo code.", invalid: "Unknown promo code.",
-          ended: "Sorry — the giveaway has ended, all gift subscriptions have been claimed.",
+          ended: "Sorry, the giveaway has ended, all gift subscriptions have been claimed.",
           already_redeemed: "A gift subscription was already sent to this email. Lost it? Use “Lost your key?” on the homepage.",
           invalid_email: "Please enter a valid email.", disposable_email: "Please use a real email address (temporary mailboxes are not accepted).",
         };
-        setStatus(messages[err] || "Something went wrong. Please try again later.", "var(--err)");
+        setStatus(messages[err] || "Something went wrong. Please try again later.", "var(--red)");
       }
     } catch (e) {
-      setStatus("Network error — please try again later.", "var(--err)");
+      setStatus("Network error, please try again later.", "var(--red)");
     } finally {
       btn.disabled = false;
     }
   });
-</script>
 
+  // The same top bar hairline and fade-in as on the main page
+  const topBar = $("top");
+  addEventListener("scroll", () => topBar.classList.toggle("scrolled", scrollY > 8), { passive: true });
+  const io = new IntersectionObserver((entries) => {
+    entries.forEach((e) => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } });
+  }, { rootMargin: "0px 0px -8% 0px" });
+  document.querySelectorAll(".rv").forEach((el) => io.observe(el));
+</script>
 </body>
 </html>
