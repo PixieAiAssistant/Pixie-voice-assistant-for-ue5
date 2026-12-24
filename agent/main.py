@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.2.1"
 
 
 # =========================================================================
@@ -1111,37 +1111,53 @@ def _grab_screen_jpeg(hwnd: int = 0, max_width: int = 3840) -> bytes:
     return buffer.getvalue()
 
 
+# Measured on 24.12.2026 with a window of 53 controls: the light models answer in 0.6-4.4 s and were right in every case,
+# also when the thing is not there. The big ones queue for 12-45 s on a free key and allow only a few questions a minute: asking
+# them first was why the search for an icon hung until its time limit.
+LOCATE_MODELS = ("gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3.5-flash")
+LOCATE_SECONDS = 9.0
+_LOCATE_REST: dict[str, float] = {}       # model -> not asked before this moment (its quota is used up or it is gone)
+
+
 def _ask_vision(jpeg: bytes, prompt: str) -> str:
-    """One quick question about a picture (which numbered box is meant); '' when no model answers in time. A model that is
-    silent for 4 seconds gets a rival instead of being waited for: overloaded ones answered with an error after 10-25 s."""
-    working, answers = _SCREEN_TEXT_MODEL["working"], queue.Queue()
-    models = ([working] if working else []) + [m for m in SCREEN_TEXT_MODELS if m != working]
+    """One quick question about a picture (where the control is); '' when no model answers in time. A model that is
+    silent for 4 seconds or fails gets a rival."""
+    answers: queue.Queue = queue.Queue()
+    now = time.monotonic()
+    models = [m for m in LOCATE_MODELS if _LOCATE_REST.get(m, 0.0) <= now] or list(LOCATE_MODELS[:2])
 
     def ask(model: str) -> None:
         text = ""
         try:
-            client = genai.Client(api_key=_clean_key, http_options=types.HttpOptions(timeout=12_000))
+            client = genai.Client(api_key=_clean_key, http_options=types.HttpOptions(timeout=10_000))      # Google's minimum
             reply = client.models.generate_content(
                 model=model, contents=[types.Part.from_bytes(data=jpeg, mime_type="image/jpeg"), prompt])
             text = getattr(reply, "text", None) or ""
         except Exception as exc:
-            logger.info("Vision model %s: %s", model, str(exc)[:160])
-        answers.put((model, text))
+            reason = str(exc)
+            _LOCATE_REST[model] = time.monotonic() + (3600 if "404" in reason[:12] else 30 if "429" in reason[:12] else 0)
+            logger.info("Vision model %s: %s", model, reason[:160])
+        answers.put(text)
 
-    deadline, asked, heard = time.monotonic() + 12, 0, 0
+    deadline, asked, heard = now + LOCATE_SECONDS, 0, 0
     while time.monotonic() < deadline and (asked < len(models) or heard < asked):
         if asked < len(models):
             threading.Thread(target=ask, args=(models[asked],), name="pixie-vision", daemon=True).start()
             asked += 1
         try:
-            model, text = answers.get(timeout=max(0.1, min(4.0 if asked < len(models) else 12.0, deadline - time.monotonic())))
+            text = answers.get(timeout=max(0.1, min(4.0 if asked < len(models) else LOCATE_SECONDS, deadline - time.monotonic())))
         except queue.Empty:
             continue
         heard += 1
         if text:
-            _SCREEN_TEXT_MODEL["working"] = model
+            logger.info("Vision: answered in %.1f s", time.monotonic() - now)
             return text
     return ""
+
+
+def _press_key_tool(args: dict) -> str:
+    key = str(args.get("key", ""))
+    return CURSOR.before_enter(key, args.get("confirmed") is True) or press_key(key)
 
 
 def _cursor_off_reason() -> str:
@@ -1910,7 +1926,7 @@ tools_list = [
                 required=["text"]
             )
         ),
-        types.FunctionDeclaration(name="press_key", description="Press keyboard keys (e.g. 'win+r', 'enter', 'win+space' to switch the language, '`' for the tilde).", parameters=types.Schema(type="OBJECT", properties={"key": types.Schema(type="STRING")}, required=["key"])),
+        types.FunctionDeclaration(name="press_key", description="Press keyboard keys (e.g. 'win+r', 'enter', 'win+space' to switch the language, '`' for the tilde).", parameters=types.Schema(type="OBJECT", properties={"key": types.Schema(type="STRING"), "confirmed": types.Schema(type="BOOLEAN", description="Only after the user said yes to the question this tool told you to ask.")}, required=["key"])),
         types.FunctionDeclaration(
             name="pixie_audio",
             description=(
@@ -2574,7 +2590,7 @@ def _build_router() -> ToolRouter:
     # In a thread, not inline: the start page of an installed program's web version launches the program (open_app
     # waits up to 12 s for its window and may scan the installed apps).
     r.register("open_url", lambda a: win_apps.open_url(a.get("url", ""), _truthy(a.get("web_version", False))))
-    r.register("press_key", desktop(lambda a: press_key(str(a.get("key", "")))))
+    r.register("press_key", desktop(_press_key_tool))
     r.register("pixie_audio", lambda a: pixie_audio_tool(a.get("action", "status"), a.get("value")), inline)
     r.register("minimize_current_window", desktop(lambda a: minimize_current_window()))
     r.register("close_current_window", desktop(lambda a: close_current_window()))
@@ -2850,10 +2866,12 @@ def _build_system_instruction() -> str:
         "switched window, a key) need no words even on their own, or one ('готово'). Ask a question only when you truly cannot "
         "guess; then ask ONE short question.\n"
         "- A request with SEVERAL actions in windows and sites ('открой настройки, найди звук и выключи его', 'найди кота и "
-        "включи первое видео') is ONE task and it is yours: plan all of it at once, send it as click_target `steps` in one call "
-        "(open_app / open_url first if something must be opened), and do not stop after the first action. A goal said in a few "
-        "words ('отправь это Саше') also means all the clicks that lead to it. If the chain stops, look at the answer and send "
-        "the steps that are left. You are finished only when the whole request is done.\n"
+        "включи первое видео') is ONE task and it is yours: do not stop after the first action. When you are sure of the steps, send them all "
+        "at once: several tool calls in one go, or click_target `steps` (it also waits for pages and dialogs that open in between). "
+        "They run in order and stop at the first one that does not work; the rest answers ⏸ NOT STARTED. When you cannot know what "
+        "the next screen shows, go one step at a time. A goal said in a few words ('отправь это Саше') also means all the clicks "
+        "that lead to it. After a stop do only what is still missing: a step with ✅ is finished for good. You are done when the "
+        "whole request is done.\n"
         "- If the user wants details or an explanation, then (and only then) speak longer.\n"
         "\n"
         "👁 SEEING THE SCREEN: you see the desktop through a live video stream of the primary screen — one\n"
@@ -2908,7 +2926,7 @@ def _build_system_instruction() -> str:
         "   answered, and never against it. ❌ means not done; ⚠️ means done with a problem you must name. If you\n"
         "   already started speaking and the result is ❌/⚠️, correct yourself in the next sentence.\n"
         "1. WITHIN A SINGLE COMMAND, NEVER REPEAT THE SAME ACTION TWICE, AND SAY YOUR ANSWER ONLY ONCE.\n"
-        "   A result '⚠️ DUPLICATE SKIPPED / MERGED' means this call changed NOTHING: the earlier identical call is the only effect.\n"
+        "   A result 'DUPLICATE SKIPPED / MERGED' means the step is already done by the earlier identical call: it counts once, go on.\n"
         "   Count it once (never as an extra step done), just continue, and do not repeat the spoken reply.\n"
         "   If an action has already been performed and its result shows no error in the console, do not repeat it.\n"
         "   Do not loop the same step 'just to check' — this breaks stability and creates redundant repeats.\n"
@@ -3513,10 +3531,16 @@ async def _answer_tools(session, tool_call, transcript_log) -> None:
     # function_calls at once: all replies must be sent in one
     # batch (a list), not one at a time through client_content.
     function_responses_batch = []
+    blocked_by = ""
     for call in tool_call.function_calls:
         logger.info("Tool call received: id=%s name=%s args=%s", call.id, call.name,
                     _loggable(call.name, call.args))
         print(f"\n[Tool]: {call.name}")
+        if blocked_by and call.name in turn_state.SCREEN_STEPS:
+            result = turn_state.NOT_STARTED.format(name=blocked_by)
+            logger.info("Tool %s result: %s", call.name, result)
+            function_responses_batch.append(types.FunctionResponse(id=call.id, name=call.name, response={"output": result}))
+            continue
         # One router for every tool: duplicate protection, resource locks (Claude's zone),
         # the action journal / undo title and outside notes (see tool_router.py).
         _PLAYBACK_STATE["tool_busy"] = _PLAYBACK_STATE.get("tool_busy", 0) + 1
@@ -3532,6 +3556,8 @@ async def _answer_tools(session, tool_call, transcript_log) -> None:
         finally:
             _PLAYBACK_STATE["tool_busy"] = max(0, _PLAYBACK_STATE.get("tool_busy", 1) - 1)
         REPLY.tool_finished(call.name, str(result))
+        if REPLY.step_blocked(call.name, str(result)):
+            blocked_by = call.name
         try:
             pixie_memory.record_tool(call.name, _loggable(call.name, call.args), result)
         except Exception:

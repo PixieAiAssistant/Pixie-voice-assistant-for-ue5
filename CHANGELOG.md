@@ -2,6 +2,13 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 2.2.1
+
+* **Finished steps are no longer done again.** When one of several actions did not work, the ones after it used to run anyway, and then the whole plan was repeated: a message could be sent twice and a program opened three times. Now the rest waits for the failed step, and Pixie always sees what is already done.
+  * «Typed» is said only when the text has really appeared in the field.
+* **Sending asks for your yes on websites too:** Telegram, WhatsApp, Discord and other messengers in the browser, and comment fields. Before, only the separate programs asked. Enter in a search does not ask.
+* **Icons without a name are found in about 2-6 seconds** instead of hanging for 13 and giving up: light Google models are asked first, the big ones answered in 12-45 seconds. If the icon is not there, Pixie says so and does not press the one next to it.
+
 ## 2.2.0
 
 * **Several cursor actions in one request.** «Открой настройки, найди звук и выключи его» is carried out to the end: Pixie plans all the steps at once and does them one after another, waiting for pages and dialogs that open in between.

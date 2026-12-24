@@ -45,7 +45,13 @@ READ_ONLY_TOOLS = frozenset({
     "ue_output_log", "ue_project_files", "ue_viewport",
     "memory_search", "memory_recent", "memory_recall", "memory_remember", "memory_forget",
 })
-_NOT_A_FAILURE = re.compile(r"^\s*⚠️\s*DUPLICATE (SKIPPED|MERGED)")
+# Steps on the screen: each one counts on what the one before it has done.
+SCREEN_STEPS = frozenset({"click_target", "type_text", "press_key", "focus_window", "open_app", "open_url", "window_control",
+                          "minimize_current_window", "close_current_window", "close_window_by_name", "show_desktop"})
+NOT_STARTED = ("⏸ NOT STARTED, nothing was changed: the step before it in this batch ({name}) did not get through, and this one "
+               "counts on it. Settle that step first (its answer says how; a question to the user if it asks for one), then call "
+               "this step once.")
+_NOT_A_FAILURE = re.compile(r"^\s*(?:⚠️|☑️)\s*DUPLICATE (SKIPPED|MERGED)")
 
 
 def _is_failure(result: str) -> bool:
@@ -82,6 +88,7 @@ class ReplyTracker:
             self.last_tool_end = NEG_INF
             self.undo_at: float | None = None
             self.failures: dict[str, str] = {}
+            self.done: list[str] = []        # what worked in this request, in order: facts for the model
 
     # ------------------------------------------------------------------ signals
     def voice(self, now: float | None = None) -> None:
@@ -133,7 +140,7 @@ class ReplyTracker:
         with self._lock:
             fresh = self.new_request_since(self.last_tool_end, now=now)
             if fresh:
-                self.failures = {}
+                self.failures, self.done = {}, []
             return fresh
 
     def tool_finished(self, name: str, result: str, now: float | None = None) -> None:
@@ -145,16 +152,32 @@ class ReplyTracker:
                 self.failures[name] = _short(result)
             else:
                 self.failures.pop(name, None)
+                fact = _short(str(result or "").strip().split("\n", 1)[0], 90).lstrip("✅ ")
+                if str(result or "").lstrip().startswith("✅"):
+                    self.done.append(f"{name}: {fact}")
 
     def failure_reminder(self, current_tool: str) -> str:
         """Text appended to a later tool result while earlier steps of this request are still failed."""
         with self._lock:
             items = [(n, r) for n, r in self.failures.items() if n != current_tool][:3]
+            done = list(self.done)
+        # A model that comes back to a failed step goes through its whole plan again: it must see what is behind it.
+        facts = "; ".join(f"{i + 1}) {d}" for i, d in enumerate(done)) if len(done) <= 8 else (
+            f"{len(done) - 8} earlier steps; " + "; ".join(done[-8:]))
+        behind = (f"\n[Done in this request, never repeat these: {facts}.]"
+                  if done and (items or (len(done) > 1 and current_tool in SCREEN_STEPS)) else "")
         if not items:
-            return ""
+            return behind
         listed = "; ".join(f"{n} → {r}" for n, r in items)
         return ("\n[Pixie check: in THIS request these steps FAILED and are NOT done: " + listed +
-                ". Do not say they are done or working: fix them, or tell the user honestly what did not work.]")
+                ". Do not say they are done or working: fix only them, or tell the user honestly what did not work.]" + behind)
+
+    def step_blocked(self, name: str, result: str) -> bool:
+        """After this result the later screen steps of the same batch must not run: they were planned for a screen that is
+        not there (a message was not sent, but the browser was minimised and Notepad opened three times, 2.2.0)."""
+        text = str(result or "").lstrip()
+        return name in SCREEN_STEPS and name != "window_control" and (
+            text.startswith(("❌", "⛔")) or (text.startswith("⚠️") and "NOT PRESSED" in text) or "⚠️ PAUSED" in text)
 
     # ------------------------------------------------------------------ undo guard
     def undo_blocked(self, now: float | None = None) -> bool:

@@ -103,9 +103,9 @@ class ToolRouter:
             return None
         if hit[1].lstrip().startswith("✅"):
             # Not a ✅: the model must not count a skipped duplicate as one more done step.
-            return ("⚠️ DUPLICATE SKIPPED, NOTHING WAS CHANGED by this call: the identical call already ran a second ago "
-                    "and was not run a second time. That earlier single run is the only effect; do not report it twice "
-                    "and do not repeat the action. If you already told the user the result, SAY NOTHING now (the same "
+            # But not «nothing was changed» either: the model read that as a failure and tried again.
+            return ("☑️ DUPLICATE SKIPPED: this step is ALREADY DONE. The identical call ran a moment ago, worked, and counts "
+                    "once. Do not call it again: go on with the next step, or finish if nothing is left. If you already told the user the result, SAY NOTHING now (the same "
                     "phrase three times in a row was heard in the 5.8 live test). Earlier result: " + hit[1][:300])
         if hit[1].lstrip().startswith(("❌", "⛔")):
             return ("❌ This exact call failed a few seconds ago, so it was NOT run again. Do not retry it unchanged: "

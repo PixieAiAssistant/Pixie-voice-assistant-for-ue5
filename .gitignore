@@ -68,3 +68,5 @@ ue_plugin/Tests/.work/
 
 # PixieBridge builds made on this PC for UE versions without a shipped build (plugin_builder.py)
 agent/plugin_builds/
+# Files of the cursor control, downloaded by the app
+agent/cursor/

@@ -14,6 +14,7 @@ import cursor_engine as ce
 import promise_watch
 import screen_targets
 import test_cursor_control as base
+import turn_state
 
 el = base.el
 
@@ -150,6 +151,137 @@ class Chain(unittest.TestCase):
         self.assertEqual(self.pressed, [])
 
 
+class Sending(unittest.TestCase):
+    """Enter that sends something needs a spoken yes, in a program and on a site; Enter in a search does not."""
+
+    def setUp(self):
+        base.Engine.setUp(self)
+
+    one = Chain.one
+
+    def at(self, exe, title):
+        for name, value in (("_exe", exe), ("_title", title)):
+            patcher = mock.patch.object(ce.win_apps, name, lambda _p, value=value: value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_which_fields_send(self):
+        for exe, title, field, sends in (
+                ("firefox.exe", "Telegram Web — Mozilla Firefox", "Сообщение", True), ("firefox.exe", "Telegram Web", "", True),
+                ("firefox.exe", "Telegram Web", "Поиск", False), ("telegram.exe", "Богдаша", "Search", False),
+                ("firefox.exe", "Telegram Web", "Найдите в Google или введите адрес", False), ("telegram.exe", "Богдаша", "", True),
+                ("chrome.exe", "Кот - YouTube", "Введите комментарий", True), ("chrome.exe", "Кот - YouTube", "Введите запрос", False),
+                ("chrome.exe", "ChatGPT", "Message ChatGPT", False), ("unrealeditor.exe", "BP_Door", "Comment", False),
+                ("notepad.exe", "Сообщение.txt", "Сообщение", False)):
+            with mock.patch.object(ce.win_apps, "_exe", lambda _p, e=exe: e), mock.patch.object(ce.win_apps, "_title", lambda _h, t=title: t):
+                self.assertEqual(self.engine._sends(7, field), sends, (exe, title, field))
+
+    def test_a_web_messenger_asks_and_the_yes_is_for_this_text(self):
+        self.at("firefox.exe", "Telegram Web")
+        self.controls = [el("Сообщение", "field", item=mock.Mock(focus=lambda: True))]
+        with mock.patch.object(self.engine, "_focused", lambda: None):
+            say = {"action": "type", "target": "сообщение", "text": "привет", "enter": True}
+            self.assertIn("CONFIRM FIRST", self.one(say))
+            self.assertEqual(self.pressed, [])
+            self.words = "да"
+            self.assertIn("CONFIRM FIRST", self.one(dict(say, text="другое", confirmed=True)))
+            self.one(say)
+            self.assertTrue(self.one(dict(say, confirmed=True)).startswith("✅"))
+        self.assertEqual([p for p in self.pressed if p[0] in ("text", "key")], [("text", "привет"), ("key", "enter")])
+
+    def test_the_plain_key_tool_is_no_way_around(self):
+        self.at("firefox.exe", "Telegram Web")
+        with mock.patch.object(self.engine, "_focused", lambda: el("Сообщение", "field")), mock.patch.object(self.engine, "_one", self.one):
+            self.assertIn("CONFIRM FIRST", self.engine.before_enter("enter", True))
+            self.words = "да"
+            self.assertEqual(self.engine.before_enter("enter", True), "")
+            self.assertEqual(self.engine.before_enter("ctrl+t", False), "")
+
+    def test_the_paper_plane_is_sending(self):
+        self.at("firefox.exe", "Telegram Web")
+        plane = dict(el("бумажный самолётик", "icon"), source="icon")
+        self.assertEqual(self.engine._risk("самолётик", plane, 7), "send")
+
+
+class Typing(unittest.TestCase):
+    """«Typed» only with a proof."""
+
+    def setUp(self):
+        base.Engine.setUp(self)
+        patcher = mock.patch.object(self.engine, "_focused", lambda: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    one = Chain.one
+
+    def test_nothing_appeared(self):
+        with mock.patch.object(self.engine, "_changed", lambda *a: ""):
+            answer = self.one({"action": "type", "text": "привет", "enter": True})
+        self.assertTrue(answer.startswith("❌ NOT TYPED"), answer)
+        self.assertNotIn(("key", "enter"), self.pressed)
+
+    def test_the_field_tells_it(self):
+        field = {"text": ""}
+        engine = self.engine
+        engine.type_text = lambda t: field.update(text=t) or "✅"
+        engine.press_key = lambda k: field.update(text="") or "✅"
+        with mock.patch.object(engine, "_changed", lambda *a: ""), mock.patch.object(engine, "_content", lambda f: field["text"]):
+            self.assertIn("the text is in the field", self.one({"action": "type", "text": "привет"}))
+            field["text"] = ""
+            self.assertIn("the field is empty again", self.one({"action": "type", "text": "привет", "enter": True}))
+
+    def test_enter_without_an_effect_is_not_a_reason_to_type_again(self):
+        looks = iter(["the picture in the window changed"])
+        with mock.patch.object(self.engine, "_changed", lambda *a: next(looks, "")):
+            answer = self.one({"action": "type", "text": "привет", "enter": True})
+        self.assertTrue(answer.startswith("⚠️"), answer)
+        self.assertIn("do not type it again", answer)
+
+
+class Facts(unittest.TestCase):
+    def test_what_is_done_is_told_when_a_step_failed(self):
+        reply = turn_state.ReplyTracker()
+        reply.tool_starts(now=1.0)
+        reply.tool_finished("open_url", "✅ Opened the site", now=1.1)
+        reply.tool_finished("click_target", "❌ «x» is not visible", now=1.2)
+        text = reply.failure_reminder("open_app")
+        self.assertIn("never repeat these: 1) open_url: Opened the site", text)
+        self.assertIn("NOT done: click_target", text)
+        self.assertEqual(turn_state.ReplyTracker().failure_reminder("open_app"), "")
+
+    def test_what_stops_a_batch(self):
+        blocked = turn_state.REPLY.step_blocked
+        self.assertTrue(blocked("click_target", "⛔ CONFIRM FIRST"))
+        self.assertTrue(blocked("click_target", "⚠️ NOT PRESSED: 2 controls fit"))
+        self.assertFalse(blocked("click_target", "⚠️ Pressed «x», but nothing visible changed"))
+        self.assertFalse(blocked("window_control", "❌ no such window"))
+        self.assertFalse(blocked("ue_spawn_actor", "❌ failed"))
+
+
+class Icons(unittest.TestCase):
+    """The model shows a spot; nothing is pressed next to it."""
+
+    def find(self, answer, controls=(), detector=None):
+        from unittest.mock import Mock
+        engine = ce.CursorEngine(ask_vision=lambda _j, _p: answer, ghost=base.Ghost(), detector=detector)
+        return engine._icon("три точки", Mock(width=1000, height=500, save=lambda *a, **k: None), (100, 50), list(controls), [])
+
+    def test_the_spot_itself_not_a_neighbour(self):
+        close = el("Закрыть", rect=(1040, 50, 1090, 80))
+        found = self.find('{"candidate": "three dots", "same_thing": true, "box_2d": [20, 900, 60, 920]}', [close])
+        self.assertEqual((found["rect"], found["source"], found["name"]), ((1000, 60, 1020, 80), "icon", "three dots"))
+
+    def test_a_known_control_at_the_spot_gives_the_frame(self):
+        button, page = el("Меню", rect=(995, 55, 1025, 85)), el("Страница", "document", rect=(100, 50, 1100, 550))
+        found = self.find('```json\n{"candidate": "three dots", "same_thing": true, "box_2d": [20, 900, 60, 920]}\n```', [page, button])
+        self.assertEqual(found["name"], "Меню")
+
+    def test_not_the_same_thing_or_nonsense(self):
+        for answer in ('{"candidate": "magnifier", "same_thing": false, "box_2d": [20, 900, 60, 920]}', "", "no", '{"same_thing": true}',
+                       '{"candidate": "x", "same_thing": true, "box_2d": [20, 900, 6000, 920]}', '{"same_thing": true, "box_2d": [null]}'):
+            self.assertIsNone(self.find(answer), answer)
+
+
 class OneThing(unittest.TestCase):
     def test_a_picture_with_its_caption(self):
         picture, near, far = (el("quiet cry", "image", rect=(100, 100, 160, 160)), el("quiet cry", "text", rect=(95, 170, 165, 185)),
@@ -180,8 +312,8 @@ class Unfinished(unittest.TestCase):
 
     def test_reminds_when_stopped_after_the_first_step(self):
         hints, nudge = self.request("открой настройки, найди звук и выключи его", "✅ Pressed «Настройки»")
-        self.assertIn("several things", hints[0])
-        self.assertIn("stopped after 1", nudge)
+        self.assertEqual(hints, [""])                             # nothing pushes her while she works
+        self.assertIn("never repeat: ✅ Pressed «Настройки»", nudge)
         self.watch.pixie_said("Готово.")
         self.assertIsNone(self.watch.turn_complete())              # one reminder for one request
 
@@ -224,7 +356,7 @@ def generate(model, contents):
         time.sleep(7)
     return mock.Mock(text="" if model == "slow" else "number 2")
 with mock.patch.object(main, "types", mock.MagicMock()), mock.patch.object(main.genai, "Client", lambda **k: mock.Mock(models=mock.Mock(generate_content=generate))), \
-        mock.patch.object(main, "SCREEN_TEXT_MODELS", ["slow", "fast"]), mock.patch.dict(main._SCREEN_TEXT_MODEL, {"working": None}):
+        mock.patch.object(main, "LOCATE_MODELS", ("slow", "fast")):
     started = time.monotonic()
     report["vision"], report["vision_seconds"] = main._ask_vision(b"", "?"), time.monotonic() - started
 
@@ -238,6 +370,15 @@ calls = [types.SimpleNamespace(id=str(n), name="click_target", args={"target": n
 with mock.patch.object(main.ROUTER, "dispatch", dispatch):
     asyncio.run(main._answer_tools(Session(), types.SimpleNamespace(function_calls=calls), mock.Mock()))
 report["answers"] = [[r.id, r.response["output"][:6]] for r in sent]
+
+ran, sent[:] = [], []
+async def screen(name, args):
+    ran.append(name)
+    return {"click_target": "❌ «x» is not visible", "current_time": "✅ 12:00"}.get(name, "✅ ok")
+batch = [types.SimpleNamespace(id=n, name=n, args={}) for n in ("focus_window", "click_target", "window_control", "open_app", "current_time")]
+with mock.patch.object(main.ROUTER, "dispatch", screen):
+    asyncio.run(main._answer_tools(Session(), types.SimpleNamespace(function_calls=batch), mock.Mock()))
+report["batch"] = [ran, [r.id for r in sent if "NOT STARTED" in r.response["output"]], len(sent)]
 report["busy"] = main._PLAYBACK_STATE.get("tool_busy")
 print("@@CHAIN@@" + json.dumps(report), flush=True)
 import os
@@ -259,6 +400,8 @@ class InTheAgent(unittest.TestCase):
         self.assertEqual(report["vision"], "number 2")           # a silent model gets a rival after 4 seconds
         self.assertLess(report["vision_seconds"], 6)
         self.assertEqual(report["answers"], [["a", "done a"], ["b", "done b"]])
+        # The later steps on the screen were planned for a message that was sent; asking for the time was not.
+        self.assertEqual(report["batch"], [["focus_window", "click_target", "current_time"], ["window_control", "open_app"], 5])
         self.assertEqual(report["busy"], 0)
 
 

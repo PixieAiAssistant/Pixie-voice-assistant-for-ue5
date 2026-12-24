@@ -40,14 +40,14 @@ class StateAwareDedupeTest(unittest.TestCase):
     def test_identical_call_in_a_row_is_still_skipped(self):
         run(self.r.dispatch("ue_spawn_actor", {"class_path": "cube"}))
         again = run(self.r.dispatch("ue_spawn_actor", {"class_path": "cube"}))
-        self.assertTrue(again.startswith("⚠️ DUPLICATE SKIPPED"), again)
+        self.assertTrue(again.startswith("☑️ DUPLICATE SKIPPED"), again)
         self.assertEqual(self.rec.calls.count("ue_spawn_actor"), 1)
 
     def test_read_in_between_does_not_clear_dedupe(self):
         run(self.r.dispatch("ue_spawn_actor", {"class_path": "cube"}))
         run(self.r.dispatch("ue_list_actors", {}))
         again = run(self.r.dispatch("ue_spawn_actor", {"class_path": "cube"}))
-        self.assertTrue(again.startswith("⚠️ DUPLICATE SKIPPED"), again)
+        self.assertTrue(again.startswith("☑️ DUPLICATE SKIPPED"), again)
         self.assertEqual(self.rec.calls.count("ue_spawn_actor"), 1)
 
     def test_mutation_in_between_allows_the_same_call_again(self):
@@ -66,7 +66,7 @@ class StateAwareDedupeTest(unittest.TestCase):
     def test_play_start_twice_is_still_deduped(self):
         run(self.r.dispatch("ue_play", {"action": "start"}))
         again = run(self.r.dispatch("ue_play", {"action": "start"}))
-        self.assertTrue(again.startswith("⚠️ DUPLICATE SKIPPED"), again)
+        self.assertTrue(again.startswith("☑️ DUPLICATE SKIPPED"), again)
         self.assertEqual(self.rec.calls.count("ue_play"), 1)
 
     def test_save_edit_save_runs_twice(self):

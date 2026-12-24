@@ -75,11 +75,10 @@ _CHAIN = re.compile(r"^\S+ All (\d+) steps are done|\[Chain of \d+ steps, ended 
 _DOING = re.compile(
     r"\b(?:отправляю|нажимаю|открываю|ввожу|вписываю|пишу|выбираю|перехожу|захожу|ищу|перетаскиваю|сохраняю|надсилаю|натискаю|"
     r"відкриваю)\b[^.!?]*[.!…]*\s*$|\b(?:sending|clicking|opening|typing|selecting|searching)\b[^.!?]*[.!…]*\s*$", re.IGNORECASE)
-MORE_HINT = ("\n[Pixie check: the user asked for several things («{quote}»). If any of them is still not done, do the rest NOW in "
-             "one click_target call with `steps`, without a word before it.]")
-MORE_NUDGE = ("[System check, not the user speaking: the request was «{quote}» and you stopped after {done} of its actions. If a "
-              "part is still not done, do it now with the tools (click_target with `steps`). If everything is done, or you wait "
-              "for the user, do nothing and say NOTHING.]")
+# Only after her turn has ended. Said after every success («do the rest NOW») it made her do finished steps again.
+MORE_NUDGE = ("[System check, not the user speaking: the request was «{quote}». Already done, never repeat: {facts}. If a part of the "
+              "request is missing in this list, do only that part now. If nothing is missing, or you wait for the user, do nothing "
+              "and say NOTHING.]")
 
 
 def count_actions(words: str) -> int:
@@ -124,6 +123,7 @@ class PromiseWatch:
         self._nudged = False
         self._cursor = False                      # the cursor worked in this request
         self._done = 0                            # actions that worked in this request
+        self._facts: list[str] = []               # the same in words
         self._waiting = False                     # the last result needs the user (a yes, a choice)
 
     def user_spoke(self, text: str = "", typed: bool = False) -> None:
@@ -134,7 +134,7 @@ class PromiseWatch:
                 self._rejected = ""
                 self._delegated = self._refused = self._hinted = False
                 self._fails = {}
-                self._cursor, self._done, self._waiting = False, 0, False
+                self._cursor, self._done, self._waiting, self._facts = False, 0, False, []
                 self._words.append([now, ""])
                 self._phrase_open = not typed
             self._words[-1][1] += str(text or "")
@@ -170,13 +170,16 @@ class PromiseWatch:
                 self._cursor = True
                 chain = _CHAIN.search(text)
                 moved = int(chain.group(1) or 0) or int(chain.group(2)) - 1 if chain else int(not failed)
-                self._done += moved
+                self._done += moved + (text.count("pressed Enter") if moved else 0)      # typed and sent = two wishes
+                if moved:
+                    self._facts.append(" ".join(text.split("[Chain of", 1)[-1].split())[:300])
                 if moved or "controls fit «" in text:
                     self._fails.pop(name, None)      # it got further, or only asked which one: not stuck
                     if failed and not text.lstrip().startswith("⛔"):
                         return ""
             elif not failed and name not in READ_ONLY_TOOLS:
                 self._done += 1
+                self._facts.append(f"{name}: {' '.join(text.split())[:90]}")
             if text.lstrip().startswith("⛔") or (failed and _RULE.search(text)):
                 self._refused = True
                 return ""
@@ -192,16 +195,14 @@ class PromiseWatch:
             elif failed and self._fails.get(name, 0) >= 2:
                 hint = FAILED_HINT.format(name=name, count=self._fails[name])
             self._hinted = bool(hint)
-            if not hint and name == CURSOR and not failed and self._more():
-                hint = MORE_HINT.format(quote=self._quote())
             return hint
 
     def _quote(self) -> str:
         return " ".join(self._words[-1][1].split())[:240] if self._words else ""
 
     def _more(self) -> bool:
-        """The cursor did something, and the user asked for more things than were done."""
-        return self._cursor and 0 < self._done < count_actions(self._quote())
+        """The cursor did something, and the user asked for clearly more (the count of the wishes is only a guess)."""
+        return self._cursor and 0 < self._done and 2 * self._done <= count_actions(self._quote())
 
     def recent_user_words(self) -> list[str]:
         """The user's last phrases, oldest first: the second brain does not hear the conversation."""
@@ -253,7 +254,7 @@ class PromiseWatch:
     def _unfinished(self, tail: str) -> str | None:
         if self._delegated or self._refused or self._waiting or not (self._more() or (self._cursor and _DOING.search(tail))):
             return None
-        return MORE_NUDGE.format(quote=self._quote(), done=self._done)
+        return MORE_NUDGE.format(quote=self._quote(), facts="; ".join(self._facts[-8:]))
 
     def _stuck(self, tail: str) -> str | None:
         if self._delegated or self._refused:

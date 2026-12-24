@@ -109,8 +109,8 @@ class DedupWordingTest(unittest.TestCase):
         r.register("ue_spawn_actor", lambda a: "✅ spawned", mode="inline")
         run(r.dispatch("ue_spawn_actor", {"class_path": "cube"}))
         again = run(r.dispatch("ue_spawn_actor", {"class_path": "cube"}))
-        self.assertTrue(again.startswith("⚠️ DUPLICATE SKIPPED"), again)
-        self.assertIn("NOTHING WAS CHANGED", again)
+        self.assertTrue(again.startswith("☑️ DUPLICATE SKIPPED"), again)
+        self.assertIn("counts once", again)
 
 
 if __name__ == "__main__":
