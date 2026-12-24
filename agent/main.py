@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 
 # =========================================================================
@@ -681,7 +681,7 @@ def _note_transcripts(content, log: "_TranscriptLog") -> None:
         if heard is not None and getattr(heard, "text", None):
             REPLY.transcript(heard.text)
             PROMISE_WATCH.user_spoke(heard.text)
-            CURSOR.new_request()
+            CURSOR.new_request(heard.text)
             log.add("user", heard.text)
             pixie_chat.note_user(heard.text)        # the chat window shows the voice conversation too
         said = getattr(content, "output_transcription", None)
@@ -1112,22 +1112,35 @@ def _grab_screen_jpeg(hwnd: int = 0, max_width: int = 3840) -> bytes:
 
 
 def _ask_vision(jpeg: bytes, prompt: str) -> str:
-    """One quick question about a picture (which numbered box is meant); '' when no model answers in time."""
-    client = genai.Client(api_key=_clean_key, http_options=types.HttpOptions(timeout=12_000))
-    working = _SCREEN_TEXT_MODEL["working"]
-    deadline = time.monotonic() + 12
-    for model in ([working] if working else []) + [m for m in SCREEN_TEXT_MODELS if m != working]:
-        if time.monotonic() > deadline:
-            break
+    """One quick question about a picture (which numbered box is meant); '' when no model answers in time. A model that is
+    silent for 4 seconds gets a rival instead of being waited for: overloaded ones answered with an error after 10-25 s."""
+    working, answers = _SCREEN_TEXT_MODEL["working"], queue.Queue()
+    models = ([working] if working else []) + [m for m in SCREEN_TEXT_MODELS if m != working]
+
+    def ask(model: str) -> None:
+        text = ""
         try:
+            client = genai.Client(api_key=_clean_key, http_options=types.HttpOptions(timeout=12_000))
             reply = client.models.generate_content(
                 model=model, contents=[types.Part.from_bytes(data=jpeg, mime_type="image/jpeg"), prompt])
+            text = getattr(reply, "text", None) or ""
         except Exception as exc:
             logger.info("Vision model %s: %s", model, str(exc)[:160])
+        answers.put((model, text))
+
+    deadline, asked, heard = time.monotonic() + 12, 0, 0
+    while time.monotonic() < deadline and (asked < len(models) or heard < asked):
+        if asked < len(models):
+            threading.Thread(target=ask, args=(models[asked],), name="pixie-vision", daemon=True).start()
+            asked += 1
+        try:
+            model, text = answers.get(timeout=max(0.1, min(4.0 if asked < len(models) else 12.0, deadline - time.monotonic())))
+        except queue.Empty:
             continue
-        if getattr(reply, "text", None):
+        heard += 1
+        if text:
             _SCREEN_TEXT_MODEL["working"] = model
-            return reply.text
+            return text
     return ""
 
 
@@ -1153,6 +1166,9 @@ def _loggable(name: str, args) -> dict:
     args = dict(args or {})
     if name in ("click_target", "type_text") and args.get("text"):
         args["text"] = f"<{len(str(args['text']))} characters>"
+    if name == "click_target" and args.get("steps"):
+        args["steps"] = [dict(s, text=f"<{len(str(s['text']))} characters>") if isinstance(s, dict) and s.get("text")
+                         and s.get("action") != "key" else s for s in args["steps"]] if isinstance(args["steps"], (list, tuple)) else "<steps>"
     return args
 
 
@@ -1946,8 +1962,15 @@ tools_list = [
             description=cursor_engine.DECLARATION["description"],
             parameters=types.Schema(
                 type="OBJECT",
-                properties={key: types.Schema(type=kind.upper(), description=text)
-                            for key, (kind, text) in cursor_engine.DECLARATION["properties"].items()},
+                properties={
+                    **{key: types.Schema(type=kind.upper(), description=text)
+                       for key, (kind, text) in cursor_engine.DECLARATION["properties"].items() if kind != "array"},
+                    "steps": types.Schema(
+                        type="ARRAY", description=cursor_engine.DECLARATION["properties"]["steps"][1],
+                        items=types.Schema(type="OBJECT", properties={
+                            key: types.Schema(type=cursor_engine.DECLARATION["properties"][key][0].upper())
+                            for key in cursor_engine.STEP_FIELDS}, required=["action"])),
+                },
             ),
         ),
         types.FunctionDeclaration(
@@ -2741,7 +2764,7 @@ async def typed_chat_sender(session, stop_event):
                 try:
                     REPLY.typed()               # a typed message is a new request (undo group, action guard)
                     PROMISE_WATCH.user_spoke(text, typed=True)
-                    CURSOR.new_request()
+                    CURSOR.new_request(text)
                     await session.send_client_content(
                         turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
                     logger.info("Typed chat message sent: %s", text[:300])
@@ -2826,6 +2849,11 @@ def _build_system_instruction() -> str:
         "'открыла', 'теперь…' between the steps: the user sees your cursor and the panel. Small things (a click, a scroll, a "
         "switched window, a key) need no words even on their own, or one ('готово'). Ask a question only when you truly cannot "
         "guess; then ask ONE short question.\n"
+        "- A request with SEVERAL actions in windows and sites ('открой настройки, найди звук и выключи его', 'найди кота и "
+        "включи первое видео') is ONE task and it is yours: plan all of it at once, send it as click_target `steps` in one call "
+        "(open_app / open_url first if something must be opened), and do not stop after the first action. A goal said in a few "
+        "words ('отправь это Саше') also means all the clicks that lead to it. If the chain stops, look at the answer and send "
+        "the steps that are left. You are finished only when the whole request is done.\n"
         "- If the user wants details or an explanation, then (and only then) speak longer.\n"
         "\n"
         "👁 SEEING THE SCREEN: you see the desktop through a live video stream of the primary screen — one\n"
@@ -3460,6 +3488,85 @@ async def audio_playback_worker(queue, output_stream, stop_event):
             except asyncio.TimeoutError: continue
     except asyncio.CancelledError: pass
 
+async def _answer_tools(session, tool_call, transcript_log) -> None:
+    """Runs the called tools and sends their results back as one message."""
+    PROMISE_WATCH.tool_called()
+    # IMPORTANT (fix for the endless tool_call loop):
+    # Previously every tool call was answered with
+    # session.send_client_content(turns=[Content(role="user", parts=[Part.from_function_response(...)])]).
+    # That is WRONG according to the Gemini Live API protocol: client_content
+    # adds the message as a new "user" turn and is not tied
+    # to a specific tool_call.function_calls[i].id. From the model's
+    # point of view its open function call stays "unanswered":
+    # the server considers the FunctionCall unfinished, and on the next
+    # generation step sends the same tool_call again (spam every ~700 ms-3 s).
+    #
+    # The correct protocol: the reply to a tool_call is sent ONLY
+    # through session.send_tool_response(function_responses=[...]), where
+    # each FunctionResponse must carry the same id as
+    # the corresponding call (response.tool_call.function_calls[i].id).
+    # The id is the only way for the server to match the reply to
+    # a specific open call and close the "hanging" turn, after which
+    # the model switches to generating the audio reply.
+    #
+    # Also, one response.tool_call can contain SEVERAL
+    # function_calls at once: all replies must be sent in one
+    # batch (a list), not one at a time through client_content.
+    function_responses_batch = []
+    for call in tool_call.function_calls:
+        logger.info("Tool call received: id=%s name=%s args=%s", call.id, call.name,
+                    _loggable(call.name, call.args))
+        print(f"\n[Tool]: {call.name}")
+        # One router for every tool: duplicate protection, resource locks (Claude's zone),
+        # the action journal / undo title and outside notes (see tool_router.py).
+        _PLAYBACK_STATE["tool_busy"] = _PLAYBACK_STATE.get("tool_busy", 0) + 1
+        transcript_log.flush()
+        if REPLY.new_request_since(REPLY.last_tool_end, strict=True):
+            # «ещё одну» right after the first: the same call again is a new action, not a re-send.
+            ROUTER.new_request()
+        if REPLY.tool_starts():
+            # The user asked something new since the last call: a new group for "undo the last".
+            journal.end_turn()
+        try:
+            result = await ROUTER.dispatch(call.name, dict(call.args or {}))
+        finally:
+            _PLAYBACK_STATE["tool_busy"] = max(0, _PLAYBACK_STATE.get("tool_busy", 1) - 1)
+        REPLY.tool_finished(call.name, str(result))
+        try:
+            pixie_memory.record_tool(call.name, _loggable(call.name, call.args), result)
+        except Exception:
+            pass
+        result = (str(result) + REPLY.failure_reminder(call.name)
+                  + PROMISE_WATCH.tool_result(call.name, str(result)))
+        print(f"[Result]: {result}\n")
+        logger.info("Tool %s result: %s", call.name, result)
+
+        # Accumulate the reply in a batch: send it as ONE tool_response message
+        # after ALL function_calls of this tool_call are handled
+        # (the server may send several calls at once and waits for a reply
+        # to each, matched by id, before closing the turn).
+        function_responses_batch.append(
+            types.FunctionResponse(
+                id=call.id,
+                name=call.name,
+                response={"output": result},
+            )
+        )
+
+    # --- The only correct way to answer a tool_call in the Live API ---
+    # send_tool_response builds the WebSocket message {"tool_response": {...}}
+    # (and NOT {"client_content": {...}} as before). It is the tool_response
+    # message type and the id matching the original FunctionCall that tell the server
+    # the call is closed: after that the model continues its turn and generates
+    # the audio reply instead of resending the same tool_call.
+    if function_responses_batch:
+        try:
+            await session.send_tool_response(function_responses=function_responses_batch)
+        except Exception as e:
+            logger.error("Failed to send tool_response: %s", e)
+            print(f"[Failed to send the tool reply]: {e}")
+
+
 async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state, device_index=None):
     """Thread that receives audio from the Gemini Live API and plays it through the speakers.
     
@@ -3519,6 +3626,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
     _PLAYBACK_STATE.update(speaking_until=0.0, suppress=False, generating=False, flush=False,
                            turn_playing=False, epoch=0, user_voice_until=0.0)
     transcript_log = _TranscriptLog()
+    chain_tasks: set = set()
     playback_task = (
         asyncio.create_task(audio_playback_worker(audio_queue, output_stream, stop_event))
         if output_stream is not None else None
@@ -3591,7 +3699,8 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         REPLY.turn_complete()
                         transcript_log.flush()
                         pixie_chat.end_turn()
-                        _nudge = PROMISE_WATCH.turn_complete()
+                        # While a chain of cursor steps still runs, nothing is unfinished yet.
+                        _nudge = None if _PLAYBACK_STATE.get("tool_busy") else PROMISE_WATCH.turn_complete()
                         if _nudge:
                             logger.info("Nudging the model (promise without action, or stuck): %s", _nudge[:200])
                             asyncio.create_task(session.send_client_content(
@@ -3610,81 +3719,14 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                                 audio_queue.put_nowait(part.inline_data.data)
                     
                     if response.tool_call:
-                        PROMISE_WATCH.tool_called()
-                        # IMPORTANT (fix for the endless tool_call loop):
-                        # Previously every tool call was answered with
-                        # session.send_client_content(turns=[Content(role="user", parts=[Part.from_function_response(...)])]).
-                        # That is WRONG according to the Gemini Live API protocol: client_content
-                        # adds the message as a new "user" turn and is not tied
-                        # to a specific tool_call.function_calls[i].id. From the model's
-                        # point of view its open function call stays "unanswered":
-                        # the server considers the FunctionCall unfinished, and on the next
-                        # generation step sends the same tool_call again (spam every ~700 ms-3 s).
-                        #
-                        # The correct protocol: the reply to a tool_call is sent ONLY
-                        # through session.send_tool_response(function_responses=[...]), where
-                        # each FunctionResponse must carry the same id as
-                        # the corresponding call (response.tool_call.function_calls[i].id).
-                        # The id is the only way for the server to match the reply to
-                        # a specific open call and close the "hanging" turn, after which
-                        # the model switches to generating the audio reply.
-                        #
-                        # Also, one response.tool_call can contain SEVERAL
-                        # function_calls at once: all replies must be sent in one
-                        # batch (a list), not one at a time through client_content.
-                        function_responses_batch = []
-                        for call in response.tool_call.function_calls:
-                            logger.info("Tool call received: id=%s name=%s args=%s", call.id, call.name,
-                                        _loggable(call.name, call.args))
-                            print(f"\n[Tool]: {call.name}")
-                            # One router for every tool: duplicate protection, resource locks (Claude's zone),
-                            # the action journal / undo title and outside notes (see tool_router.py).
-                            _PLAYBACK_STATE["tool_busy"] = _PLAYBACK_STATE.get("tool_busy", 0) + 1
-                            transcript_log.flush()
-                            if REPLY.new_request_since(REPLY.last_tool_end, strict=True):
-                                # «ещё одну» right after the first: the same call again is a new action, not a re-send.
-                                ROUTER.new_request()
-                            if REPLY.tool_starts():
-                                # The user asked something new since the last call: a new group for "undo the last".
-                                journal.end_turn()
-                            try:
-                                result = await ROUTER.dispatch(call.name, dict(call.args or {}))
-                            finally:
-                                _PLAYBACK_STATE["tool_busy"] = max(0, _PLAYBACK_STATE.get("tool_busy", 1) - 1)
-                            REPLY.tool_finished(call.name, str(result))
-                            try:
-                                pixie_memory.record_tool(call.name, _loggable(call.name, call.args), result)
-                            except Exception:
-                                pass
-                            result = (str(result) + REPLY.failure_reminder(call.name)
-                                      + PROMISE_WATCH.tool_result(call.name, str(result)))
-                            print(f"[Result]: {result}\n")
-                            logger.info("Tool %s result: %s", call.name, result)
-
-                            # Accumulate the reply in a batch: send it as ONE tool_response message
-                            # after ALL function_calls of this tool_call are handled
-                            # (the server may send several calls at once and waits for a reply
-                            # to each, matched by id, before closing the turn).
-                            function_responses_batch.append(
-                                types.FunctionResponse(
-                                    id=call.id,
-                                    name=call.name,
-                                    response={"output": result},
-                                )
-                            )
-
-                        # --- The only correct way to answer a tool_call in the Live API ---
-                        # send_tool_response builds the WebSocket message {"tool_response": {...}}
-                        # (and NOT {"client_content": {...}} as before). It is the tool_response
-                        # message type and the id matching the original FunctionCall that tell the server
-                        # the call is closed: after that the model continues its turn and generates
-                        # the audio reply instead of resending the same tool_call.
-                        if function_responses_batch:
-                            try:
-                                await session.send_tool_response(function_responses=function_responses_batch)
-                            except Exception as e:
-                                logger.error("Failed to send tool_response: %s", e)
-                                print(f"[Failed to send the tool reply]: {e}")
+                        # A chain of cursor steps takes several seconds: this loop must keep listening meanwhile, so that
+                        # the user's «стоп» reaches it. Everything else is answered in place.
+                        if any(c.name == "click_target" and (c.args or {}).get("steps") for c in response.tool_call.function_calls):
+                            _chain_task = asyncio.create_task(_answer_tools(session, response.tool_call, transcript_log))
+                            chain_tasks.add(_chain_task)          # the event loop keeps only a weak reference
+                            _chain_task.add_done_callback(chain_tasks.discard)
+                        else:
+                            await _answer_tools(session, response.tool_call, transcript_log)
 
                 
                 if not stop_event.is_set(): await asyncio.sleep(0.1)

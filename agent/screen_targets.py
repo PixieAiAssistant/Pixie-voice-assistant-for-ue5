@@ -201,6 +201,17 @@ def _same_spot(a, b) -> bool:
     return shared > 0.7 * max(1, min(area(a), area(b)))
 
 
+def _one_thing(close: list[dict]) -> bool:
+    """A picture with its own caption beside or under it (a contact, a tile): two controls, one thing to press."""
+    if len(close) != 2 or {el.get("kind") for el in close} != {"image", "text"} or \
+            normalize(close[0]["name"]) != normalize(close[1]["name"]):
+        return False
+    a, b = close[0]["rect"], close[1]["rect"]
+    reach = 0.6 * max(a[3] - a[1], b[3] - b[1])
+    across, down = max(a[0], b[0]) - min(a[2], b[2]), max(a[1], b[1]) - min(a[3], b[3])
+    return (across <= reach and down < 0) or (down <= reach and across < 0)
+
+
 def decide(ranked: list[tuple[float, dict]]) -> tuple[dict | None, list[dict]]:
     """(the one to act on, []) or (None, the equal candidates to choose from)."""
     if not ranked:
@@ -212,6 +223,8 @@ def decide(ranked: list[tuple[float, dict]]) -> tuple[dict | None, list[dict]]:
         if len(controls) == 1 and all(el.get("kind") == "text" and normalize(el["name"]) == normalize(controls[0]["name"])
                                       for el in close if el is not controls[0]):
             return controls[0], []
+        if _one_thing(close):
+            return close[0], []
     return (close[0], []) if len(close) == 1 else (None, close[:9])
 
 

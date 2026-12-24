@@ -2,6 +2,15 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 2.2.0
+
+* **Several cursor actions in one request.** «Открой настройки, найди звук и выключи его» is carried out to the end: Pixie plans all the steps at once and does them one after another, waiting for pages and dialogs that open in between.
+  * She stops at the first step that fails or is not clear, and knows what is done and what is left. Sending, buying and deleting still need your spoken yes, each time.
+  * «Стоп» or Esc twice ends the chain; any other words pause it.
+  * If a request had several parts and she stopped early, she is reminded once to finish.
+* Icons without a name: when Google's vision model is silent for 4 seconds, a second one is asked too, instead of waiting up to 25 seconds.
+* A picture and its own caption (a contact, a tile) are one thing, not a choice between two.
+
 ## 2.1.0
 
 * **New look of the app.** A wide window with a panel on the left that stays on every page: Pixie's living sphere shows her state, «Start» and the menu are always at hand. Home, settings, the first setup, the connection pages, the questions and the second brain's window share one calm black-and-ivory style in both themes. The control panel and Pixie's chat stay as they were.

@@ -95,6 +95,7 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 - [x] Codex and Gemini CLI as second brains (1.9.0)
 - [x] Pixie's own cursor: pressing, typing and scrolling by voice (2.0.0)
 - [x] Drag-and-drop by voice (2.1.0)
+- [x] Several cursor actions in one request (2.2.0)
 - [ ] More voice AI providers: OpenAI, Anthropic, local models (Claude Code is already available for background coding tasks)
 - [ ] Sequencer, Niagara and UMG on 5.5 – 5.8 (on 5.9 through the engine's Unreal MCP since 1.9.0)
 - [ ] Gameplay Ability System

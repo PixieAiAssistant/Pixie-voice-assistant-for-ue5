@@ -54,6 +54,39 @@ _COMPLAINT = re.compile(
     r"\bnot what i\b|\bstill\s+(?:not|wrong|doesn't|broken)\b|\bdoesn't work\b|\bthat's wrong\b", re.IGNORECASE)
 _RULE = re.compile(r"⛔|security:|for safety|never changed by tools|pixie pro|licen[cs]e|лиценз|подписк", re.IGNORECASE)
 
+# How many things the user asked for: «открой настройки, найди звук и выключи его» = 3. Only a hint for the model, never a
+# reason to act by itself.
+_CLAUSES = re.compile(
+    r"[,.;!?\n]|\b(?:и|а|потом|затем|после|дальше|далее|і|й|та|потім|далі|and|then|after|y|luego|después|et|puis|ensuite|"
+    r"und|dann|danach|e|depois)\b", re.IGNORECASE)
+_VERBS = re.compile(
+    r"\b(?:откр|закр|нажм|нажим|клик|впиш|напиш|введ|вбей|набер|найд|поищ|выбер|выдел|перейд|зайд|листа|листн|прокрут|промот|"
+    r"пролист|перетащ|перетян|перемест|перенес|постав|включ|выключ|скопир|встав|сохран|отправ|удал|добав|созда|переключ|запус|"
+    r"скача|убер|поменя|измен|сверн|разверн|лайкн|відкр|натисн|знайд|вибер|обер|гортай|перетяг|увімк|вимк|скопі|збереж|надішл|"
+    r"видал|дода|ство|open|clos|press|click|type|write|enter|find|search|choos|select|pick|go to|scroll|drag|move|put|set|"
+    r"turn|copy|paste|save|send|delet|add|creat|switch|start|play|download|abr|cierr|puls|escrib|busc|elig|selecc|arrastr|"
+    r"pon|activ|copi|peg|guard|envi|borr|añad|öffn|schließ|klick|drück|schreib|such|wähl|zieh|stell|schalt|kopier|füg|"
+    r"speicher|lösch|ouvr|ferm|cliqu|appui|écri|tape|cherch|choisi|sélect|gliss|met|coll|enregistr|envo|supprim|ajout)",
+    re.IGNORECASE)
+_THEN = re.compile(r"然后|接着|再|それから|そして|그리고|다음에|फिर")
+CURSOR = "click_target"
+_CHAIN = re.compile(r"^\S+ All (\d+) steps are done|\[Chain of \d+ steps, ended at step (\d+)\.")
+# «Выбрала, отправляю видео» and the turn ends: said as if it were happening, but no tool is running.
+_DOING = re.compile(
+    r"\b(?:отправляю|нажимаю|открываю|ввожу|вписываю|пишу|выбираю|перехожу|захожу|ищу|перетаскиваю|сохраняю|надсилаю|натискаю|"
+    r"відкриваю)\b[^.!?]*[.!…]*\s*$|\b(?:sending|clicking|opening|typing|selecting|searching)\b[^.!?]*[.!…]*\s*$", re.IGNORECASE)
+MORE_HINT = ("\n[Pixie check: the user asked for several things («{quote}»). If any of them is still not done, do the rest NOW in "
+             "one click_target call with `steps`, without a word before it.]")
+MORE_NUDGE = ("[System check, not the user speaking: the request was «{quote}» and you stopped after {done} of its actions. If a "
+              "part is still not done, do it now with the tools (click_target with `steps`). If everything is done, or you wait "
+              "for the user, do nothing and say NOTHING.]")
+
+
+def count_actions(words: str) -> int:
+    text = str(words or "")
+    return sum(1 for part in _CLAUSES.split(text) if part and _VERBS.search(part)) + len(_THEN.findall(text))
+
+
 DELEGATE = "claude_delegate"
 COMPLAINT_WINDOW = 600.0        # seconds in which complaints add up
 WORDS_WINDOW = 300.0            # how far back the user's words are passed on to the second brain
@@ -89,6 +122,9 @@ class PromiseWatch:
         self._said: list[str] = []
         self._tools = 0
         self._nudged = False
+        self._cursor = False                      # the cursor worked in this request
+        self._done = 0                            # actions that worked in this request
+        self._waiting = False                     # the last result needs the user (a yes, a choice)
 
     def user_spoke(self, text: str = "", typed: bool = False) -> None:
         """A new request (voice, in chunks, or typed): start over."""
@@ -98,6 +134,7 @@ class PromiseWatch:
                 self._rejected = ""
                 self._delegated = self._refused = self._hinted = False
                 self._fails = {}
+                self._cursor, self._done, self._waiting = False, 0, False
                 self._words.append([now, ""])
                 self._phrase_open = not typed
             self._words[-1][1] += str(text or "")
@@ -128,6 +165,18 @@ class PromiseWatch:
                     self._complaints = []
                 return ""
             failed = _is_failure(text) or text.startswith("Unknown tool")
+            self._waiting = text.lstrip().startswith("⛔") or "controls fit «" in text
+            if name == CURSOR:
+                self._cursor = True
+                chain = _CHAIN.search(text)
+                moved = int(chain.group(1) or 0) or int(chain.group(2)) - 1 if chain else int(not failed)
+                self._done += moved
+                if moved or "controls fit «" in text:
+                    self._fails.pop(name, None)      # it got further, or only asked which one: not stuck
+                    if failed and not text.lstrip().startswith("⛔"):
+                        return ""
+            elif not failed and name not in READ_ONLY_TOOLS:
+                self._done += 1
             if text.lstrip().startswith("⛔") or (failed and _RULE.search(text)):
                 self._refused = True
                 return ""
@@ -143,7 +192,16 @@ class PromiseWatch:
             elif failed and self._fails.get(name, 0) >= 2:
                 hint = FAILED_HINT.format(name=name, count=self._fails[name])
             self._hinted = bool(hint)
+            if not hint and name == CURSOR and not failed and self._more():
+                hint = MORE_HINT.format(quote=self._quote())
             return hint
+
+    def _quote(self) -> str:
+        return " ".join(self._words[-1][1].split())[:240] if self._words else ""
+
+    def _more(self) -> bool:
+        """The cursor did something, and the user asked for more things than were done."""
+        return self._cursor and 0 < self._done < count_actions(self._quote())
 
     def recent_user_words(self) -> list[str]:
         """The user's last phrases, oldest first: the second brain does not hear the conversation."""
@@ -178,7 +236,7 @@ class PromiseWatch:
             tail = said[-220:]
             if "?" in tail:
                 return None      # she asked first («добавить бег?») — waiting for the user is right
-            nudge = self._promise(tail) or self._stuck(tail)
+            nudge = self._promise(tail) or self._stuck(tail) or self._unfinished(tail)
             self._nudged = bool(nudge)
             return nudge
 
@@ -191,6 +249,11 @@ class PromiseWatch:
         if match is None:
             return None
         return NUDGE.format(quote=tail[max(0, match.start() - 30):match.end() + 30].strip())
+
+    def _unfinished(self, tail: str) -> str | None:
+        if self._delegated or self._refused or self._waiting or not (self._more() or (self._cursor and _DOING.search(tail))):
+            return None
+        return MORE_NUDGE.format(quote=self._quote(), done=self._done)
 
     def _stuck(self, tail: str) -> str | None:
         if self._delegated or self._refused:

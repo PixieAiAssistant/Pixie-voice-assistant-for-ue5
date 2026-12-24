@@ -14,6 +14,10 @@ puts the thing back; only the named thing is carried unless the whole selection 
 Safety: private windows (password managers) and programs run as administrator are refused, password fields are left to the
 user, sending / deleting / paying waits for a spoken yes that this module checks itself, Esc twice stops everything, and a
 hand on the mouse or a held modifier key pauses the click. Every action is followed by a look at what changed.
+
+Several steps go in one call (`steps`): the same checks at every step, without a trip to the model in between. The chain
+waits for what the previous step opens and stops at the first step that fails, needs a yes or is not clear; the answer
+says what is done and what is left. The user's voice pauses it.
 """
 
 from __future__ import annotations
@@ -38,6 +42,11 @@ CALL_TIMEOUT = 25.0
 CONFIRM_WINDOW = 90.0
 CHOICE_WINDOW = 60.0
 VERIFY_SECONDS = 0.8
+MAX_STEPS = 12
+CHAIN_SECONDS = 60.0            # no new step after this: the user must not wait for an answer endlessly
+SETTLE_SECONDS = 8.0            # how long a step waits for a page or a dialog that is still appearing
+REST_SECONDS = 2.0              # a window without changes for so long is at rest, unless it says that it is loading
+LATE_WORDS = 1.5                # the end of the request itself may be transcribed after the chain has begun
 ESC_GAP = 0.7
 _TASKBAR = {"taskbar", "панель задач", "таскбар", "tray", "трей", "barra de tareas", "taskleiste", "barre des tâches"}
 _DESKTOP = {"desktop", "рабочий стол", "рабочем столе", "робочий стіл", "escritorio", "bureau", "área de trabalho", "桌面",
@@ -46,14 +55,19 @@ _MESSENGERS = {"telegram", "discord", "whatsapp", "slack", "teams", "ms-teams", 
                "olk", "thunderbird", "zoom", "vk", "element", "hxoutlook"}
 _BROWSERS = {"chrome", "msedge", "firefox", "opera", "brave", "vivaldi", "browser", "yandex", "arc", "waterfox"}
 _BIN = re.compile(r"recycle bin|\btrash\b|корзин|кошик|papelera|papierkorb|corbeille|lixeira|回收站|ごみ箱|휴지통")
-_ACTIONS = {"click", "double_click", "right_click", "type", "scroll", "point", "drag", "list"}
+_ACTIONS = {"click", "double_click", "right_click", "type", "key", "scroll", "point", "drag", "list"}
+_LOADING = re.compile(r"загрузк|загружа|подождите|завантаж|зачекайте|loading|please wait|cargando|laden|lädt|chargement|"
+                      r"carregando|加载|読み込み|로드|로딩|लोड", re.IGNORECASE)
+_STOP_WORDS = re.compile(r"\b(?:стоп|стой|хватит|остановись|отмена|отмени|прекрати|не надо|зупинись|досить|stop|cancel|halt|para|"
+                         r"basta|stopp|halt|arrête|arrete|pare)\b|停|止め|멈춰|रुको", re.IGNORECASE)
 _SPOKEN = {"click": "Pressed", "double_click": "Double-clicked", "right_click": "Right-clicked"}
 
 _TOOL_DESCRIPTION = (
     "Pixie's own cursor: press, find or fill anything visible in a window by its NAME ('нажми Сохранить', 'открой "
     "вкладку Звук', 'впиши в поле поиска кота', 'покрути вниз', 'перетащи файл в папку / в другое окно'). One call does it all: finds, acts, checks. Use it when no "
     "dedicated tool does the job (open_app, open_url, window_control, ue_* come first). `target` = the text on the "
-    "control as it is written on the screen, or for a wordless icon what it shows ('шестерёнка', 'красный крестик').")
+    "control as it is written on the screen (in the language of the window, not of the user), or for a wordless icon what it shows ('шестерёнка', 'красный крестик'). "
+    "A request of two or more actions goes in ONE call with `steps`: much faster, and nothing is forgotten halfway.")
 
 DECLARATION = {
     "name": "click_target",
@@ -61,9 +75,9 @@ DECLARATION = {
     "properties": {
         "target": ("string", "The control: its caption or a short description. Not coordinates."),
         "action": ("string", "click (default) | double_click | right_click | type (put `text` into the field) | scroll | "
-                             "drag (drag-and-drop: `target` is carried to `to` and/or `to_window`) | point (only show where it is) | list (what can be pressed here)"),
+                             "drag (drag-and-drop: `target` is carried to `to` and/or `to_window`) | key (press the key or combination in `text`: 'enter', 'ctrl+t') | point (only show where it is) | list (what can be pressed here)"),
         "window": ("string", "Program or window title; empty = the window in front. 'taskbar' = the Windows taskbar."),
-        "text": ("string", "For action=type."),
+        "text": ("string", "For action=type: the text. For action=key: the key."),
         "enter": ("boolean", "For action=type: press Enter afterwards."),
         "replace": ("boolean", "For action=type: clear the field first."),
         "to": ("string", "For action=drag: the name of what to drop on; for a slider its new position in per cent ('70%')."),
@@ -78,12 +92,22 @@ DECLARATION = {
                               "cent of the window size, 1-90 (default 20)."),
         "number": ("integer", "Which of the numbered candidates of the previous answer."),
         "confirmed": ("boolean", "Only after the user said yes to the question this tool told you to ask."),
+        "steps": ("array", "Two or more actions in their order, each with the same fields as a single call, e.g. "
+                           "[{action:click,target:Search},{action:type,target:Search,text:cats,enter:true},"
+                           "{action:click,target:Videos}]. The next step waits by itself until its control appears, so name "
+                           "also what is not on the screen yet. `window` only where the window changes. Leave the other "
+                           "fields of the call empty. If a step stops the chain, the answer lists what is done and what is left."),
     },
 }
+STEP_FIELDS = [key for key in DECLARATION["properties"] if key != "steps"]
 
 
 class Refusal(Exception):
     """Ends the call with this text."""
+
+
+class _Moved(Exception):
+    """Another window came to the front while the step was waiting for its control: look there."""
 
 
 # ------------------------------------------------------------------------------------------------ Win32
@@ -273,12 +297,15 @@ class CursorEngine:
         self._esc_was = False
         self._pending: dict | None = None             # the serious action waiting for a yes
         self._choices: dict | None = None
+        self._patient = self._follow = False          # a step of a chain waits for its control / goes to the window in front
         self._role = "target"                         # what is being looked for: the thing itself or where to drop it
         self._picked: dict[str, dict] = {}            # a drag may need two choices: the first one is kept here
         self._woken: set[int] = set()
         self._uia = self._ocr = None
         self._ocr_failed = False
         self._stuck: dict[int, threading.Thread] = {}  # programs that wait inside a press (an open dialog)
+        self._chaining = False
+        self._heard: list[tuple[float, str]] = []      # what the user said while a chain was running
 
     def _asleep(self, hwnd: int) -> bool:
         """Such a program answers UI Automation only after its dialog closes; every question would cost seconds."""
@@ -303,9 +330,12 @@ class CursorEngine:
         self._pending = None
         self.ghost.show("stop")
 
-    def new_request(self) -> None:
-        """The user spoke again: an earlier Esc Esc no longer applies."""
-        self._stop_at = 0.0
+    def new_request(self, words: str = "") -> None:
+        """The user spoke again: an earlier Esc Esc no longer applies. A running chain hears it instead."""
+        if self._chaining:
+            self._heard.append((time.monotonic(), str(words or "")))
+        else:
+            self._stop_at = 0.0
 
     def _check_stop(self) -> None:
         self._watch_escape()
@@ -327,23 +357,68 @@ class CursorEngine:
         reason = self.enabled()
         if reason:
             return reason
+        steps = _steps(args)
+        if isinstance(steps, str):
+            return steps
         if not self._busy.acquire(timeout=CALL_TIMEOUT):
             return "❌ The cursor is still busy with the previous action."
         try:
-            if self._thread is None or not self._thread.is_alive():
-                self._jobs = queue.Queue()
-                self._thread = threading.Thread(target=self._loop, args=(self._jobs,), name="pixie-cursor", daemon=True)
-                self._thread.start()
-            answer: queue.Queue = queue.Queue()
-            self._jobs.put((args, answer))
-            try:
-                return answer.get(timeout=CALL_TIMEOUT)
-            except queue.Empty:
-                self._stop_at = time.monotonic()      # whatever still hangs in the old thread must not click later
-                self._thread, self._uia, self._ocr = None, None, None
-                return "❌ The window does not answer, nothing more was done. Say so."
+            return self._chain(steps) if len(steps) > 1 else self._one(steps[0])
         finally:
             self._busy.release()
+
+    def _one(self, args: dict, timeout: float = CALL_TIMEOUT) -> str:
+        if self._thread is None or not self._thread.is_alive():
+            self._jobs = queue.Queue()
+            self._thread = threading.Thread(target=self._loop, args=(self._jobs,), name="pixie-cursor", daemon=True)
+            self._thread.start()
+        answer: queue.Queue = queue.Queue()
+        self._jobs.put((args, answer))
+        try:
+            return answer.get(timeout=timeout)
+        except queue.Empty:
+            self._stop_at = time.monotonic()      # whatever still hangs in the old thread must not click later
+            self._thread, self._uia, self._ocr = None, None, None
+            return "❌ The window does not answer, nothing more was done. Say so."
+
+    # ---------------------------------------------------------------- several steps
+    def _chain(self, steps: list[dict]) -> str:
+        """The steps one after another. The first character of the answer tells how it ended, like for a single action."""
+        started, done, unsure = time.monotonic(), [], False
+        self._heard, self._chaining = [], True
+        try:
+            for i, step in enumerate(steps):
+                halt = self._halt(started)
+                if halt:
+                    return _report(halt, steps, done, i)
+                if unsure and not step.get("target"):
+                    return _report("⚠️ The previous step changed nothing visible, so typing or a key now could land in the "
+                                   "wrong place.", steps, done, i)
+                result = self._one(dict(step, _patient=True), CALL_TIMEOUT + SETTLE_SECONDS + 2)
+                # «Pressed, but nothing visible changed» is not the end: a tab may have been open already. The next
+                # step has to find its control anyway.
+                unsure = result.startswith("⚠️") and "NOT PRESSED" not in result
+                if not result.startswith("✅") and not unsure:
+                    return _report(result, steps, done, i)
+                done.append(result)
+        finally:
+            self._chaining = False
+        logger.info("click_target: %d steps in %.1f s", len(done), time.monotonic() - started)
+        return _report("", steps, done, len(steps))
+
+    def _halt(self, started: float) -> str:
+        """Why no further step may begin; '' = go on."""
+        words = " ".join(" ".join(text for at, text in self._heard).split())
+        late = " ".join(" ".join(text for at, text in self._heard if at - started > LATE_WORDS).split())
+        if _STOP_WORDS.search(words):
+            self.ghost.show("stop")
+            return f"⛔ STOPPED: the user said «{words[-120:]}». Do nothing more for this request; say one word."
+        if late:
+            return (f"⚠️ PAUSED: the user began to speak («{late[-160:]}»). Their new words come first; if these change nothing, "
+                    "go on with what is left.")
+        if time.monotonic() - started > CHAIN_SECONDS:
+            return "⚠️ PAUSED: this takes long. Go on with what is left in the next call."
+        return ""
 
     def _loop(self, jobs: queue.Queue) -> None:
         import win_com
@@ -576,6 +651,8 @@ class CursorEngine:
             image, origin = self._picture(surfaces)
             ranked, captions = self._captions(target, image, origin)
             self._check_stop()
+        if not ranked and self._patient:
+            surfaces, controls, image, origin, ranked, captions = self._settled(target, hwnd, controls, image, origin, captions)
         chosen, close = targets.decide(ranked)
         if chosen is None and close:
             close.sort(key=lambda c: (c["rect"][1] // 12, c["rect"][0]))        # numbered the way people read
@@ -597,6 +674,31 @@ class CursorEngine:
             owner = _root(user32.WindowFromPoint(wintypes.POINT(*_centre(chosen["rect"]))))
             chosen["hwnd"] = owner if owner in surfaces else hwnd
         return chosen, controls + captions
+
+    def _settled(self, target: str, hwnd: int, controls: list[dict], image, origin, captions: list[dict]) -> tuple:
+        """Looks again while the window is still filling up (a page loads, a dialog opens). A window at rest is not
+        waited for: then the thing is an icon without a name, or not there."""
+        moved = time.monotonic()
+        deadline, known = moved + SETTLE_SECONDS, {c["name"] for c in controls + captions}
+        surfaces = self._surfaces(hwnd)
+        while True:
+            self._pause(0.3)
+            front = user32.GetForegroundWindow()
+            if self._follow and front and front != hwnd and win_apps._pid(front) != win_apps.os.getpid():
+                raise _Moved()
+            surfaces = self._surfaces(hwnd)
+            controls = self._controls(surfaces)
+            ranked = targets.rank(target, controls)
+            if not ranked:
+                image, origin = self._picture(surfaces)
+                ranked, captions = self._captions(target, image, origin)
+            names = {c["name"] for c in controls + captions}
+            # A clock or a counter ticks in a page at rest too.
+            if len(names ^ known) > max(4, len(names) // 12):
+                moved, known = time.monotonic(), names
+            loading = any(len(name) < 40 and _LOADING.search(name) for name in names)
+            if ranked or time.monotonic() > deadline or (not loading and time.monotonic() - moved > REST_SECONDS):
+                return surfaces, controls, image, origin, ranked, captions
 
     # ---------------------------------------------------------------- safety
     def _confirm(self, action: str, kind: str, el: dict, hwnd: int, confirmed: bool) -> None:
@@ -752,16 +854,26 @@ class CursorEngine:
 
     # ---------------------------------------------------------------- one request
     def _do(self, args: dict) -> str:
+        self._patient, self._follow = args.get("_patient") is True, not str(args.get("window") or "").strip()
+        try:
+            return self._act(args)
+        except _Moved:
+            self._follow = False
+            return self._act(args)
+
+    def _act(self, args: dict) -> str:
         action = str(args.get("action") or "click").strip().lower().replace("-", "_").replace(" ", "_")
         action = {"double": "double_click", "right": "right_click", "press": "click", "write": "type", "find": "point",
-                  "show": "point", "look": "list"}.get(action, action)
+                  "show": "point", "look": "list", "press_key": "key", "hotkey": "key"}.get(action, action)
         if action not in _ACTIONS:
             return "❌ action: " + " | ".join(sorted(_ACTIONS))
         target = " ".join(str(args.get("target") or "").split())
-        if not target and action not in ("scroll", "list", "type"):
+        if not target and action not in ("scroll", "list", "type", "key"):
             return "❌ target is empty: say which control."
         if action == "type" and not str(args.get("text") or ""):
             return "❌ text is empty: nothing to type."
+        if action == "key" and not str(args.get("text") or "").strip():
+            return "❌ text is empty: say which key."
         self._check_stop()
         hwnd = self._window(args.get("window", ""))
         area = win_apps.window_rect(hwnd) or (0, 0, 1, 1)
@@ -774,6 +886,8 @@ class CursorEngine:
             return self._list(hwnd, surfaces)
         if action == "scroll":
             return self._scroll(args, target, hwnd, surfaces)
+        if action == "key":
+            return self._key(args, hwnd)
         el = self._target(args, target, hwnd, surfaces) if target else None
         title = _called(hwnd)
         if action == "type":
@@ -926,6 +1040,25 @@ class CursorEngine:
         self.ghost.show("done")
         where = f"the field «{el['name']}» of " if el else ""
         return f"✅ Typed into {where}«{title}»" + (" and pressed Enter." if enter else ".")
+
+    def _key(self, args: dict, hwnd: int) -> str:
+        key, title = str(args.get("text")).strip().lower(), _called(hwnd)
+        place = {"name": title, "rect": win_apps.window_rect(hwnd) or (0, 0, 1, 1), "hwnd": hwnd, "source": "window"}
+        exe = re.sub(r"\.exe$", "", win_apps._exe(win_apps.window_pid(hwnd)).lower())
+        if re.search(r"\b(?:enter|return)\b", key) and exe in _MESSENGERS:
+            self._confirm("key", "send", place, hwnd, args.get("confirmed") is True)
+        self._hands_off()
+        front = user32.GetForegroundWindow()
+        if front != hwnd and win_apps._pid(front) != win_apps._pid(hwnd):
+            raise Refusal(f"❌ Another window came to the front («{win_apps._title(front)}»), the key was not pressed.")
+        before = self._snapshot(place)
+        result = self.press_key(key)
+        if not result.startswith(("✅", "Key:")):      # «Key:» = the layout switch
+            return result
+        what = self._changed(place, before, 0.5)
+        self.ghost.show("done")
+        return f"✅ Pressed {key} in «{title}»: {what}." if what else (
+            f"⚠️ Pressed {key} in «{title}», but nothing visible changed. Do not say it worked without a look.")
 
     def _password_focused(self) -> bool:
         import win_com
@@ -1206,6 +1339,63 @@ class CursorEngine:
     def _new_names(self, el: dict, there: int) -> list[str]:
         old = {c["name"] for c in el.get("around", ())}
         return [c["name"][:60] for c in self._controls([there]) if c["name"] and c["name"] not in old] if old else []
+
+
+def _truth(value) -> bool:
+    return value is True or str(value).strip().lower() == "true"
+
+
+def _steps(args: dict) -> list[dict] | str:
+    """The actions of a call: the call itself or its `steps`; a text = what is wrong with them."""
+    steps = args.get("steps")
+    if isinstance(steps, str) and steps.strip():
+        try:
+            steps = json.loads(steps)
+        except ValueError:
+            return "❌ steps: a list of actions is needed, nothing was done."
+    if not steps:
+        return [args]
+    if not isinstance(steps, (list, tuple)) or not all(isinstance(s, dict) for s in steps):
+        return "❌ steps: a list of actions is needed, nothing was done."
+    if len(steps) > MAX_STEPS:
+        return f"❌ At most {MAX_STEPS} steps in one call, nothing was done. Send the first {MAX_STEPS}, then the rest."
+    result = [{k: v for k, v in dict(s).items() if k in STEP_FIELDS} for s in steps]
+    for i, step in enumerate(result):
+        yes = step.pop("confirmed", False)
+        # One yes is for one thing: the step the chain stopped at, which comes first now.
+        if i == 0 and (_truth(yes) or _truth(args.get("confirmed"))):
+            step["confirmed"] = True
+    if args.get("window") and not result[0].get("window"):
+        result[0]["window"] = args["window"]
+    if args.get("number") and not result[0].get("number"):
+        result[0]["number"] = args["number"]
+    return result
+
+
+def _named(step: dict) -> str:
+    """A step in a few words, without the typed text: it can be a letter or a code."""
+    action = str(step.get("action") or "click")
+    what = f" «{step['target']}»" if step.get("target") else ""
+    if action == "key":
+        what = f" {step.get('text', '')}"
+    if step.get("to") or step.get("to_window"):
+        what += f" to «{step.get('to') or step.get('to_window')}»"
+    return action + what
+
+
+def _report(halt: str, steps: list[dict], done: list[str], at: int) -> str:
+    """The answer for a chain that ended before step `at` (0-based); halt = why, '' = all done."""
+    # The advice inside a single result is for a single action; here only the fact matters.
+    facts = "; ".join(f"{i + 1}) {r.split('. Do not', 1)[0].rstrip('.')}" for i, r in enumerate(done))
+    if not halt:
+        weak = any(r.startswith("⚠️") for r in done)
+        return (f"{'⚠️' if weak else '✅'} All {len(steps)} steps are done: {facts}. "
+                + ("Look at the screen whether the steps marked ⚠️ worked. " if weak else "")
+                + "If the user asked for more than this, go on now without a word; otherwise tell the result in a few words.")
+    left = "; ".join(f"{i + 1}) {_named(s)}" for i, s in enumerate(steps) if i >= at)
+    return (f"{halt}\n[Chain of {len(steps)} steps, ended at step {at + 1}. Done, do NOT repeat: {facts or 'nothing'}. NOT done: "
+            f"{left}. " + ("" if "STOPPED" in halt else "Go on with the steps that are left in one call"
+                            + (" after the answer of the user" if "CONFIRM FIRST" in halt else "") + "; never say they are done.") + "]")
 
 
 def _grip(el: dict) -> tuple[int, int]:
