@@ -3562,6 +3562,29 @@ for _lang_code, _texts in _FREE_KEY.items():
     UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
 
 
+# No voice model has quota left (live_quota.py): the only case the user is told about.
+_LIVE_QUOTA: dict[str, dict[str, str]] = {
+    "en": {"live_quota_title": "Pixie — Google's limit is used up",
+           "live_quota_text": "The limit of Google's voice models for this Gemini key is used up, so Pixie cannot hear or answer right now.\n\nNothing has to be done: she tries again every minute and comes back by herself. The daily limit starts anew at {time}."},
+    "ru": {"live_quota_title": "Pixie — лимит Google исчерпан",
+           "live_quota_text": "Лимит голосовых моделей Google на этом ключе Gemini исчерпан, поэтому Pixie сейчас не слышит и не отвечает.\n\nДелать ничего не нужно: она пробует снова каждую минуту и вернётся сама. Суточный лимит обновится в {time}."},
+    "uk": {"live_quota_title": "Pixie — ліміт Google вичерпано",
+           "live_quota_text": "Ліміт голосових моделей Google на цьому ключі Gemini вичерпано, тому Pixie зараз не чує й не відповідає.\n\nРобити нічого не потрібно: вона пробує знову щохвилини й повернеться сама. Добовий ліміт оновиться о {time}."},
+    "es": {"live_quota_title": "Pixie — límite de Google agotado",
+           "live_quota_text": "El límite de los modelos de voz de Google para esta clave de Gemini se ha agotado, así que Pixie ahora no oye ni responde.\n\nNo hay que hacer nada: lo intenta cada minuto y volverá sola. El límite diario se renueva a las {time}."},
+    "zh": {"live_quota_title": "Pixie — Google 限额已用完",
+           "live_quota_text": "此 Gemini 密钥的 Google 语音模型限额已用完，Pixie 暂时听不到也无法回答。\n\n无需任何操作：她每分钟重试一次，会自动恢复。每日限额将在 {time} 重置。"},
+    "hi": {"live_quota_title": "Pixie — Google की सीमा समाप्त",
+           "live_quota_text": "इस Gemini कुंजी के लिए Google के वॉइस मॉडल की सीमा समाप्त हो गई है, इसलिए Pixie अभी सुन या जवाब नहीं दे सकती।\n\nकुछ करने की ज़रूरत नहीं: वह हर मिनट फिर कोशिश करती है और अपने आप लौट आएगी। दैनिक सीमा {time} बजे फिर शुरू होगी।"},
+    "fr": {"live_quota_title": "Pixie — limite Google atteinte",
+           "live_quota_text": "La limite des modèles vocaux de Google pour cette clé Gemini est atteinte : Pixie n'entend pas et ne répond pas pour l'instant.\n\nRien à faire : elle réessaie chaque minute et reviendra d'elle-même. La limite quotidienne est renouvelée à {time}."},
+    "de": {"live_quota_title": "Pixie — Google-Limit erreicht",
+           "live_quota_text": "Das Limit der Google-Sprachmodelle für diesen Gemini-Schlüssel ist aufgebraucht, daher hört und antwortet Pixie gerade nicht.\n\nEs ist nichts zu tun: Sie versucht es jede Minute erneut und kommt von selbst zurück. Das Tageslimit beginnt um {time} neu."},
+}
+for _lang_code, _texts in _LIVE_QUOTA.items():
+    UI_LOCALIZATION.setdefault(_lang_code, {}).update(_texts)
+
+
 # The small chat window with Pixie (pixie_chat.py), opened by the keyboard button on the floating panel.
 _PIXIE_CHAT: dict[str, dict[str, str]] = {
     "en": {"chat_placeholder": "Message Pixie…", "chat_you": "You",

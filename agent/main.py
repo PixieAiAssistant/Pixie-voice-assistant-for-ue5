@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.2.2"
 
 
 # =========================================================================
@@ -195,7 +195,7 @@ except Exception:
     pass
 
 from config_loader import (load_config, resolve_live_model, fallback_live_model, is_model_unavailable_error,
-                           is_overload_error,
+                           is_overload_error, is_quota_error, LIVE_MODELS,
                            api_key as _config_api_key, BASE_DIR as CONFIG_BASE_DIR)
 import licensing
 
@@ -1315,6 +1315,7 @@ import ue_versions
 import ue_undo
 import asset_ledger
 import turn_state
+import live_quota
 import ue_python_guard
 from promise_watch import WATCH as PROMISE_WATCH
 import gdd
@@ -3763,7 +3764,8 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                     print(f"\n[Critical Live API session error]: {e}")
                     print("[System]: Reconnecting...")
                     session_state["reconnect"] = True
-                    session_state["reason"] = "overload" if is_overload_error(str(e)) else "error"
+                    session_state["reason"] = ("quota" if is_quota_error(str(e)) else
+                                               "overload" if is_overload_error(str(e)) else "error")
                     stop_event.set()
                     break
     except asyncio.CancelledError: pass
@@ -4043,6 +4045,8 @@ async def main():
     first_connect = True
     tried_models: set = set()
     configured_model = model_id
+    live_models = live_quota.LiveModels(LIVE_MODELS, model_id)
+    quota_told = False         # one message per outage when no model has quota left
     journal.undo_handler = ue_undo.undo_last   # the "Undo" button on the panel and the hotkey
 
     try:
@@ -4060,6 +4064,7 @@ async def main():
                 configured_model = model_id = _new_model
                 resumption_handle = None
                 tried_models.clear()
+                live_models.prefer(model_id)
 
             session_instruction = dynamic_instruction
             if not first_connect and not resumption_handle:
@@ -4070,6 +4075,12 @@ async def main():
                     session_instruction += (
                         "\n\n--- WHAT YOU ALREADY DID EARLIER IN THIS CONVERSATION (the connection was renewed) ---\n"
                         + recap + "\nDo not repeat these actions unless the user asks again."
+                    )
+                dialog = pixie_chat.last_lines()
+                if dialog:
+                    session_instruction += (
+                        "\n\n--- THE END OF THE CONVERSATION SO FAR ---\n" + dialog + "\nGo on from here when the user speaks. "
+                        "Do not greet again and do not mention that the connection was renewed."
                     )
 
             live_config = types.LiveConnectConfig(
@@ -4150,7 +4161,9 @@ async def main():
                         session_state["reason"] = "model_fallback"
                         continue
 
-                if is_overload_error(error_str):
+                if is_quota_error(error_str):
+                    session_state["reason"] = "quota"
+                elif is_overload_error(error_str):
                     # Temporary on Google's side: not a reason to exit, and not a network warning box.
                     session_state["reason"] = "overload"
 
@@ -4189,6 +4202,7 @@ async def main():
 
             if connected_at and time.monotonic() - connected_at > 60:
                 consecutive_errors = 0     # it worked for a while: this is a new problem, not "eight in a row"
+                quota_told = False
             if session_state.get("reason") == "error":
                 consecutive_errors += 1
             elif session_state.get("reason") != "overload":
@@ -4209,6 +4223,20 @@ async def main():
                         overload_errors = 0
             else:
                 overload_errors = 0
+
+            if session_state.get("reason") == "quota":
+                _next, _handle = live_models.refused(model_id)
+                logger.warning("Live model %s has no quota left: %s", model_id, f"going on with {_next}" if _next else "none is left")
+                model_id = _next or live_models.longest_refused()
+                resumption_handle = session_state["handle"] = _handle
+                if _next is None and not quota_told:
+                    quota_told = True
+                    threading.Thread(target=_show_warning_box, name="pixie-quota-warning", daemon=True, args=(
+                        _ui_text("live_quota_text", "Google's limit for the voice models is used up. Pixie tries again every minute.",
+                                 time=live_quota.daily_reset().strftime("%H:%M")),
+                        _ui_text("live_quota_title", "Pixie — Google's limit is used up"))).start()
+            elif session_state.get("reason") not in ("overload", "error"):
+                model_id, resumption_handle = live_models.at_reconnect(model_id, resumption_handle)
 
             if not session_state.get("reconnect"):
                 print("[System]: Session ended normally: exiting.")
@@ -4232,6 +4260,9 @@ async def main():
                 print(f"\n[System]: Gemini is overloaded right now (not a Pixie error): reconnecting in {wait:.0f} s, "
                       "nothing to restart.")
                 await asyncio.sleep(wait)
+            elif session_state.get("reason") == "quota" and _next is None:
+                print(f"\n[System]: Google's limit for the voice models is used up: next try in {live_quota.RETRY_SECONDS:.0f} s.")
+                await asyncio.sleep(live_quota.RETRY_SECONDS)
             elif session_state.get("reason") == "error":
                 logger.info("Waiting 3 seconds before reconnecting (connection error)")
                 await asyncio.sleep(3.0)

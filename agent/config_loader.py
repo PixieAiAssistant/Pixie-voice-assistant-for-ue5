@@ -94,6 +94,13 @@ def is_model_unavailable_error(text: str) -> bool:
 
 
 
+def is_quota_error(text: str) -> bool:
+    """This model has no quota left for the key (per minute or per day): waiting a few seconds does not help, another
+    model has a quota of its own."""
+    low = str(text or "").lower()
+    return "exceeded your current quota" in low or "resource_exhausted" in low or "quota exceeded" in low
+
+
 def is_overload_error(text: str) -> bool:
     """The Live API is overloaded or briefly unavailable (1011 'high demand', 503, UNAVAILABLE): temporary, the
     session must come back by itself. In the UE 5.8 live test Pixie went silent for half a minute on it and the

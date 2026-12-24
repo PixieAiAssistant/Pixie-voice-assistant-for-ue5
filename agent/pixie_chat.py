@@ -127,6 +127,14 @@ def snapshot() -> tuple[int, list[dict]]:
         return _version, [dict(m) for m in _messages]
 
 
+def last_lines(count: int = 10, limit: int = 1500) -> str:
+    """The end of the conversation as text: a session on another model starts without it."""
+    with _lock:
+        lines = [("User: " if m["who"] == "user" else "You: ") + " ".join(m["text"].split())[:300]
+                 for m in _messages if m["who"] in ("user", "pixie") and m["text"].strip()][-count:]
+    return "\n".join(lines)[-limit:]
+
+
 def clear() -> None:
     with _lock:
         _messages.clear()
