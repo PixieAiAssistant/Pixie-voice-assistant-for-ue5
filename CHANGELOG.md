@@ -2,6 +2,10 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 2.3.3
+
+* Undo and Redo project isolation now checks the actual configuration value even when Windows assigns two changes the same modification timestamp. Unreadable settings temporarily disable journal access rather than using a stale project.
+
 ## 2.3.2
 
 * Fixed release validation for Windows temporary folders using short (8.3) path names. The project detection already resolves the actual path.

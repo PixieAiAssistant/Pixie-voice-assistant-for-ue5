@@ -99,6 +99,11 @@ class ProfileTests(unittest.TestCase):
                 entry=j.begin("ue_spawn_actor",{})
                 j.finish(entry,"ok")
                 self.assertEqual(j.undo_group(),[entry])
+                import os
+                stamp=p.stat().st_mtime_ns
                 p.write_text(json.dumps({"ue_project_path":"B"}))
+                os.utime(p,ns=(stamp,stamp))  # deliberately identical mtime and size
+                self.assertEqual(stamp,p.stat().st_mtime_ns)
                 j.check_project()
                 self.assertFalse(j.undo_group())
+                self.assertFalse(j.redo_group())

@@ -142,7 +142,6 @@ class Journal:
         self._entries: deque[Entry] = deque(maxlen=maxlen)
         self._next_id = 1
         self._project = None
-        self._config_stamp = None
         self._turn = 1
         self._listeners: list[Callable[[], None]] = []
         self._notes: list[str] = []
@@ -190,24 +189,30 @@ class Journal:
         return None
 
     def check_project(self):
-        from config_loader import CONFIG_PATH, load_config
-        try:
-            stamp = (str(CONFIG_PATH), CONFIG_PATH.stat().st_mtime_ns)
-        except OSError:
-            stamp = (str(CONFIG_PATH), None)
-        if stamp == self._config_stamp:
-            return
-        project = str(load_config().get("ue_project_path") or "").casefold()
+        from config_loader import CONFIG_PATH
+        import json
+        # Windows can report identical mtimes for two rapid same-size writes.
+        # Read only the project identity, not the decrypted credentials or a
+        # cached full configuration. No Undo/Redo is exposed while unreadable.
         with self._lock:
+            try:
+                data=json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
+                if not isinstance(data,dict):return False
+            except FileNotFoundError:
+                data={}
+            except (OSError,ValueError):
+                return False
+            project=str(data.get("ue_project_path") or "").casefold()
             if self._project is not None and project != self._project:
                 self._entries.clear()
                 self._redo.clear()
                 self.flash = None
                 self._version += 1
-            self._project, self._config_stamp = project, stamp
+            self._project = project
+            return True
 
     def begin(self, tool: str, args: dict | None = None) -> Entry | None:
-        self.check_project()
+        if not self.check_project():return None
         kind = self.classify(tool, args)
         with self._lock:
             self._activity = tool
@@ -269,7 +274,7 @@ class Journal:
 
     def undo_group(self) -> list[Entry]:
         """Undoable actions of the last command that has any (newest first)."""
-        self.check_project()
+        if not self.check_project():return []
         with self._lock:
             done = [e for e in self._entries if e.undoable]
             if not done:
@@ -301,6 +306,7 @@ class Journal:
         self._notify()
 
     def redo_group(self) -> list[Entry]:
+        if not self.check_project():return []
         with self._lock:
             return [e for e in self._redo if e.state == "undone"]
 
