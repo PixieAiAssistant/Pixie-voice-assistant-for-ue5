@@ -420,6 +420,27 @@ class PluginBuilderTest(unittest.TestCase):
         (folder / "Binaries" / "Win64" / "UnrealEditor-PixieBridge.dll").write_bytes(b"dll")
         self.assertTrue(uv._has_build(folder))
 
+    def test_staged_plugin_install_retries_transient_windows_lock(self):
+        proj = self.root / "Game"
+        proj.mkdir()
+        (proj / "Game.uproject").write_text(json.dumps({"EngineAssociation": "5.6"}), encoding="utf-8")
+        self.assertTrue(pb.build("5.6", {}, popen=FakeUat(), ready=self.ready())[0])
+        original_rename = Path.rename
+        calls = []
+        def transient(self, target):
+            if self.name.endswith(".pixie_new"):
+                calls.append(self)
+                if len(calls)==1:
+                    error=PermissionError("temporary lock")
+                    error.winerror=5
+                    raise error
+            return original_rename(self,target)
+        with mock.patch.object(Path,"rename",transient),mock.patch("time.sleep"):
+            ok,code,detail=uv.install_plugin(proj,"5.6")
+        self.assertTrue(ok,detail)
+        self.assertEqual(code,"installed")
+        self.assertEqual(len(calls),2)
+
     def test_failed_install_restores_the_previous_plugin(self):
         proj = self.root / "Game"
         (proj / "Plugins" / "PixieBridge" / "Binaries" / "Win64").mkdir(parents=True)

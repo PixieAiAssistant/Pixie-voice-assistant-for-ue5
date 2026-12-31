@@ -2,6 +2,11 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 2.3.1
+
+* More resilient local generation checkpoint writes and staged plugin installation when Windows briefly locks a file.
+* Fixed clean Windows CI packaging: install the optional CPU test dependencies before testing, then remove them before building the lightweight client.
+
 ## 2.3.0
 
 * **Local 3D assets in Unreal Engine.** Enable the optional local model pack, ask Pixie for a static prop, and she generates a textured mesh, optimizes it, imports it and places it in the current level. The heavy generation runs on your PC. Gemini Live selects a repeating-material or unique-texture workflow from the generated reference; a local analysis is available when it cannot answer.

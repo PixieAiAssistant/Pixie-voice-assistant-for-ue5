@@ -1,4 +1,4 @@
-# Local assets — developer guide (2.3.0)
+# Local assets — developer guide (2.3.1)
 
 Pixie is an Unreal Engine assistant. The optional local asset pack produces static props and repeating surface materials. It does not replace artist review or promise rigging, animation, or game-ready hero assets.
 

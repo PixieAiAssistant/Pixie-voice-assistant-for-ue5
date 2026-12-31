@@ -14,6 +14,22 @@ from resource_locks import truthy
 import local_materials
 
 
+def _write_checkpoint(path, data, check, *, attempts=6):
+    """Atomic journal update; tolerate a short Windows sharing/AV lock."""
+    temporary=path.with_suffix(".tmp")
+    text=json.dumps(data)
+    for attempt in range(attempts):
+        check()
+        try:
+            temporary.write_text(text,encoding="utf8")
+            temporary.replace(path)
+            return
+        except PermissionError as exc:
+            if getattr(exc,"winerror",None) not in (5,32,33) or attempt+1==attempts:
+                raise
+            time.sleep(.1*(attempt+1))
+
+
 def _wait_for_stage(label, script, params, required, check, progress, *, timeout=180):
     """Wait in the queue, with no ML worker resident and no editor lock."""
     from ml_install import gpu_info
@@ -404,9 +420,7 @@ def submit(args):
                         check()
                         time.sleep(.5)
             completed.append(label)
-            tmp=checkpoint.with_suffix(".tmp")
-            tmp.write_text(json.dumps(completed))
-            tmp.replace(checkpoint)
+            _write_checkpoint(checkpoint,completed,check)
             check()
 
         def execute_stage(label,script,params,attempt):
@@ -422,9 +436,7 @@ def submit(args):
                 route=route_from_answer(answer,surface)
                 if route is not None:
                     output=folder/"texture-route.json"
-                    temporary=output.with_suffix(".tmp")
-                    temporary.write_text(json.dumps(route),encoding="utf8")
-                    temporary.replace(output)
+                    _write_checkpoint(output,route,check)
                     with (folder/"timings.jsonl").open("a",encoding="utf8") as log:
                         log.write(json.dumps(dict(stage=label,seconds=time.monotonic()-started,
                             min_free_mib={},worker_profile=profile,attempt=attempt+1,exit_code=0,

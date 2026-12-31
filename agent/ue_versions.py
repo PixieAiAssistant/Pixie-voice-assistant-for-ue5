@@ -735,7 +735,18 @@ def install_plugin(project_path: str | os.PathLike | None, version: str) -> tupl
             target.rename(old)
             moved_old = True
         try:
-            staging.rename(target)
+            # Freshly copied DLLs can be inspected briefly by Windows/AV.
+            # Retry only the new staged directory, never the existing plugin
+            # that an open Unreal Editor may actually be using.
+            import time
+            for attempt in range(6):
+                try:
+                    staging.rename(target)
+                    break
+                except PermissionError as exc:
+                    if getattr(exc,"winerror",None) not in (5,32,33) or attempt==5 or target.exists():
+                        raise
+                    time.sleep(.1*(attempt+1))
         except OSError:
             if moved_old and not target.exists():
                 try:

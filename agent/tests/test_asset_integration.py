@@ -161,3 +161,30 @@ def test_parent_waits_through_import(tmp_path,monkeypatch,import_only):
     else:
         assert place.call_args.kwargs["target_label"]==""
     assert not jobs.locks.any_held()
+
+
+def test_atomic_checkpoint_retries_windows_sharing_lock(tmp_path):
+    from pathlib import Path
+    from unittest.mock import patch,Mock
+    target=tmp_path/"completed.json"
+    target.write_text("[]",encoding="utf8")
+    real_replace=Path.replace
+    calls=[]
+    def replace(src,dest):
+        calls.append(dest)
+        if len(calls)==1:
+            error=PermissionError("temporary lock")
+            error.winerror=5
+            raise error
+        return real_replace(src,dest)
+    with patch.object(Path,"replace",replace),patch.object(la.time,"sleep") as sleep:
+        la._write_checkpoint(target,["FLUX reference"],Mock())
+    assert json.loads(target.read_text())==["FLUX reference"]
+    assert len(calls)==2
+    sleep.assert_called_once()
+    error=PermissionError("permanent denial")
+    error.winerror=5
+    with patch.object(Path,"replace",side_effect=error),patch.object(la.time,"sleep"):
+        with pytest.raises(PermissionError):
+            la._write_checkpoint(target,["new"],Mock(),attempts=2)
+    assert json.loads(target.read_text())==["FLUX reference"]

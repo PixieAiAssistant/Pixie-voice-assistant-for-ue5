@@ -65,7 +65,7 @@ jobs:
       - name: Install project dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements-build.txt pytest
+          python -m pip install -r requirements-build.txt pytest numpy psutil
 
       # Optional ML/CUDA libraries are delivered on demand, never embedded in Pixie.
       # CPU-only fixtures run; geometry/runtime tests skip if their optional stack is absent.
@@ -73,6 +73,9 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
         run: python -m pytest -q -rs tests
+
+      - name: Remove test-only ML imports before packaging
+        run: python -m pip uninstall -y numpy psutil
 
       - name: Build with PyInstaller (--onedir)
         shell: pwsh
