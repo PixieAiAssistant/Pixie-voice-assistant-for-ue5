@@ -953,6 +953,13 @@ IMPORT_SCRIPT = r'''
 import os
 import re
 import json
+if expected_project:
+    actual = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
+    if not os.path.samefile(actual, expected_project):
+        raise RuntimeError("Wrong Unreal project")
+    if locals().get("expected_file") and not os.path.samefile(
+            unreal.Paths.convert_relative_path_to_full(unreal.Paths.get_project_file_path()),expected_file):
+        raise RuntimeError("Wrong Unreal project file")
 at = unreal.AssetToolsHelpers.get_asset_tools()
 eal = unreal.EditorAssetLibrary
 dest = _normalize_game_path(destination or "/Game/Pixie/Imported").rstrip("/")
@@ -1008,7 +1015,14 @@ else:
             item = {"file": p, "asset": o.split(".")[0], "class": kind}
             if isinstance(asset, unreal.Texture2D):
                 role = "basecolor"
-                if re.search(r"(_n|_normal|_nrm|_norm)$", stem):
+                if expected_project and p.lower().endswith((".glb", ".gltf")):
+                    item["srgb"] = bool(asset.get_editor_property("srgb"))
+                    item["compression"] = str(asset.get_editor_property("compression_settings"))
+                    if asset.get_editor_property("compression_settings") == unreal.TextureCompressionSettings.TC_NORMALMAP:
+                        role = "normal"
+                    elif not item["srgb"]:
+                        role = "data"
+                elif re.search(r"(_n|_normal|_nrm|_norm)$", stem):
                     role = "normal"
                     asset.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP)
                     asset.set_editor_property("srgb", False)
@@ -1016,11 +1030,88 @@ else:
                     role = "mask"
                     asset.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_MASKS)
                     asset.set_editor_property("srgb", False)
+                    if stem.endswith("_metallic"):
+                        role = "metallic"
                     if "rough" in stem:
                         role = "roughness"
                 eal.save_asset(o.split(".")[0], only_if_is_dirty=False)
                 item["role"] = role
                 textures.setdefault(role, o.split(".")[0])
+            if expected_project and isinstance(asset, unreal.StaticMesh):
+                editor = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+                if editor.get_num_uv_channels(asset, 0) < 1 or not asset.get_material(0):
+                    raise RuntimeError("Missing UVs or material")
+                def collision_count():
+                    convex = getattr(editor, "get_convex_collision_count", None)
+                    return max(0, editor.get_simple_collision_count(asset)) + (max(0, convex(asset)) if convex else 0)
+                if collision_count() == 0:
+                    dims = asset.get_bounds().box_extent
+                    smallest = min(dims.x,dims.y,dims.z)
+                    largest = max(dims.x,dims.y,dims.z)
+                    shapes = unreal.ScriptCollisionShapeType
+                    shape = shapes.BOX if smallest < largest*.18 else getattr(shapes,"NDOP18",shapes.BOX)
+                    editor.add_simple_collisions(asset, shape)
+                if pixie_native_source:
+                    try:
+                        if hasattr(editor,"set_nanite_settings"):
+                            n = editor.get_nanite_settings(asset)
+                            n.set_editor_property("enabled",False)
+                            editor.set_nanite_settings(asset,n,True)
+                        if hasattr(unreal,"GeometryScript_Bake"):
+                            build = editor.get_lod_build_settings(asset,0)
+                            for flag in ("use_mikk_t_space","recompute_tangents","use_full_precision_u_vs",
+                                         "use_high_precision_tangent_basis","remove_degenerates"):
+                                if hasattr(build,flag):
+                                    build.set_editor_property(flag,True)
+                            editor.set_lod_build_settings(asset,0,build)
+                        item["normal_bake"] = _pixie_native_normal(asset,editor,pixie_native_source,dest,asset.get_material(0))
+                    except Exception as exc:
+                        item["normal_bake"] = "external:"+type(exc).__name__
+                        unreal.log_warning("Pixie native normal fallback: "+str(exc)[:240])
+                if editor.get_lod_count(asset) == 1:
+                    options = unreal.StaticMeshReductionOptions()
+                    settings = []
+                    for ratio in (1.0, .5, .2):
+                        setting = unreal.StaticMeshReductionSettings()
+                        setting.set_editor_property("percent_triangles", ratio)
+                        settings.append(setting)
+                    options.set_editor_property("reduction_settings", settings)
+                    editor.set_lods(asset, options)
+                item["nanite"]=False
+                fallback=getattr(getattr(unreal,"NaniteFallbackTarget",None),"PERCENT_TRIANGLES",None)
+                if (fallback is not None and hasattr(editor,"get_number_verts")
+                        and editor.get_number_verts(asset,0)>100000 and hasattr(editor,"get_nanite_settings")
+                        and hasattr(editor,"set_nanite_settings") and asset.get_bounds().sphere_radius>150):
+                    # Scene captures and unsupported render paths can use the fallback.
+                    # AUTO destroyed the silhouette of UV-split high-detail meshes.
+                    original=editor.get_nanite_settings(asset)
+                    count=editor.get_number_verts(asset,0)
+                    applied=False
+                    try:
+                        settings=editor.get_nanite_settings(asset)
+                        settings.set_editor_property("fallback_target",fallback)
+                        settings.set_editor_property("fallback_percent_triangles",1.0)
+                        settings.set_editor_property("fallback_relative_error",0.0)
+                        if hasattr(settings,"explicit_tangents"):
+                            settings.set_editor_property("explicit_tangents",True)
+                        settings.set_editor_property("enabled",True)
+                        applied=True
+                        editor.set_nanite_settings(asset,settings,True)
+                        item["nanite"]=editor.get_nanite_settings(asset).get_editor_property("enabled")
+                        if editor.get_number_verts(asset,0)<count*.95:
+                            raise ValueError("Simplified fallback")
+                    except Exception:
+                        if applied:
+                            editor.set_nanite_settings(asset,original,True)
+                        item["nanite"]=False
+                item["lods"] = editor.get_lod_count(asset)
+                item["collision"] = collision_count()
+                if not item["collision"]:
+                    editor.add_simple_collisions(asset, unreal.ScriptCollisionShapeType.BOX)
+                    item["collision"] = collision_count()
+                item["material"] = asset.get_material(0).get_path_name()
+                if item["lods"] < 2 or not item["collision"] or not eal.save_loaded_asset(asset, False):
+                    raise RuntimeError("Static mesh preparation or save failed: " + str(item))
             result.append(item)
     out = {"imported": result, "destination": dest}
     if make_material and textures.get("basecolor"):
@@ -1060,6 +1151,9 @@ else:
         if textures.get("roughness"):
             rn = _tex(textures["roughness"], -420, 420, unreal.MaterialSamplerType.SAMPLERTYPE_MASKS)
             mel.connect_material_property(rn, "R", unreal.MaterialProperty.MP_ROUGHNESS)
+        if textures.get("metallic"):
+            mn = _tex(textures["metallic"], -420, 680, unreal.MaterialSamplerType.SAMPLERTYPE_MASKS)
+            mel.connect_material_property(mn, "R", unreal.MaterialProperty.MP_METALLIC)
         mel.recompile_material(mat)
         eal.save_asset(mpath, only_if_is_dirty=False)
         out["material"] = mpath
@@ -1068,7 +1162,7 @@ else:
 
 
 @licensing.requires_pro("UE content tools")
-def ue_import(args: dict) -> str:
+def ue_import(args: dict, *, expected_project="", native_source="", expected_file="") -> str:
     from ue_blueprint_tools import _run, _s
     raw = args.get("files") or args.get("file") or args.get("paths") or ""
     if isinstance(raw, (list, tuple)):
@@ -1084,7 +1178,15 @@ def ue_import(args: dict) -> str:
     if not files:
         return "❌ ue_import: give files (absolute paths of PNG/TGA/JPG/EXR, WAV/OGG, FBX/OBJ/GLB)"
     from resource_locks import truthy
-    return _run(IMPORT_SCRIPT, _transact=False, files_json=json.dumps(files), destination=_s(args, "destination"),
+    from ue_surface_bake import NATIVE_BAKE
+    import ue_versions
+    native = bool(expected_project and native_source and len(files)==1 and
+                  Path(files[0]).suffix.lower()==".glb" and
+                  Path(files[0]).with_suffix(".pxh")==Path(native_source) and
+                  Path(native_source).is_file() and not truthy(args.get("replace")))
+    script = (NATIVE_BAKE if native else "") + IMPORT_SCRIPT
+    return _run(script, pixie_native_source=str(native_source) if native else "",
+                pixie_native_versions=ue_versions.available_versions(), expected_project=expected_project, expected_file=expected_file, _transact=False, files_json=json.dumps(files), destination=_s(args, "destination"),
                 asset_name=_s(args, "asset_name"), replace=truthy(args.get("replace")),
                 make_material=truthy(args.get("make_material")), material_name=_s(args, "material_name"),
                 skeletal=truthy(args.get("skeletal")), combine=truthy(args.get("combine", True)))
@@ -1157,7 +1259,13 @@ def _guard(fn: Callable[[dict], str], label: str) -> Callable[[dict], str]:
     return run
 
 
+import local_materials
+import local_assets
+
 HANDLERS: dict[str, Callable[[dict], str]] = {
+    "local_asset_status": local_assets.status,
+    "generate_asset": _guard(local_assets.submit, "generate_asset"),
+    "generate_material": _guard(local_materials.submit, "generate_material"),
     "ue_import": _guard(ue_import, "ue_import"),
     "generate_texture": _guard(_tool_generate_texture, "generate_texture"),
     "generate_sound": _guard(_tool_generate_sound, "generate_sound"),
@@ -1178,6 +1286,14 @@ def _schemas() -> dict[str, tuple[str, dict, list[str]]]:
     imp = {"import_to": {"type": "string", "description": "Optional /Game folder: import the result into Unreal right "
                                                           "away (e.g. /Game/Pixie/Textures)."}}
     return {
+        **local_assets.schemas(),
+        **({"generate_material": (
+            "Queue a local procedural surface with base color, roughness and height-derived normal. "
+            "Use directly for supported surfaces, no delegation. Imports by default. Wait for job result.",
+            {"pattern": {"type": "string", "enum": list(PATTERNS)},
+             "color1": {"type": "string", "description": "Dark hex RGB"},
+             "color2": {"type": "string", "description": "Light hex RGB"},
+             "import_to_ue": {"type": "boolean"}}, ["pattern"])} if local_materials.enabled() else {}),
         "ue_import": (
             "Import files from disk into the Unreal project: textures (PNG/TGA/JPG/EXR/BMP), sounds (WAV/OGG/FLAC → "
             "SoundWave), meshes (FBX/OBJ/GLB/GLTF → StaticMesh; skeletal=true for a rigged FBX). Normal maps "
@@ -1271,7 +1387,7 @@ def build_declarations(types: Any) -> list:
 
     out = []
     for name, (desc, props, req) in _schemas().items():
-        if name not in VOICE_TOOLS:
+        if name not in VOICE_TOOLS and name not in ("generate_material", "generate_asset"):
             continue
         out.append(types.FunctionDeclaration(
             name=name, description=desc,
@@ -1287,6 +1403,36 @@ import_to=/Game/Pixie/Textures; maps=all for a full material). "звук мон�
 (barrel, chair, house, banana, car, animal) → `claude_delegate` (the second brain builds it, with or without Blender,
 imports it and puts it in the level where the user wants it). It runs ON THIS PC and uses the user's own installed Blender
 in the background: Blender need not be open, and without Blender it still makes simpler models with its own script.
+"""
+
+
+LOCAL_ROUTE = """
+For an existing matching project asset or material use it when appropriate. For a NEW static
+prop (including a multi-material cabinet), first call generate_asset. Never substitute Blender,
+scripted geometry, OBJ or primitives. Only use primitives when explicitly asked for a blockout
+or construction from cubes. Complete every authorized simple assembly step in this turn, check
+each result and continue with remaining parts without waiting for another utterance. Stop on
+interruption, ambiguity or error. For functional/rigged tasks use generate_asset for static parts.
+On local failure report the exact stage and ask before any alternative or paid call.
+"""
+
+
+def live_content_prompt():
+    if not local_assets.schemas():
+        return CONTENT_PROMPT
+    return LOCAL_ROUTE + CONTENT_PROMPT.split(" A 3D model")[0] + """
+LOCAL ASSETS override generic delegation rules. Call generate_asset directly for one static prop with
+automatic multiview texturing. If a photo is mentioned use reference=attached, or the exact filename if the
+user named Desktop or Downloads. Ask if ambiguous. Do not invent a reference or edit a photo unless requested.
+For ordinary materials first search for and reuse a suitable project material. For a unique texture, missing
+match or dissatisfaction, use generate_asset with surface_only for a FLUX tile (apply_to and slot for requested actor assignment only), never a random substitute. Preserve user style, dimensions, and relevant project
+context. For a finish change supply the previous geometry ID as reuse. Do not generate a replacement shape.
+Wait for the background result. Report placement only if confirmed. Never claim full PBR. Never auto-delegate a local failure or
+retry it with paid tools. Explain the cause and offer another method only if connected.
+For fire inside a lantern, walkable interiors, articulated parts, animation, skinning, or game logic,
+delegate the whole request with project, selection and existing asset context if a second brain is connected.
+Ask it to verify cavity and effect placement, use modular walls and test clearance, or rig separate parts as
+appropriate. Without a connected provider explain the limitation and offer a static alternative.
 """
 
 
@@ -1334,6 +1480,11 @@ def brain_prompt(ue_version: str = "", engine_dir: str = "") -> str:
                          "UMG, Niagara, Sequencer content with execute_unreal_python or C++ instead.")
     except Exception:
         pass
+    if local_assets.schemas():
+        lines=[line for line in lines if "A 3D object (" not in line]
+        lines.insert(0,LOCAL_ROUTE)
+        lines.append("Poll local_asset_status(job_id) until terminal before assembly. On failure stop. Reuse "
+                     "geometry ID for finish changes, verify clearance and collision before assembly.")
     return "\n".join(lines)
 
 

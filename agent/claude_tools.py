@@ -49,9 +49,11 @@ DELEGATE to the second brain as soon as the request is beyond that:
   you fixed the arguments from the error) or that your tools cannot do at all. The goal is that the user's request
   is done the FIRST time: do not try the same failing thing a third time and do not give up with "I can't".
 If the user explicitly asks for Claude, Codex/ChatGPT/OpenAI, Gemini CLI, OpenCode, OpenRouter or a specific model
-(e.g. DeepSeek), delegate with that `provider`. The second brain can also MAKE assets: 3D models (in Blender), custom textures, sounds and
-images — delegate "сделай модель бочки / набор текстур для замка / звуки для уровня" when it is more than one quick
-generate_texture / generate_sound call.
+(e.g. DeepSeek), delegate with that `provider`. For a newly requested static prop with generate_asset available,
+use generate_asset first even for multiple finishes or a complex silhouette. This exception takes precedence over
+all failure/delegation rules. On local failure stop, report it and obtain explicit permission for any alternative.
+For an explicit primitive assembly finish all its parts directly. Use a second brain for functional or rigged assets,
+instructing it to use generate_asset for static parts. For all other tasks:
 ANYTHING YOU CANNOT DO YOURSELF GOES TO THE SECOND BRAIN — in every area, Unreal, Windows, files, content, research on
 the PC: you have no tool for it, your tool cannot express it, it failed twice, or the user says the result is not right
 («не похоже», «не то», «опять не работает»). «Не могу», «не умею», «без модели не обойтись», «сделай вручную» are never
@@ -246,11 +248,18 @@ def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[]
         return ("❌ Give `task`: a complete brief in English (goal, exact files/assets, constraints, what done means). "
                 "The second brain cannot see this conversation.")
     provider = provider_for(args, config)
+    import pixie_files
+    attached = bool(pixie_files.active()[0])
+    if attached:
+        try:
+            task = pixie_files.handoff(provider, task)
+        except (ValueError, OSError) as exc:
+            return str(exc)
     check = openrouter_status_check if provider == "openrouter" else status_check
     started = start_task(provider, task, args, config=config, jobs=jobs, context=context, mcp=mcp,
                          runner=runner, status_check=check)
     note = ""
-    if isinstance(started, str) and check is None and "Could not start" not in started:
+    if isinstance(started, str) and not attached and check is None and "Could not start" not in started:
         other = _stand_in(provider, args, config)
         if other is not None:
             note = (f"({cli_brains.LABELS.get(provider, {'claude': 'Claude', 'openrouter': 'OpenRouter'}.get(provider, provider))}"
@@ -276,7 +285,7 @@ def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[]
         if job.state == "queued":
             wait = job.progress[-1] if job.progress else "another OpenRouter task is running"
             return (f"✅ Queued for OpenRouter ({model}) as background task #{job.id} \"{title}\" — it starts by itself "
-                    f"({wait}). Zone: {zone_text}.{limit} Tell the user briefly; do not wait or poll.")
+                    f"({wait}). Zone: {zone_text}.{limit} NOTHING is made yet. Tell the user briefly. Do not wait or poll.")
         return (f"✅ OpenRouter ({model}) started background task #{job.id} \"{title}\". Locked zone: {zone_text}.{limit} "
                 "Tell the user in one sentence that OpenRouter is working on it in the background and they can keep "
                 "working with you; you will announce the result. Do not wait or poll.")
@@ -285,7 +294,7 @@ def delegate(args: dict, *, config: dict, jobs: JobManager, context: Callable[[]
     if job.state == "queued":
         wait = job.progress[-1] if job.progress else f"another {label} task is running"
         return (f"✅ {note}Queued for {label} as background task #{job.id} \"{title}\" — it starts by itself ({wait}). "
-                f"Zone: {zone_text}.{billing} Tell the user briefly; do not wait or poll.")
+                f"Zone: {zone_text}.{billing} NOTHING is made yet. Tell the user briefly. Do not wait or poll.")
     return (f"✅ {note}{label} started background task #{job.id} \"{title}\". Locked zone: {zone_text}.{billing} "
             f"Tell the user in one sentence that {label} is working on it in the background and they can keep working "
             "with you; you will announce the result. NOTHING is made yet: do not say it is ready or added. Do not wait "

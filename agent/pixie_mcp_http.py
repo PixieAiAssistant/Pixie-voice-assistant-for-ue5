@@ -81,7 +81,11 @@ class McpServer:
         class Handler(_Handler):
             mcp = server
 
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class LocalServer(ThreadingHTTPServer):
+            # Windows defaults to five pending connections during bursts of tool calls.
+            request_queue_size = 32
+
+        self._httpd = LocalServer(("127.0.0.1", 0), Handler)
         self._httpd.daemon_threads = True
         self.port = self._httpd.server_address[1]
         threading.Thread(target=self._httpd.serve_forever, name="pixie-mcp", daemon=True).start()

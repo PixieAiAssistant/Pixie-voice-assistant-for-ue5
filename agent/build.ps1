@@ -1,76 +1,165 @@
-# 1. Remove old builds
-Remove-Item -Path "dist", "build", "*.spec" -Recurse -Force -ErrorAction SilentlyContinue
-
-# 2. Run PyInstaller with hidden imports and resources
-pyinstaller --noconfirm --onedir --windowed --name Pixie `
-  --icon=icon.ico `
-  --collect-all google.genai `
-  --collect-all customtkinter `
-  --collect-all cryptography `
-  --collect-all pyaudio `
-  --collect-data pyaudio `
-  --hidden-import=customtkinter `
-  --hidden-import=onboarding `
-  --hidden-import=app_shell `
-  --hidden-import=ui_theme `
-  --hidden-import=presets `
-  --hidden-import=config_loader `
-  --hidden-import=licensing `
-  --hidden-import=ue_tools `
-  --hidden-import=ue_blueprint_tools `
-  --hidden-import=ue_bp_templates `
-  --hidden-import=claude_agent `
-  --hidden-import=claude_setup `
-  --hidden-import=claude_tools `
-  --hidden-import=openrouter_agent `
-  --hidden-import=openrouter_setup `
-  --hidden-import=cli_setup `
-  --hidden-import=opencode_setup `
-  --hidden-import=job_manager `
-  --hidden-import=resource_locks `
-  --hidden-import=tool_router `
-  --hidden-import=pixie_mcp_http `
-  --hidden-import=content_tools `
-  --hidden-import=unreal_mcp `
-  --hidden-import=cli_brains `
-  --hidden-import=action_journal `
-  --hidden-import=ue_undo `
-  --hidden-import=ue_python_guard `
-  --hidden-import=ue_material_tools `
-  --hidden-import=ue_input_tools `
-  --hidden-import=gdd `
-  --hidden-import=win_apps `
-  --hidden-import=ue_versions `
-  --hidden-import=audio_control `
-  --hidden-import=hotkeys `
-  --hidden-import=control_pill `
-  --hidden-import=brain_console `
-  --hidden-import=ue_bridge `
-  --hidden-import=ue58_core `
-  --hidden-import=plugin_builder `
-  --hidden-import=ue_script_library `
-  --hidden-import=remote_execution `
-  --hidden-import=pyaudio `
-  --hidden-import=_portaudio `
-  --hidden-import=mss `
-  --hidden-import=pyperclip `
-  --hidden-import=PIL `
-  --hidden-import=PIL._imagingtk `
-  --hidden-import=pypdf `
-  --hidden-import=cryptography `
-  --hidden-import=google.genai `
-  --hidden-import=winreg `
-  --add-data "presets.py;." `
-  --add-data "icon.ico;." `
-  main.py
-
-# 3. Check the result
-$exePath = "dist\Pixie\Pixie.exe"
-if (Test-Path $exePath) {
-    Write-Host "========================================" -ForegroundColor Green
-    Write-Host "SUCCESS: Pixie.exe was built!" -ForegroundColor Green
-    Write-Host "Path: $exePath" -ForegroundColor Green
-    Write-Host "========================================" -ForegroundColor Green
-} else {
-    Write-Host "ERROR: Pixie.exe not found in dist/Pixie!" -ForegroundColor Red
+# Canonical Windows one-directory build for both local release and GitHub Actions.
+$ErrorActionPreference = 'Stop'
+Push-Location $PSScriptRoot
+try {
+    $buildArgs = @(
+        "--noconfirm", "--clean", "--onedir", "--windowed", "--name", "Pixie",
+        "--icon=icon.ico",
+        "--collect-all", "google.genai",
+        "--collect-all", "customtkinter",
+        "--collect-all", "cryptography",
+        "--collect-all", "pyaudio",
+        "--collect-data", "pyaudio",
+        "--hidden-import=PIL",
+        "--hidden-import=PIL._imagingtk",
+        "--hidden-import=_portaudio",
+        "--hidden-import=action_journal",
+        "--hidden-import=app_shell",
+        "--hidden-import=audio_control",
+        "--hidden-import=blender_runtime",
+        "--hidden-import=brain_console",
+        "--hidden-import=brain_settings",
+        "--hidden-import=claude_agent",
+        "--hidden-import=claude_setup",
+        "--hidden-import=claude_tools",
+        "--hidden-import=cli_brains",
+        "--hidden-import=cli_setup",
+        "--hidden-import=config_loader",
+        "--hidden-import=content_tools",
+        "--hidden-import=control_pill",
+        "--hidden-import=cryptography",
+        "--hidden-import=cursor_engine",
+        "--hidden-import=cursor_setup",
+        "--hidden-import=cursor_ui",
+        "--hidden-import=customtkinter",
+        "--hidden-import=gdd",
+        "--hidden-import=ghost_cursor",
+        "--hidden-import=google.genai",
+        "--hidden-import=hotkeys",
+        "--hidden-import=icon_detector",
+        "--hidden-import=job_manager",
+        "--hidden-import=licensing",
+        "--hidden-import=live_schema_refresh",
+        "--hidden-import=live_texture_route",
+        "--hidden-import=local_assets",
+        "--hidden-import=local_assets_ui",
+        "--hidden-import=local_materials",
+        "--hidden-import=ml_install",
+        "--hidden-import=mss",
+        "--hidden-import=onboarding",
+        "--hidden-import=opencode_setup",
+        "--hidden-import=openrouter_agent",
+        "--hidden-import=openrouter_setup",
+        "--hidden-import=pill_files",
+        "--hidden-import=pixie_chat",
+        "--hidden-import=pixie_files",
+        "--hidden-import=pixie_mcp_http",
+        "--hidden-import=plugin_builder",
+        "--hidden-import=presets",
+        "--hidden-import=promise_watch",
+        "--hidden-import=pyaudio",
+        "--hidden-import=pypdf",
+        "--hidden-import=pyperclip",
+        "--hidden-import=remote_execution",
+        "--hidden-import=resource_locks",
+        "--hidden-import=screen_privacy",
+        "--hidden-import=screen_targets",
+        "--hidden-import=tool_router",
+        "--hidden-import=turn_state",
+        "--hidden-import=ue58_core",
+        "--hidden-import=ue_blueprint_tools",
+        "--hidden-import=ue_bp_templates",
+        "--hidden-import=ue_bridge",
+        "--hidden-import=ue_input_tools",
+        "--hidden-import=ue_material_tools",
+        "--hidden-import=ue_python_guard",
+        "--hidden-import=ue_script_library",
+        "--hidden-import=ue_surface_bake",
+        "--hidden-import=ue_tools",
+        "--hidden-import=ue_undo",
+        "--hidden-import=ue_versions",
+        "--hidden-import=ui_theme",
+        "--hidden-import=unreal_mcp",
+        "--hidden-import=v3_install",
+        "--hidden-import=v3_tile",
+        "--hidden-import=voice_flow",
+        "--hidden-import=win_apps",
+        "--hidden-import=win_com",
+        "--hidden-import=win_display",
+        "--hidden-import=win_system",
+        "--hidden-import=winreg",
+        "--add-data", "bake_static.py;.",
+        "--add-data", "flux_worker.py;.",
+        "--add-data", "gameasset_worker.py;.",
+        "--add-data", "icon.ico;.",
+        "--add-data", "marigold_worker.py;.",
+        "--add-data", "ml_manifest.json;.",
+        "--add-data", "ml_runtime.json;.",
+        "--add-data", "multiview.py;.",
+        "--add-data", "prepare_static.py;.",
+        "--add-data", "presets.py;.",
+        "--add-data", "surface_reduce.py;.",
+        "--add-data", "third_party/local_licenses;third_party/local_licenses",
+        "--add-data", "third_party/meshoptimizer;third_party/meshoptimizer",
+        "--add-data", "third_party/v3_cover;third_party/v3_cover",
+        "--add-data", "triposg_worker.py;.",
+        "--add-data", "v3_albedo.py;.",
+        "--add-data", "v3_attention.py;.",
+        "--add-data", "v3_blender_uv.py;.",
+        "--add-data", "v3_common.py;.",
+        "--add-data", "v3_geometry.py;.",
+        "--add-data", "v3_material.py;.",
+        "--add-data", "v3_mesh.py;.",
+        "--add-data", "v3_reference.py;.",
+        "--add-data", "v3_tile.py;.",
+        "--add-data", "view_pipeline.py;.",
+        "--add-binary", "$env:SystemRoot\System32\msvcp140.dll;.",
+        "--add-binary", "$env:SystemRoot\System32\msvcp140_1.dll;.",
+        "--add-binary", "$env:SystemRoot\System32\vcruntime140_1.dll;.",
+        "main.py"
+    )
+    python -m PyInstaller @buildArgs
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed ($LASTEXITCODE)" }
+    $dist = Join-Path $PSScriptRoot "dist\Pixie"
+    $required = @(
+        "Pixie.exe",
+        "_internal\bake_static.py",
+        "_internal\flux_worker.py",
+        "_internal\gameasset_worker.py",
+        "_internal\icon.ico",
+        "_internal\marigold_worker.py",
+        "_internal\ml_manifest.json",
+        "_internal\ml_runtime.json",
+        "_internal\multiview.py",
+        "_internal\prepare_static.py",
+        "_internal\presets.py",
+        "_internal\surface_reduce.py",
+        "_internal\triposg_worker.py",
+        "_internal\v3_albedo.py",
+        "_internal\v3_attention.py",
+        "_internal\v3_blender_uv.py",
+        "_internal\v3_common.py",
+        "_internal\v3_geometry.py",
+        "_internal\v3_material.py",
+        "_internal\v3_mesh.py",
+        "_internal\v3_reference.py",
+        "_internal\v3_tile.py",
+        "_internal\view_pipeline.py",
+        "_internal\third_party\meshoptimizer\normopt.dll",
+        "_internal\third_party\meshoptimizer\LICENSE.txt",
+        "_internal\third_party\v3_cover\cover.dll",
+        "_internal\third_party\v3_cover\LICENSE-cover.txt",
+        "_internal\third_party\local_licenses\THIRD_PARTY_NOTICES.md",
+        "_internal\msvcp140.dll",
+        "_internal\msvcp140_1.dll",
+        "_internal\vcruntime140_1.dll"
+    )
+    foreach ($file in $required) {
+        if (!(Test-Path -LiteralPath (Join-Path $dist $file) -PathType Leaf)) {
+            throw "Missing release build file: $file"
+        }
+    }
+    Write-Host "Verified Pixie executable, optional-runtime workers, manifests, licenses and DLLs."
+} finally {
+    Pop-Location
 }

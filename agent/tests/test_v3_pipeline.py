@@ -1,0 +1,124 @@
+"""V3 production routing and CPU stage regression; never starts GPU models."""
+import json
+from pathlib import Path
+from unittest.mock import Mock,patch
+import pytest
+
+
+def test_v3_runtime_requires_managed_install(tmp_path):
+    import local_assets as la
+    with patch("v3_install.ready",return_value=False):
+        with pytest.raises(ValueError,match="complete local asset installation"):
+            la.v3_runtime(tmp_path,True)
+    with patch("v3_install.ready",return_value=True):
+        with pytest.raises(ValueError,match="Incomplete"):
+            la.v3_runtime(tmp_path,True)
+
+
+@pytest.mark.parametrize("tile",[False,True])
+@pytest.mark.parametrize("use_live",[False,True])
+def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live):
+    import sys
+    import local_assets as la
+    import content_tools as ct
+    python=Path(sys.executable)
+    root=tmp_path/"pack";root.mkdir()
+    (root/".pixie-local-v1").write_text("sg")
+    v3root=root/"v3"
+    v3python=v3root/"runtime/python.exe"
+    blend=tmp_path/"Blender"/"blender.exe"
+    calls=[]
+    class Proc:
+        returncode=0
+        def __init__(self,cmd,**kwargs):
+            calls.append(tuple(map(str,cmd)))
+            if "--output" in calls[-1]:
+                path=Path(calls[-1][calls[-1].index("--output")+1])
+                path.write_text(json.dumps({"route":"tile" if tile else "unique",
+                                            "material_brief":"uniform stone" if tile else None}))
+        def poll(self):return self.returncode
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+
+    with patch("licensing.is_pro_active",return_value=True), \
+         patch("local_materials.enabled",return_value=True), \
+         patch.object(la,"runtime",return_value=(python,root,root/"sd.exe")), \
+         patch.object(la,"v3_runtime",return_value=(v3root,v3python)), \
+         patch("blender_runtime.resolve_blender",return_value=blend), \
+         patch("v3_tile.resolve_tile_policy",return_value="dielectric"), \
+         patch("live_texture_route.BROKER.request",return_value=("one" if tile else "multiple") if use_live else None), \
+         patch.object(ct,"_project_dir",return_value=tmp_path), \
+         patch("ml_install.gpu_info",return_value=dict(free=10000,available=6000,commit_free=7500)), \
+         patch.object(la.subprocess,"Popen",Proc), \
+         patch.object(la.jobs,"attach_process",return_value=True), \
+         patch.object(la.jobs,"submit",return_value=Mock(id=42)) as submit:
+        result=la.submit(dict(prompt="test",surface="stone",import_to_ue=False))
+        assert "#42" in result
+        runner=submit.call_args.args[2]
+        import time
+        job=Mock(cancel_requested=False,created=time.time())
+        ok,summary=runner(job)
+        assert ok,summary
+        scripts=[next(Path(x).name for x in c if x.endswith(".py")) for c in calls]
+        assert "v3_geometry.py" in scripts and "v3_blender_uv.py" in scripts
+        assert "gameasset_worker.py" not in scripts
+        assert "prepare_static.py" not in scripts
+        assert ("v3_albedo.py" in scripts) != tile
+        assert scripts.count("v3_tile.py")==int(tile)+int(not use_live)
+        if "v3_tile.py" in scripts:
+            assert scripts.index("v3_reference.py")<scripts.index("v3_tile.py")
+        request=next((tmp_path/"Saved/PixieGenerated/LocalAssets").glob("*/request.json"))
+        assert json.loads(request.read_text())["pipeline"]=="v3-adaptive-v2"
+        assert json.loads((request.parent/"texture-route.json").read_text())["route"]==("tile" if tile else "unique")
+        if use_live:assert json.loads((request.parent/"texture-route.json").read_text())["source"]=="gemini_live"
+        gpu=next(c for c in calls if any(x.endswith("v3_geometry.py") for x in c))
+        assert Path(gpu[0])==v3python
+        blender=next(c for c in calls if any(x.endswith("v3_blender_uv.py") for x in c))
+        assert Path(blender[0])==blend and "--factory-startup" in blender
+
+
+def test_detached_shell_cleanup_only_removes_hidden():
+    pytest.importorskip("embreex")
+    pytest.importorskip("xatlas")
+    import trimesh
+    from v3_mesh import remove_hidden_shells
+    exterior=trimesh.creation.box(extents=[2,2,2])
+    hidden=trimesh.creation.box(extents=[.5,.5,.5])
+    separate=trimesh.creation.box(extents=[.3,.3,.3])
+    separate.apply_translation([3,0,0])
+    mesh=trimesh.util.concatenate([exterior,hidden,separate])
+    cleaned,stats=remove_hidden_shells(mesh)
+    assert len(cleaned.faces)==len(exterior.faces)+len(separate.faces)
+    assert stats["removed_components"]==1
+    assert stats["holdout_hits"]>0
+
+
+def test_old_installed_pack_never_silently_delegates():
+    import content_tools as ct
+    import local_assets as la
+    with patch("local_materials.enabled",return_value=True),patch.object(la,"runtime",return_value=None), \
+         patch("licensing.is_pro_active",return_value=True):
+        assert "generate_asset" in la.schemas()
+        assert "first call generate_asset" in ct.live_content_prompt()
+        with pytest.raises(ValueError,match="installation/update is incomplete"):
+            la.submit(dict(prompt="chair",surface="oak"))
+    with patch("local_materials.enabled",return_value=False):
+        assert "generate_asset" not in la.schemas()
+
+
+def test_reference_background_preserves_enclosed_white(tmp_path):
+    pytest.importorskip("scipy")
+    pytest.importorskip("psutil")
+    pytest.importorskip("PIL")
+    from PIL import Image,ImageDraw
+    from flux_worker import photo
+    source=tmp_path/"pale.png"
+    img=Image.new("RGB",(128,128),"white")
+    d=ImageDraw.Draw(img)
+    d.rectangle((24,24,103,103),outline=(150,150,150),width=4)
+    d.rectangle((28,28,99,99),fill=(255,255,255))
+    img.save(source)
+    photo(source,tmp_path/"cutout")
+    alpha=Image.open(tmp_path/"cutout/cut.png").getchannel("A")
+    assert alpha.getpixel((alpha.width//2,alpha.height//2))==255
+    assert alpha.getpixel((0,0))==0

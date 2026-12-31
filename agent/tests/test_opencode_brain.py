@@ -568,7 +568,7 @@ class OpencodeWiringTest(unittest.TestCase):
 
     def test_system_prompt_status_line_mentions_opencode(self):
         line = claude_tools.brain_status_line({"claude_enabled": False, "openrouter_enabled": False,
-                                               "opencode_enabled": False})
+                                               "opencode_enabled": False, "codex_enabled": False, "gemini_enabled": False})
         self.assertIn("OpenCode", line)
 
     def test_console_launch_keeps_the_cmd_script_quoting_intact(self):

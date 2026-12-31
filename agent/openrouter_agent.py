@@ -1375,6 +1375,9 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
         save_meta()
         return ok, text
 
+    failures={}
+    recent=[]
+    completed=[]
     while turns < max_turns:
         if cancel():
             return stop(False, "cancelled by the user")
@@ -1383,6 +1386,8 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
             return stop(False, f"OpenRouter did not finish in {int(timeout_min)} minutes and was stopped. "
                                f"Last step: {_last_step(job)}.")
         for text in _inbox(job):
+            recent.clear()
+            failures.clear()
             messages.append({"role": "user", "content": "Message from the user (typed in the Pixie console): " + text})
         compact_history(messages)
         turns += 1
@@ -1448,10 +1453,24 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
                    error=text.lstrip().startswith(("❌", "⛔")))
             messages.append({"role": "tool", "tool_call_id": call["id"], "name": name,
                              "content": text[:TOOL_RESULT_LIMIT]})
+            signature=(name,hash(call["function"]["arguments"]),hash(text))
+            recent=(recent+[signature])[-12:]
+            if any(len(recent)>=3*n and recent[-n:]==recent[-2*n:-n]==recent[-3*n:-2*n] for n in range(1,5)):
+                return stop(False,f"Stopped a repeated tool loop at {name}. Partial result only. "
+                            f"Recent replies: {', '.join(completed[-8:])}. Completion unverified.")
+            if text.lstrip().startswith(("❌","⛔","Error:")) or arg_error:
+                key=(name,call["function"]["arguments"])
+                failures[key]=failures.get(key,0)+1
+                if name.endswith("generate_asset") or failures[key]>=2:
+                    return stop(False,f"Stopped at {name}: {text[:250]}. Prior tool replies: {', '.join(completed[-8:]) or 'none'}. Completion unverified.")
+            else:
+                completed.append(name)
+                failures.clear()
             if cancel():
                 return stop(False, "cancelled by the user")
         if max_cost > 0 and total_cost >= max_cost:
             return stop(False, f"OpenRouter stopped the task: the per-task cost limit of ${max_cost:.2f} was reached "
                                f"after {turns} steps. Last step: {_last_step(job)}.")
     return stop(False, f"OpenRouter stopped after {max_turns} steps without a final answer. "
+                       f"Partial result only. Recent tool replies: {', '.join(completed[-8:]) or 'none'}. Completion unverified. "
                        f"Last step: {_last_step(job)}.")

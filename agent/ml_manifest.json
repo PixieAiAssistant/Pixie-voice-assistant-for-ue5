@@ -1,0 +1,275 @@
+{
+  "marigold-iid-appearance-v1-1": {
+    "repo": "prs-eth/marigold-iid-appearance-v1-1",
+    "revision": "e7280a0a0fc5a0df0b36050882b3d8b77da22fd9",
+    "license": "openrail++",
+    "files": {
+      "README.md": [
+        6128,
+        "9703ba1319aa9d01714cb979d38bccaea86c3eed"
+      ],
+      "model_index.json": [
+        970,
+        "3215db96d4d69e5da3b8e2318eebee416d9e1885"
+      ],
+      "scheduler/scheduler_config.json": [
+        533,
+        "ece79362969e0d8a9ded0333156ba96a0f7c2269"
+      ],
+      "text_encoder/config.json": [
+        633,
+        "9c60528fdcb99a7caf834426a94ea13c56cf422b"
+      ],
+      "text_encoder/model.fp16.safetensors": [
+        680820392,
+        "bc1827c465450322616f06dea41596eac7d493f4e95904dcb51f0fc745c4e13f"
+      ],
+      "tokenizer/merges.txt": [
+        524619,
+        "76e821f1b6f0a9709293c3b6b51ed90980b3166b"
+      ],
+      "tokenizer/special_tokens_map.json": [
+        460,
+        "ae0c5be6f35217e51c4c000fd325d8de0294e99c"
+      ],
+      "tokenizer/tokenizer_config.json": [
+        855,
+        "bd2abe19377557ff5771584921f9b65fa041fef0"
+      ],
+      "tokenizer/vocab.json": [
+        1059962,
+        "469be27c5c010538f845f518c4f5e8574c78f7c8"
+      ],
+      "unet/config.json": [
+        1814,
+        "25f47b6e26dbd48adc484bf24e6c8c1c562e6c00"
+      ],
+      "unet/diffusion_pytorch_model.fp16.safetensors": [
+        1731973872,
+        "6c7ab00d751edc8ac26a56d6d5bdcef600f2577b7ec708bea9cbac3fb12eda39"
+      ],
+      "vae/config.json": [
+        711,
+        "87cb39197e3d376a794a6b9ae898e39d21de4773"
+      ],
+      "vae/diffusion_pytorch_model.fp16.safetensors": [
+        167335342,
+        "3e4c08995484ee61270175e9e7a072b66a6e4eeb5f0c266667fe1f45b90daf9a"
+      ]
+    }
+  },
+  "FLUX.2-klein-base-4B": {
+    "repo": "black-forest-labs/FLUX.2-klein-base-4B",
+    "revision": "a3b4f4849157f664bdbc776fd7453c2783562f4d",
+    "license": "apache-2.0",
+    "files": {
+      "LICENSE.md": [
+        9584,
+        "0afa7632c1a195ea6627a3c53e6ebf18d1be3aa5"
+      ],
+      "flux-2-klein-base-4b.safetensors": [
+        7751105712,
+        "9c5fed22b76baea749d88fc2abe3ad53245e7b21a0d353a762665eea00043b92"
+      ]
+    }
+  },
+  "GameAsset-Tex-4B": {
+    "repo": "GameAsset-dev/GameAsset-Tex-4B",
+    "revision": "9aee3611cb70d55a79745618b7d938d7bd2a9a87",
+    "license": "apache-2.0",
+    "files": {
+      "LICENSE": [
+        9829,
+        "e3a614514bf75380723e82d6cc75fb9a48464ce6"
+      ],
+      "NOTICE": [
+        1308,
+        "3a9b31076211211e4fb5418e7e09e3a712c78d71"
+      ],
+      "comfyui/empty_pos_4b.pt": [
+        15747214,
+        "f3e8d48bd6c6c79b742a5a97c5736f0b6e20ab782d200de7f73cfcef59d40f36"
+      ],
+      "peft/adapter_config.json": [
+        2874,
+        "34250e5c84da7c240db1b36d6e10c1b4ea657e94"
+      ],
+      "peft/adapter_model.safetensors": [
+        1478514520,
+        "8286f154098f1d0cb1fda7c76c95fd6829e1dae3efe7e7bee1f4411832094581"
+      ],
+      "vae/gameasset_tex_4b_decoder.pt": [
+        99284635,
+        "b9a6e420cad87411d87920d4c6dca223f0ede854124f4d48aabfd0acdf7c43ec"
+      ]
+    }
+  },
+  "flux": {
+    "url": "https://huggingface.co/leejet/FLUX.2-klein-4B-GGUF/resolve/3b1f5a9dc3abb32238b053aeb3d823c30afdacbd/flux-2-klein-4b-Q4_0.gguf",
+    "license": "apache-2.0",
+    "files": {
+      "models/flux.gguf": [
+        2460378560,
+        "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4"
+      ]
+    }
+  },
+  "encoder": {
+    "url": "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/22c9fc8a8c7700b76a1789366280a6a5a1ad1120/Qwen3-4B-Q4_K_M.gguf",
+    "license": "apache-2.0",
+    "files": {
+      "models/encoder.gguf": [
+        2497281312,
+        "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a"
+      ]
+    }
+  },
+  "fullvae": {
+    "url": "https://huggingface.co/black-forest-labs/FLUX.2-small-decoder/resolve/a3efc24f613ef42d9428af62fdbd6f5fd8856c4a/full_encoder_small_decoder.safetensors",
+    "license": "apache-2.0",
+    "files": {
+      "models/fullvae.safetensors": [
+        249519092,
+        "ea4273f02d1fafbf8e1d1c2cf6018ed8748652eb0bf34f2dd91171f16f15ab62"
+      ]
+    }
+  },
+  "TripoSG": {
+    "repo": "VAST-AI/TripoSG",
+    "revision": "2c1c516d22d58db486a058d98d31bb6177344e06",
+    "license": "mit",
+    "files": {
+      "feature_extractor_dinov2/preprocessor_config.json": [
+        436,
+        "ff5b47c2edcd1d3556d63c01a65d93b58b9efce1"
+      ],
+      "image_encoder_dinov2/config.json": [
+        1104,
+        "c3f240c5cdb94dca9e2a4062ac0270bbe3d3c2e6"
+      ],
+      "image_encoder_dinov2/model.safetensors": [
+        1217522888,
+        "399fba97a95f22c36834418bc69373364a99af3a1153da1c0fb31db567c92e23"
+      ],
+      "model_index.json": [
+        525,
+        "0afa776ede6a8db5688a859f9d2d3e3bf7c0bb6c"
+      ],
+      "scheduler/scheduler_config.json": [
+        158,
+        "da0fa53502688a5768223aa7f446473365ca9b1d"
+      ],
+      "transformer/config.json": [
+        191,
+        "a21d98d45b148c4831a53e002a4be20744e82b37"
+      ],
+      "transformer/diffusion_pytorch_model.safetensors": [
+        5758280104,
+        "9192b5923f7b605b394192809aa2ceb73bf0f4009674d8e3b999b45bb97d4bf2"
+      ],
+      "vae/config.json": [
+        335,
+        "c5d72c0a6aecccd736df57dcecd42212ed35c449"
+      ],
+      "vae/diffusion_pytorch_model.safetensors": [
+        970685468,
+        "a2e667c24927a5a35e5f19fcb4c75890e9399aa966b6db8131d7df733a750c8b"
+      ]
+    }
+  },
+  "TripoSG-code": {
+    "source_base": "https://raw.githubusercontent.com/VAST-AI-Research/TripoSG/a2fce33522cebc080247ad35ab811aeeedc19581/",
+    "source_dir": "meshSG/TripoSG-a2fce33522cebc080247ad35ab811aeeedc19581",
+    "license": "MIT + Apache-2.0; approved source files only",
+    "files": {
+      "LICENSE": [
+        1125,
+        "0fc2acd0176b345d3da59f466861ad09b78698de4200739aeaa2ffc9ae7a6842"
+      ],
+      "NOTICE": [
+        1598,
+        "22cd4ef46801808450be6e52c4ad9a7629ac9e95f0626a24d496e4e1eb044b7d"
+      ],
+      "triposg/inference_utils.py": [
+        9347,
+        "ae2d7666cad979fc0673d755b3099a558bbfdafee1db504f9730c2b04d16972f"
+      ],
+      "triposg/models/attention_processor.py": [
+        10408,
+        "0c4eafb4584ce863834e63f4a05af935476b1a1b925c3ca1fb83a26cfb083ebb"
+      ],
+      "triposg/models/autoencoders/__init__.py": [
+        52,
+        "9b698430cfcbe6389bc751d743578a87579cc97c8ac4effd5e062726e8e45087"
+      ],
+      "triposg/models/autoencoders/autoencoder_kl_triposg.py": [
+        19120,
+        "4e1c1f4bd9477fd8ae6c9b0cfcd7f2404c37b53d2e9f98eb0082093d120af045"
+      ],
+      "triposg/models/autoencoders/vae.py": [
+        2359,
+        "309195e744d71b349e0fd450b17a065172daac693afa43e22865231b25590dab"
+      ],
+      "triposg/models/embeddings.py": [
+        3443,
+        "fd5ef3792bf1620b0f41a0001e229f39eb91f6d7ea3b4a25a828e5c9e004e343"
+      ],
+      "triposg/models/transformers/__init__.py": [
+        2332,
+        "0d6648bc1e3d115805f42ff5512b33f793429cc1c84155fb81af496b17de3b4c"
+      ],
+      "triposg/models/transformers/modeling_outputs.py": [
+        123,
+        "a73a4375f2341af4a3cbfddb67204bae81ebd53e6e8f4f951064879bbc68eee4"
+      ],
+      "triposg/models/transformers/triposg_transformer.py": [
+        28173,
+        "ddb495c3d89e222364e7c3a4b906847c9109067361b9ee7bdcdaf7923cf2810b"
+      ],
+      "triposg/pipelines/pipeline_triposg.py": [
+        12418,
+        "d2f978343716fdca98083808e95bf5844fdbcb6eb00702686e83c52150817ae4"
+      ],
+      "triposg/pipelines/pipeline_triposg_output.py": [
+        336,
+        "d734812a9a87e6901c29c20dbd07201c75666f0e33a39d4dcd0df5d8036f8d54"
+      ],
+      "triposg/pipelines/pipeline_utils.py": [
+        3288,
+        "855679afdf32b9ee03e225dca423b379be7b3786b9669df6a20ba0b79a240945"
+      ],
+      "triposg/schedulers/__init__.py": [
+        142,
+        "5559c9e43858b003dbfc86ac178ae0c84c2c2d834238c5af1f1843a2a64dbdcb"
+      ],
+      "triposg/schedulers/scheduling_rectified_flow.py": [
+        12255,
+        "6edaa6f5bccbf99d11c2e5ab81fbf9c319dd0dc2f3b89235d3fd43a606a401f7"
+      ],
+      "triposg/utils/typing.py": [
+        1840,
+        "1590ae0dbc24ca00af594899ce487aeb7df290017fdfd8e17d67086d1ca34625"
+      ]
+    }
+  },
+  "UltraTex": {
+    "url": "https://codeload.github.com/yiboz2001/UltraTex/zip/a726678f3f3631fe2c5e3d1fb4597114784c7a8b",
+    "license": "MIT",
+    "files": {
+      "ultratex-src.zip": [
+        37580163,
+        "30f9c1d309ab6859328680ff364722c6c9eac7ba6e94a1882635fb2abe9318fa"
+      ]
+    }
+  },
+  "sd-cli": {
+    "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1352-400a530/sd-master-400a530-bin-win-vulkan-x64.zip",
+    "license": "MIT + bundled notices",
+    "files": {
+      "sd.zip": [
+        23999917,
+        "8deed846e8ca3d3aff009f64bbde37b23719b9484e8fd091382640bfecce694a"
+      ]
+    }
+  }
+}

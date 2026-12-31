@@ -426,6 +426,21 @@ class RunTaskTest(unittest.TestCase):
     def job(self):
         return Job(7, "openrouter", "task", [])
 
+    def test_repeated_observations_end_with_partial_result(self):
+        http=FakeHttp(*(chat_reply(None,tool_calls=[tool_call("list_dir",{},str(i))]) for i in range(3)))
+        with mock.patch.object(orr,"_urlopen",http):
+            ok,text=orr.run_task(self.job(),"m/x","task",self.cfg,str(self.root),None)
+        self.assertFalse(ok)
+        self.assertIn("Partial result",text)
+
+    def test_local_failure_is_terminal(self):
+        http=FakeHttp(chat_reply(None,tool_calls=[tool_call("generate_asset",{"prompt":"cabinet"})]))
+        with mock.patch.object(orr,"_urlopen",http), mock.patch.object(orr.Toolbox,"call",return_value="❌ GameAsset-Tex exit 74") as call:
+            ok,text=orr.run_task(self.job(),self.cfg["openrouter_model"],"test",self.cfg,str(self.root),None)
+        self.assertFalse(ok)
+        self.assertIn("GameAsset-Tex",text)
+        call.assert_called_once()
+
     def test_tool_call_then_final_answer(self):
         http = FakeHttp(
             chat_reply(None, tool_calls=[tool_call("write_file", {"path": "Source/New.h", "content": "int x;"})],

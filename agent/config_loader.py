@@ -156,6 +156,9 @@ DEFAULTS: dict[str, Any] = {
     "vad_prefix_ms": 300,               # speech needed before the server commits the start of a turn
     "vad_end_sensitivity": "low",       # low = the server ends the user's speech less often
     "voice_hold_ms": 450,               # local hold of a reply while the microphone still hears the user
+    "local_materials": False,
+    "local_model_root": "",
+    "local_geometry_project": "",
     "cursor_control": False,            # Pixie's own cursor (cursor_engine.py); its files: cursor_setup.py
     # Screen vision (vision_stream.py): a steady stream — one frame of the primary screen every 3 seconds
     # (the Live API caps streamed video at 1 FPS). The model never aims by it: see cursor_engine.py.

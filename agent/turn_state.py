@@ -111,6 +111,11 @@ class ReplyTracker:
         with self._lock:
             self.turn_complete_at = self._clock() if now is None else float(now)
 
+    def activity_times(self) -> tuple[float,float]:
+        """Latest user/tool activity and the last completed model turn."""
+        with self._lock:
+            return max(self.voice_at,self.transcript_at,self.typed_at,self.last_tool_end),self.turn_complete_at
+
     # ------------------------------------------------------------------ decisions
     def new_request_since(self, moment: float, strict: bool = False, now: float | None = None) -> bool:
         """Did the user start a new request after `moment`?

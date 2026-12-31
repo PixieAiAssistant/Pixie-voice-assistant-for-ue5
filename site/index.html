@@ -39,7 +39,7 @@
   <div class="wrap">
     <div class="eyebrow rv"><span class="dot"></span>The all-in-one AI copilot for Unreal Engine 5</div>
     <h1 class="rv"><span class="rot" id="rot" aria-live="polite">Vibe-develop Unreal Engine with your voice.</span></h1>
-    <p class="lead rv" style="margin-left:auto;margin-right:auto">Voice, a real Unreal toolset, a heavy coding model and your whole PC, in one app. You talk. Pixie builds in the open editor, sends the hard C++ to a second brain herself, and makes every change one undo.</p>
+    <p class="lead rv" style="margin-left:auto;margin-right:auto">Pixie — Your AI operator for Unreal Engine. Control your editor with natural voice commands, delegate complex tasks to your preferred coding agent, and stay in your creative workflow.</p>
     <div class="cta rv">
       <a class="btn btn-light" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">Download for Windows</a>
       <a class="btn btn-ghost" href="#why">Why Pixie</a>
@@ -196,6 +196,24 @@
         </svg></div>
         <h3>Materials in one sentence <span class="tag pro">Pro</span></h3>
         <p>"Make it rusty metal." Material graphs, parameters and instances, applied to the right actor.</p>
+      </div>
+      <div class="tile" id="local-assets" style="grid-column:1/-1;scroll-margin-top:84px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:22px;align-items:center">
+          <figure style="margin:0;min-width:0">
+            <img loading="lazy" src="assets/local-gargoyle.png" width="1000" height="800" style="display:block;width:100%;height:auto;border-radius:12px;border:1px solid var(--line)" alt="A locally generated weathered limestone gargoyle shown in Unreal Engine 5.9">
+            <figcaption style="margin-top:8px;color:var(--dim);font-size:.78rem">Actual in-engine result from local generation in UE 5.9.</figcaption>
+          </figure>
+          <div style="min-width:0">
+            <h3 style="font-size:clamp(1rem,2vw,1.3rem);flex-wrap:wrap;margin-top:0">Local 3D assets by voice <span class="tag pro">Pro</span></h3>
+            <p style="margin-bottom:10px">&ldquo;Create a weathered stone gargoyle and place it in the level.&rdquo; Pixie generates the model and textures on your PC, simplifies the mesh, bakes surface detail into normals, and places the result in Unreal.</p>
+            <p style="margin-bottom:10px">A repeating material for uniform surfaces, unique texturing for distinct details. Pixie chooses automatically, with no second coding agent or separate generation API needed for static props.</p>
+            <figure style="margin:14px 0 0">
+              <img loading="lazy" src="assets/local-pump.png" width="1200" height="400" style="display:block;width:100%;height:auto;border-radius:10px" alt="Three offline views of a previously generated worn metal industrial pump">
+              <figcaption style="margin-top:6px;color:var(--dim);font-size:.76rem">Earlier local-generation example, three offline views.</figcaption>
+            </figure>
+          </div>
+        </div>
+        <p style="margin-top:16px">Enable the optional local model pack in Pixie. Compatible NVIDIA GPU: 12 GB+ VRAM recommended; 8 GB mode is experimental. Voice still uses Gemini Live. Quality and time vary with the object and hardware.</p>
       </div>
       <div class="tile">
         <div class="viz" aria-hidden="true"><svg class="sc" viewBox="0 0 240 92" data-still="1.2">
@@ -409,7 +427,7 @@
         <h3>Download Pixie</h3>
         <p>The free tier is included. Activate Pro any time with your licence key. You need your own Google Gemini API key: it is free, you do not pay for the API.</p>
         <a class="btn btn-light" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe" rel="noopener">Download for Windows</a>
-        <p class="meta">Pixie 2.2 · Windows 10/11 · ~30 MB installer · <a class="link" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest" target="_blank" rel="noopener">all builds</a></p>
+        <p class="meta">Pixie 2.3.0 · Windows 10/11 · optional model pack downloaded separately · <a class="link" href="https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest" target="_blank" rel="noopener">all builds</a></p>
         <p class="meta">"Windows protected your PC"? Pixie is not code-signed yet: click <b>More info → Run anyway</b>. "Error 4551" is Smart App Control: see the <a class="link" href="#faq">FAQ</a>.</p>
       </div>
       <div class="box" id="lost-key">

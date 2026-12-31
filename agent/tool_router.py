@@ -29,6 +29,7 @@ PIXIE = "pixie"
 PIXIE_BUSY = "pixie:active"   # prefix of the transient lock owners while Pixie's modifying calls run
 # Tools (Blender, long imports…) can read this inside a worker thread to stop at once when the background task
 # that called them was cancelled; Pixie's own calls and unit tests get None.
+current_owner = contextvars.ContextVar("tool_owner", default=PIXIE)
 current_cancel: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar(
     "pixie_tool_cancel", default=None)
 
@@ -279,6 +280,7 @@ class ToolRouter:
             label = _AGENT_LABELS.get(owner.split(":", 1)[0], "Background")
             title = f"{label} task #{owner.split(':', 1)[-1]}: {name}"
         token = self.undo_title.set(title) if self.undo_title is not None else None
+        owner_token = current_owner.set(owner)
         cancel_token = current_cancel.set(
             (lambda: self._owner_cancelled(owner)) if owner != PIXIE else None)
         # A worker thread cannot be cancelled: it releases Pixie's transient lock itself when the edit really ends,
@@ -290,6 +292,7 @@ class ToolRouter:
             result = f"❌ {name}: Pixie internal error: {exc}"
         finally:
             try:
+                current_owner.reset(owner_token)
                 current_cancel.reset(cancel_token)
             except ValueError:
                 pass

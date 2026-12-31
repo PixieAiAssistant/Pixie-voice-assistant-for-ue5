@@ -380,6 +380,51 @@ with mock.patch.object(main.ROUTER, "dispatch", screen):
     asyncio.run(main._answer_tools(Session(), types.SimpleNamespace(function_calls=batch), mock.Mock()))
 report["batch"] = [ran, [r.id for r in sent if "NOT STARTED" in r.response["output"]], len(sent)]
 report["busy"] = main._PLAYBACK_STATE.get("tool_busy")
+class LiveFixture(Session):
+    async def send_client_content(self,turns,turn_complete):
+        assert turn_complete and turns.parts[0].text
+        nudges.append(turns.parts[0].text)
+
+async def assembly(request):
+    main.PROMISE_WATCH.user_spoke(request,typed=True)
+    async def spawn(name,args):
+        assert name=="ue_spawn_actor"
+        steps.append(args["label"])
+        return "✅ "+args["label"]
+    def batch(parts):
+        return types.SimpleNamespace(function_calls=[
+            types.SimpleNamespace(name="ue_spawn_actor",id=str(i),args=dict(
+                class_path="cube",label=parts_list[i],remaining_parts=5-i)) for i in parts])
+    parts_list=["back","left","right","floor","top","shelf"]
+    session=LiveFixture()
+    with mock.patch.object(main.ROUTER,"dispatch",spawn):
+        await main._answer_tools(session,batch([0]),mock.Mock())
+        before=main.PROMISE_WATCH.request_id
+        q=asyncio.Queue()
+        q.put_nowait(b"stale")
+        main._drop_interrupted_audio(q)
+        assert q.empty() and main.PROMISE_WATCH.request_id==before
+        main.PROMISE_WATCH.pixie_said("Back panel placed.")
+        follow=main.PROMISE_WATCH.turn_complete()
+        assert follow
+        await main._continue_live(session,main.PROMISE_WATCH.request_id,follow)
+        assert nudges and "back" in nudges[-1]
+        await main._answer_tools(session,batch(range(1,6)),mock.Mock())
+        assert not main.PROMISE_WATCH.turn_complete()
+        assert [r.id for r in sent]==list("012345")
+        assert steps==parts_list
+        main.PROMISE_WATCH.user_spoke(request,typed=True)
+        stale=main._answer_tools(session,batch([0,1]),mock.Mock())
+        old=main.PROMISE_WATCH.request_id
+        main.PROMISE_WATCH.interrupt()
+        await stale
+        await main._continue_live(session,old,follow)
+        assert steps==parts_list and len(nudges)==1
+        assert all("NOT STARTED" in r.response["output"] for r in sent[-2:])
+for request in ("Собери шкаф из кубов","Build a cabinet from cubes"):
+    steps,nudges=[],[]
+    sent.clear()
+    asyncio.run(assembly(request))
 print("@@CHAIN@@" + json.dumps(report), flush=True)
 import os
 os._exit(0)

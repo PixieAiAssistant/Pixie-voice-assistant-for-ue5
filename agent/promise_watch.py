@@ -109,6 +109,7 @@ class PromiseWatch:
     def __init__(self, clock=time.monotonic) -> None:
         self._lock = threading.Lock()
         self._clock = clock
+        self.request_id=0
         self._words: deque = deque(maxlen=6)      # [time, phrase] of the user, newest last
         self._phrase_open = False                 # transcription comes in chunks: the phrase is still being said
         self._complaints: list[float] = []        # when the user rejected a result, since the last delegation
@@ -121,6 +122,10 @@ class PromiseWatch:
         self._said: list[str] = []
         self._tools = 0
         self._nudged = False
+        self._local = False
+        self._assembly = False
+        self._continuations = 0
+        self._last_done = 0
         self._cursor = False                      # the cursor worked in this request
         self._done = 0                            # actions that worked in this request
         self._facts: list[str] = []               # the same in words
@@ -131,10 +136,13 @@ class PromiseWatch:
         with self._lock:
             now = self._clock()
             if typed or not self._phrase_open:
+                self.request_id+=1
                 self._rejected = ""
                 self._delegated = self._refused = self._hinted = False
                 self._fails = {}
                 self._cursor, self._done, self._waiting, self._facts = False, 0, False, []
+                self._local = self._assembly = False
+                self._continuations = self._last_done = 0
                 self._words.append([now, ""])
                 self._phrase_open = not typed
             self._words[-1][1] += str(text or "")
@@ -150,15 +158,33 @@ class PromiseWatch:
         with self._lock:
             self._said.clear()
             self._nudged = True
+            self._assembly=False
+
+    def blocked(self,name):
+        with self._lock:
+            return self._local and name in (
+                DELEGATE,"blender","generate_image","execute_unreal_python","generate_asset",
+                "ue_spawn_actor","run_command","execute_command")
+
+    def interrupt(self):
+        with self._lock:
+            self.request_id+=1
+            self._assembly=False
+            self._refused=True
+            self._nudged=True
 
     def tool_called(self) -> None:
         with self._lock:
             self._tools += 1
 
-    def tool_result(self, name: str, result: str) -> str:
+    def tool_result(self, name: str, result: str, remaining=None) -> str:
         """Text to append to this tool result when it shows Pixie is stuck ('' otherwise)."""
         with self._lock:
             text = str(result or "")
+            if name=="generate_asset":
+                self._local=True
+                self._assembly=False
+                return " [Local generation only. Report errors, do not delegate or switch methods without permission.]"
             if name == DELEGATE:
                 if text.lstrip().startswith("✅"):
                     self._delegated = True
@@ -166,6 +192,10 @@ class PromiseWatch:
                 return ""
             failed = _is_failure(text) or text.startswith("Unknown tool")
             self._waiting = text.lstrip().startswith("⛔") or "controls fit «" in text
+            if failed or self._waiting:
+                self._assembly=False
+            elif name=="ue_spawn_actor" and not self._fails:
+                self._assembly=(remaining>0 if type(remaining) is int else bool(re.search(r"из\s+куб\w*|(?:from|using|of|with)\s+(?:the\s+)?cubes|blockout",self._quote(),re.I)))
             if name == CURSOR:
                 self._cursor = True
                 chain = _CHAIN.search(text)
@@ -226,12 +256,31 @@ class PromiseWatch:
             with self._lock:
                 self._said.append(text)
 
+    def assembly_pending(self) -> bool:
+        """Prefer deferral if an authorized multi-step reply may continue."""
+        with self._lock:
+            return self._phrase_open or (self._assembly and not self._refused and not self._delegated and not self._waiting)
+
     def turn_complete(self) -> str | None:
         """The nudge to send now, or None. The text of this model turn is consumed either way."""
         with self._lock:
             said = " ".join("".join(self._said).split())
             self._said.clear()
             self._phrase_open = False
+            if self._local or self._refused:
+                return None
+            if (self._assembly and not self._refused and not self._delegated and not self._waiting
+                    and self._done>self._last_done and self._continuations<8 and "?" not in said):
+                self._last_done=self._done
+                self._continuations+=1
+                return ("Check the original authorized assembly against confirmed parts. If complete, report and stop. "
+                        "Otherwise finish all missing parts now. Never repeat or delegate. Stop for ambiguity or error. "
+                        +self._quote()+" Confirmed: "+" | ".join(self._facts[-10:]))
+            # This turn ended without an assembly continuation: no new parts,
+            # cap reached, a question/refusal, or an already completed assembly.
+            # Do not keep an idle refresh veto latched. New successful spawn
+            # results can still arm the next authorized assembly continuation.
+            self._assembly = False
             if self._nudged or not said:
                 return None
             tail = said[-220:]

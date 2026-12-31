@@ -1,13 +1,17 @@
+> [!IMPORTANT]
+> **🎁 Giveaway: 1,000 free one-month Pixie Pro subscriptions**
+>
+> No card, no automatic renewal. One gift per person and per PC, while supplies last. Promo code: **CREATOR** (prefilled in the link below).
+>
+> **[Claim your free month of Pixie Pro →](https://pixie-ai.pro/promo?code=CREATOR)**
+
 <div align="center">
 
 <img src="site/assets/pixie-ai-icon.png" width="110" alt="Pixie" />
 
-# Pixie: voice assistant for Unreal Engine 5
+# Pixie — Your AI operator for Unreal Engine
 
-### Talk to Unreal. It gets built.
-
-Levels, Blueprints and materials by voice, right inside the editor.<br>
-**Every change is one Ctrl+Z.**
+Control your editor with natural voice commands, delegate complex tasks to your preferred coding agent, and stay in your creative workflow.
 
 [**⬇ Download for Windows**](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases/latest/download/PixieSetup.exe) · [Website](https://pixie-ai.pro) · [Free and Pro](#free-and-pro) · [Changelog](CHANGELOG.md)
 
@@ -26,6 +30,20 @@ Levels, Blueprints and materials by voice, right inside the editor.<br>
 
 <img src="docs/images/1-level.png" alt="Eight crates in a circle from one sentence" />
 
+**From a voice request to a 3D prop**
+
+"Create a weathered stone gargoyle and place it in the level." Pixie generates a model and its textures on your PC, simplifies the geometry, bakes surface detail into normal maps, and imports and places the finished static mesh in Unreal. Simple, uniform surfaces can use a repeating material; objects with distinct details use unique texturing. Pixie chooses the appropriate route automatically.
+
+<img src="site/assets/local-gargoyle.png" width="720" alt="Locally generated limestone gargoyle in the Unreal Engine 5.9 preview" />
+
+<sub>Actual in-engine result from local generation. No manually modeled replacement.</sub>
+
+<img src="site/assets/local-pump.png" width="720" alt="Three offline views of a locally generated pump with worn metal surfaces" />
+
+<sub>Earlier local-generation example: three offline views of the same generated pump mesh.</sub>
+
+Enable **Local asset generation** in Pixie to download its optional model pack. A compatible NVIDIA GPU with 12 GB or more VRAM is recommended; the 8 GB mode is experimental. Static asset generation runs locally without a separate paid generation API or coding agent; voice coordination still uses Gemini Live. Results and generation time vary by object and hardware. Generation demonstrated in Unreal Engine 5.9.
+
 <img src="docs/images/2-blueprint.png" alt="A Blueprint graph with fall damage made by voice" />
 
 <img src="docs/images/3-tower.png" alt="A stone watchtower built by the second brain" />
@@ -39,6 +57,7 @@ Levels, Blueprints and materials by voice, right inside the editor.<br>
 | 🎮 **Levels** | Spawns, moves, copies and deletes actors, lights, cameras and components. Saves, plays, takes screenshots. |
 | 🧩 **Blueprints** | Adds and wires nodes, variables and functions, compiles, reads the errors. |
 | 🎨 **Materials and input** | Material graphs and instances, Input Actions, key bindings. |
+| 🧱 **Local 3D assets** | Creates static props and textures on your PC, optimizes the mesh with baked surface detail, then imports and places it in Unreal. Optional model pack. |
 | 🪨 **Free game assets** | Seamless textures with normal and roughness maps, game sounds, models from your own Blender. |
 | 🤝 **Second brain** | Hands C++, refactoring and big tasks to Claude Code, Codex, Gemini CLI, OpenCode or OpenRouter, on your own account. |
 | 🖱 **The rest of Windows** | A cursor of her own: clicks, types, scrolls, drags files. Opens programs and sites. |
@@ -64,6 +83,7 @@ Pixie puts her plugin into the project herself, nothing to compile. If the edito
 > "Make the door open when the player presses E."<br>
 > "Add fall damage: from five meters up, one HP per meter."<br>
 > "Make a mossy stone texture and put it on the floor."<br>
+> "Create a weathered stone gargoyle and place it in the level."<br>
 > "Ask Claude to write a C++ health component."<br>
 > "Undo that."
 

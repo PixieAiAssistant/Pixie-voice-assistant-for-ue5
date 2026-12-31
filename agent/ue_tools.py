@@ -1358,7 +1358,14 @@ def _run(script: str, **kwargs) -> str:
 
 @licensing.requires_pro("UE tools")
 def ue_get_project_context() -> str:
-    return _run(GET_PROJECT_CONTEXT_SCRIPT)
+    reply=_run(GET_PROJECT_CONTEXT_SCRIPT)
+    if reply.startswith("✅") and "{" in reply:
+        from ue_bridge import follow_editor
+        try:
+            follow_editor(json.loads(reply[reply.index("{"):reply.rindex("}")+1]))
+        except (ValueError,OSError) as exc:
+            return f"❌ {exc}"
+    return reply
 
 
 @licensing.requires_pro("UE asset tools")

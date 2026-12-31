@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "2.2.2"
+APP_VERSION = "2.3.0"
 
 
 # =========================================================================
@@ -679,6 +679,7 @@ def _note_transcripts(content, log: "_TranscriptLog") -> None:
     try:
         heard = getattr(content, "input_transcription", None)
         if heard is not None and getattr(heard, "text", None):
+            pixie_files.begin(heard.text, voice=True)
             REPLY.transcript(heard.text)
             PROMISE_WATCH.user_spoke(heard.text)
             CURSOR.new_request(heard.text)
@@ -1310,6 +1311,8 @@ import ue_material_tools
 import ue_input_tools
 import ue_project_tools
 import content_tools
+import live_schema_refresh
+import live_texture_route
 import unreal_mcp
 import ue_versions
 import ue_undo
@@ -1324,6 +1327,7 @@ from action_journal import journal
 from ue_bridge import UNDO_TITLE
 import audio_control
 import pixie_chat
+import pixie_files
 from ue_script_library import (
     build_index,
     build_index_in_background,
@@ -2261,6 +2265,7 @@ tools_list = [
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
+                    "remaining_parts":types.Schema(type="INTEGER",description="For an authorized assembly, number of planned components still missing AFTER this spawn. Set zero for the last."),
                     "class_path": types.Schema(type="STRING", description="PointLight | /Game/.../BP_Name | /Game/.../SM_Mesh | cube/sphere/cylinder/cone/plane"),
                     "location": types.Schema(type="STRING", description="[x,y,z]"),
                     "rotation": types.Schema(type="STRING", description="[pitch,yaw,roll]"),
@@ -2723,9 +2728,15 @@ MCP_TOOLS = [
 ] + [unreal_mcp.MCP_TOOL]
 
 
+def _current_mcp_tools():
+    local={"generate_asset","generate_material","local_asset_status"}
+    return ([t for t in MCP_TOOLS if t["name"] not in local]+
+            [t for t in content_tools.mcp_tools() if t["name"] in local])
+
+
 def _on_job_event(job) -> None:
     """Background task status on the panel island."""
-    label = HEAVY_JOB_LABELS.get(job.kind)
+    label = HEAVY_JOB_LABELS.get(job.kind) or {"material": "Material", "local_asset": "Local asset"}.get(job.kind)
     if not label:
         return
     if job.state == "running" and not job.meta.get("_shown_start"):
@@ -2746,6 +2757,8 @@ async def background_notifier(session, stop_event):
     try:
         while not stop_event.is_set():
             await asyncio.sleep(0.5)
+            if stop_event.is_set():
+                break
             busy = (_PLAYBACK_STATE.get("tool_busy") or _PLAYBACK_STATE["generating"]
                     or time.monotonic() < _PLAYBACK_STATE["speaking_until"] + 1.2)
             if busy:
@@ -2757,6 +2770,7 @@ async def background_notifier(session, stop_event):
                     "two short spoken sentences — what changed and what they should do next. Do not call tools for it.]")
             try:
                 PROMISE_WATCH.system_turn()
+                _PLAYBACK_STATE["system_input_at"]=time.monotonic()
                 await session.send_client_content(
                     turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
                 print(f"\n[Background]: {items[0][:200]}")
@@ -2776,20 +2790,33 @@ async def typed_chat_sender(session, stop_event):
     try:
         while not stop_event.is_set():
             await asyncio.sleep(0.15)
+            if stop_event.is_set():
+                break
             items = pixie_chat.take_outgoing()
             for i, text in enumerate(items):
+                if stop_event.is_set():
+                    pixie_chat.requeue(items[i:])
+                    break
+                bound, previous = pixie_files.snapshot()
+                if previous and (bound or getattr(text, "files", ())):
+                    pixie_chat.requeue(items[i:])
+                    await asyncio.sleep(.1)
+                    break
                 try:
                     REPLY.typed()               # a typed message is a new request (undo group, action guard)
                     PROMISE_WATCH.user_spoke(text, typed=True)
                     CURSOR.new_request(text)
+                    pixie_files.begin(text)
+                    note = f" [Local attachments: {len(text.files)}. Use reference=attached for a photo.]" if getattr(text,"files",()) else ""
                     await session.send_client_content(
-                        turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
+                        turns=types.Content(role="user", parts=[types.Part(text=str(text)+note)]), turn_complete=True)
                     logger.info("Typed chat message sent: %s", text[:300])
                     try:
                         pixie_memory.record("user", text)
                     except Exception:
                         pass
                 except Exception as exc:
+                    pixie_files.end()
                     pixie_chat.requeue(items[i:])
                     logger.warning("Could not send a typed chat message: %s", exc)
                     await asyncio.sleep(1.0)
@@ -2915,7 +2942,7 @@ def _build_system_instruction() -> str:
         "Your tools are your interface to the PC. Combine them to solve any task.\n"
         "- KNOW YOUR LIMITS (Windows work too): simple requests you do yourself with one or a few tool calls. When a "
         "Windows task is beyond that — programming or PowerShell scripts, installing or configuring software, system "
-        "settings, many files at once, long multi-step operations, or a request that already failed twice — hand it "
+        "settings, many files at once, long multi-step operations, or a Windows task that failed twice (never local generation) — hand it "
         "to the second brain with `claude_delegate` (kind=windows or kind=system, files = the exact Windows paths it "
         "may change, or leave files empty for a system-wide task). The second brain works across the WHOLE Windows "
         "PC like a desktop IDE agent: files everywhere, cmd/PowerShell, installed programs, windows, processes and "
@@ -2988,14 +3015,8 @@ def _build_system_instruction() -> str:
         "     unknown node, 'Nothing changed'), the material still has NO colour: do NOT call it ready — rebuild `ops` as one\n"
         "     compact JSON array with double quotes ([{\"op\":\"add_node\",\"kind\":\"VectorParameter\",...},{\"op\":\"connect\",...}])\n"
         "     and run it again, or tell the user the material is empty. ue_material_read showing node_count: 0 = empty.\n"
-        "   - If an asset does not exist (no tree/lamp model, no green material in the project) — do NOT refuse the wish: build\n"
-        "     it from the basic shapes (cube, cylinder, sphere, cone, plane) or create the material yourself\n"
-        "     (ue_material_create + ue_material_edit) unless the user asked for a specific asset.\n"
-        "   - IT MUST BE RECOGNISABLE: one cylinder is not a banana. A thing with its own shape (food, animal, person, car,\n"
-        "     plant, tool) is either several parts that together look like it (a banana 'из простых фигур' = 4-6 short\n"
-        "     cylinders along an arc + dark tips), or, when you cannot build that in a few calls or the user wants a real\n"
-        "     model, `claude_delegate` at once. Never call a bare cube/cylinder/sphere 'готовый банан', and when the user\n"
-        "     says 'не похоже', do not resize or recolour the same primitive: delegate.\n"
+        "   - New 3D assets follow the content rules below. A multi-material static prop is still one prop.\n"
+        "     A cube assembly must be recognisable. Build all requested parts and verify before reporting success.\n"
         "   - A LIST IS NOT A CHECK: to say 'ничего не висит и не провалилось' call ue_get_actor_info for the actors you\n"
         "     built and read bottom_z / gap_to_surface / floating_above_surface / sunk_into_surface — ue_list_actors alone\n"
         "     proves nothing (do not report a geometry check you did not run).\n"
@@ -3060,8 +3081,7 @@ def _build_system_instruction() -> str:
         "     animation for a swing): name what exists and what does not. To remove an Input Action you added to a graph,\n"
         "     remove its node first (ue_delete_asset refuses an asset a Blueprint uses).\n"
         "   - TIME AND DATE are never guessed: call current_time and say its answer.\n"
-        "   - MISSING THING THE USER NAMED (a sphere, a room, a door): do not refuse — create it from basic shapes\n"
-        "     (ue_spawn_actor sphere/cube/...) and continue the wish; if basic shapes cannot look like it → `claude_delegate`.\n"
+        "   - MISSING THING THE USER NAMED: do NOT refuse the wish just because a matching project asset is missing. Follow the content rules for creating it. Use cubes only for explicit primitive or blockout requests.\n"
         "   - A STRUCTURE NEEDS REAL SIZE: one default 100 cm cube is not a bridge, corridor or road — scale it\n"
         "     (ue_set_property RelativeScale3D) or place several parts, and read the echoed scale / bottom_z.\n"
         "   - A TRUNCATED LIST IS NOT THE WHOLE LEVEL: when ue_list_actors says 'only the first 40 are listed', call it\n"
@@ -3152,7 +3172,7 @@ def _build_system_instruction() -> str:
         f"{ue_material_tools.MATERIAL_PROMPT}\n"
         f"{ue_input_tools.INPUT_PROMPT}\n"
         f"{ue_project_tools.PROJECT_TOOLS_PROMPT}\n"
-        f"{content_tools.CONTENT_PROMPT}\n"
+        f"{content_tools.live_content_prompt()}\n"
         "↩️ UNDO: every change you make in Unreal is ONE undo step named 'Pixie #N' (the user also sees it on the Pixie panel).\n"
         "'отмени', 'верни как было', 'undo that' → `ue_undo` action=undo (reverts your whole last command); 'верни обратно' / 'redo' → action=redo.\n"
         "'отмени ещё раз' after an undo is a NEW step back: call ue_undo again. 'отмени два/три последних' → ONE call with steps=2/3.\n"
@@ -3221,6 +3241,7 @@ def _build_system_instruction() -> str:
     )
 
 
+_initial_content_prompt=content_tools.live_content_prompt()
 SYSTEM_INSTRUCTION = _build_system_instruction()
 
 # Stop word: the user can cut off a reply by voice (see barge-in in audio_input_loop).
@@ -3330,6 +3351,8 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
                     if not stop_event.is_set():
                         await asyncio.sleep(0.1)
                     continue
+                if stop_event.is_set():
+                    break
                 downsampled_data = b''.join([data[i:i+2] for i in range(0, len(data), 6)])
                 now = time.monotonic()
                 if not audio_control.listening():
@@ -3371,6 +3394,7 @@ async def audio_input_loop(session, p_audio, stop_event, device_index=None):
 
                     if loud_run >= BARGE_HOLD_SECONDS:
                         # The user interrupts: mute Pixie and give the model their voice.
+                        PROMISE_WATCH.interrupt()
                         logger.info("Barge-in: rms=%.0f floor=%.0f, interrupting the reply", rms, echo_floor)
                         print("\n[System]: Interrupting the reply, listening.")
                         voice_prev = True
@@ -3507,7 +3531,19 @@ async def audio_playback_worker(queue, output_stream, stop_event):
             except asyncio.TimeoutError: continue
     except asyncio.CancelledError: pass
 
-async def _answer_tools(session, tool_call, transcript_log) -> None:
+def _answer_tools(session, tool_call, transcript_log):
+    # Capture once before scheduling, even if a later transcript interrupts this turn.
+    return _dispatch_live_tools(session, tool_call, transcript_log, pixie_files.snapshot(), PROMISE_WATCH.request_id)
+
+
+async def _continue_live(session,request_id,nudge):
+    if request_id==PROMISE_WATCH.request_id:
+        _PLAYBACK_STATE["system_input_at"]=time.monotonic()
+        await session.send_client_content(
+            turns=types.Content(role="user",parts=[types.Part(text=nudge)]),turn_complete=True)
+
+
+async def _dispatch_live_tools(session, tool_call, transcript_log, attachments, request_id) -> None:
     """Runs the called tools and sends their results back as one message."""
     PROMISE_WATCH.tool_called()
     # IMPORTANT (fix for the endless tool_call loop):
@@ -3537,6 +3573,10 @@ async def _answer_tools(session, tool_call, transcript_log) -> None:
         logger.info("Tool call received: id=%s name=%s args=%s", call.id, call.name,
                     _loggable(call.name, call.args))
         print(f"\n[Tool]: {call.name}")
+        if request_id!=PROMISE_WATCH.request_id or (blocked_by and blocked_by.startswith("ue_") and call.name.startswith("ue_")):
+            function_responses_batch.append(types.FunctionResponse(id=call.id,name=call.name,
+                response={"output":"⛔ NOT STARTED: request interrupted or assembly step failed."}))
+            continue
         if blocked_by and call.name in turn_state.SCREEN_STEPS:
             result = turn_state.NOT_STARTED.format(name=blocked_by)
             logger.info("Tool %s result: %s", call.name, result)
@@ -3545,6 +3585,8 @@ async def _answer_tools(session, tool_call, transcript_log) -> None:
         # One router for every tool: duplicate protection, resource locks (Claude's zone),
         # the action journal / undo title and outside notes (see tool_router.py).
         _PLAYBACK_STATE["tool_busy"] = _PLAYBACK_STATE.get("tool_busy", 0) + 1
+        if call.name=="local_asset_status":
+            _PLAYBACK_STATE["asset_status_busy"] = _PLAYBACK_STATE.get("asset_status_busy",0)+1
         transcript_log.flush()
         if REPLY.new_request_since(REPLY.last_tool_end, strict=True):
             # «ещё одну» right after the first: the same call again is a new action, not a re-send.
@@ -3553,9 +3595,20 @@ async def _answer_tools(session, tool_call, transcript_log) -> None:
             # The user asked something new since the last call: a new group for "undo the last".
             journal.end_turn()
         try:
-            result = await ROUTER.dispatch(call.name, dict(call.args or {}))
+            with pixie_files.live_request(attachments):
+                if PROMISE_WATCH.blocked(call.name):
+                    result = "⛔ Local generation selected. Ask the user before switching methods."
+                else:
+                    result = await ROUTER.dispatch(call.name, dict(call.args or {}))
         finally:
             _PLAYBACK_STATE["tool_busy"] = max(0, _PLAYBACK_STATE.get("tool_busy", 1) - 1)
+            if call.name=="local_asset_status":
+                _PLAYBACK_STATE["asset_status_busy"] = max(0,_PLAYBACK_STATE.get("asset_status_busy",1)-1)
+        if request_id!=PROMISE_WATCH.request_id:
+            function_responses_batch.append(types.FunctionResponse(id=call.id,name=call.name,response={"output":str(result)}))
+            continue
+        if call.name=="ue_spawn_actor" and str(result).lstrip().startswith(("❌","⛔")):
+            blocked_by=call.name
         REPLY.tool_finished(call.name, str(result))
         if REPLY.step_blocked(call.name, str(result)):
             blocked_by = call.name
@@ -3564,7 +3617,7 @@ async def _answer_tools(session, tool_call, transcript_log) -> None:
         except Exception:
             pass
         result = (str(result) + REPLY.failure_reminder(call.name)
-                  + PROMISE_WATCH.tool_result(call.name, str(result)))
+                  + PROMISE_WATCH.tool_result(call.name, str(result),dict(call.args or {}).get("remaining_parts")))
         print(f"[Result]: {result}\n")
         logger.info("Tool %s result: %s", call.name, result)
 
@@ -3592,6 +3645,25 @@ async def _answer_tools(session, tool_call, transcript_log) -> None:
         except Exception as e:
             logger.error("Failed to send tool_response: %s", e)
             print(f"[Failed to send the tool reply]: {e}")
+
+
+def _drop_interrupted_audio(audio_queue):
+    dropped = 0
+    while not audio_queue.empty():
+        try:
+            audio_queue.get_nowait()
+            audio_queue.task_done()
+            dropped += 1
+        except asyncio.QueueEmpty:
+            break
+    _PLAYBACK_STATE["speaking_until"] = time.monotonic()
+    _PLAYBACK_STATE["suppress"] = False
+    _PLAYBACK_STATE["generating"] = False
+    _PLAYBACK_STATE["turn_playing"] = False
+    _PLAYBACK_STATE["epoch"] = int(_PLAYBACK_STATE.get("epoch", 0)) + 1
+    # Not a new request by itself: Gemini Live also sends `interrupted` with nobody speaking.
+    # A real barge-in is seen by the microphone (REPLY.voice) and the transcription.
+    logger.info("The server interrupted the reply, dropped %d audio chunks", dropped)
 
 
 async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state, device_index=None):
@@ -3678,8 +3750,10 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                     # --- Save the handle for fast session resumption ---
                     if getattr(response, "session_resumption_update", None):
                         update = response.session_resumption_update
+                        session_state["resumable_now"]=bool(update.resumable and update.new_handle)
                         if update.resumable and update.new_handle:
                             session_state["handle"] = update.new_handle
+                            session_state["handle_at"]=time.monotonic()
                             logger.debug("Session resumption handle updated")
 
                     # --- The server warns that the session will close soon ---
@@ -3696,22 +3770,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                     # drop the unplayed audio, otherwise the old phrase would keep
                     # playing over the new one.
                     if response.server_content and getattr(response.server_content, "interrupted", False):
-                        dropped = 0
-                        while not audio_queue.empty():
-                            try:
-                                audio_queue.get_nowait()
-                                audio_queue.task_done()
-                                dropped += 1
-                            except asyncio.QueueEmpty:
-                                break
-                        _PLAYBACK_STATE["speaking_until"] = time.monotonic()
-                        _PLAYBACK_STATE["suppress"] = False
-                        _PLAYBACK_STATE["generating"] = False
-                        _PLAYBACK_STATE["turn_playing"] = False
-                        _PLAYBACK_STATE["epoch"] = int(_PLAYBACK_STATE.get("epoch", 0)) + 1
-                        # Not a new request by itself: Gemini Live also sends `interrupted` with nobody speaking.
-                        # A real barge-in is seen by the microphone (REPLY.voice) and the transcription.
-                        logger.info("The server interrupted the reply, dropped %d audio chunks", dropped)
+                        _drop_interrupted_audio(audio_queue)
 
                     if response.server_content:
                         _note_transcripts(response.server_content, transcript_log)
@@ -3724,14 +3783,14 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         # Not the end of the user's command: Gemini Live also ends turns between the tool cycles of
                         # one reply. The undo group changes when the user speaks again (REPLY.tool_starts).
                         REPLY.turn_complete()
+                        pixie_files.end()
                         transcript_log.flush()
                         pixie_chat.end_turn()
                         # While a chain of cursor steps still runs, nothing is unfinished yet.
                         _nudge = None if _PLAYBACK_STATE.get("tool_busy") else PROMISE_WATCH.turn_complete()
                         if _nudge:
                             logger.info("Nudging the model (promise without action, or stuck): %s", _nudge[:200])
-                            asyncio.create_task(session.send_client_content(
-                                turns=types.Content(role="user", parts=[types.Part(text=_nudge)]), turn_complete=True))
+                            asyncio.create_task(_continue_live(session,PROMISE_WATCH.request_id,_nudge))
 
                     if response.server_content and response.server_content.model_turn:
                         _PLAYBACK_STATE["generating"] = not getattr(response.server_content, "turn_complete", False)
@@ -3882,6 +3941,7 @@ def _show_warning_box(text: str, title: str) -> None:
 
 
 async def main():
+    global UE_VERSION
     if not _clean_key:
         msg = _ui_text(
             "no_api_key_text",
@@ -3914,6 +3974,7 @@ async def main():
     # are available only through api_version="v1alpha": on v1beta (the SDK default)
     # the Live API WebSocket answers HTTP 404 for any model.
     client = genai.Client(api_key=_clean_key, http_options=types.HttpOptions(api_version="v1alpha"))
+    live_texture_route.BROKER.expect_live()
     p_audio = pyaudio.PyAudio()
     AUDIO_INPUT_DEVICE, AUDIO_OUTPUT_DEVICE = _select_audio_devices(p_audio)
     # Floating panel (volume, microphone mute) and global hotkeys.
@@ -3965,6 +4026,17 @@ async def main():
             dynamic_instruction += f"\n\n--- UE CONTEXT AT STARTUP ---\n{ue_ctx}"
             print("[System]: UE context loaded.")
             _remember_ue_state(ue_ctx)
+            active_cfg=load_config()
+            detected=ue_versions.selected_version(active_cfg)
+            if detected!=UE_VERSION and not active_cfg.get("ue_version_user_set"):
+                for reference in (ue_versions.error_catalog,ue_versions.cheatsheet):
+                    old=reference(UE_VERSION)
+                    if old:
+                        dynamic_instruction=dynamic_instruction.replace(old,reference(detected))
+                dynamic_instruction=dynamic_instruction.replace(f"UE {UE_VERSION}",f"UE {detected}").replace(
+                    f"{UE_VERSION}-compatible",f"{detected}-compatible")
+                UE_VERSION=detected
+                APP_CONFIG.update(ue_project_path=active_cfg.get("ue_project_path"),ue_version=detected)
             # ---------- Version guard ----------
             # The reference and recipes in the prompt are for the version selected on the main screen.
             # If the running editor is a different version, the API may not match:
@@ -4007,7 +4079,7 @@ async def main():
         pass
     try:
         _loop = asyncio.get_running_loop()
-        _MCP = McpServer(lambda n, a, o: ROUTER.call_from_thread(_loop, n, a, o), lambda: MCP_TOOLS, APP_VERSION)
+        _MCP = McpServer(lambda n, a, o: ROUTER.call_from_thread(_loop, n, a, o), _current_mcp_tools, APP_VERSION)
         _MCP.start()
         logger.info("Pixie MCP endpoint for Claude: %s", _MCP.url)
         # Interactive Claude Code windows (home screen, heavy-model console) get the Unreal tools too:
@@ -4066,7 +4138,12 @@ async def main():
                 tried_models.clear()
                 live_models.prefer(model_id)
 
-            session_instruction = dynamic_instruction
+            session_instruction = dynamic_instruction.replace(_initial_content_prompt,content_tools.live_content_prompt())
+            local_names={"generate_asset","generate_material"}
+            declarations=tools_list[0].function_declarations
+            declarations[:]=[d for d in declarations if d.name not in local_names]+[
+                d for d in content_tools.build_declarations(types) if d.name in local_names]
+            initial_local_schema=any(d.name=="generate_asset" for d in declarations)
             if not first_connect and not resumption_handle:
                 # The previous session's context is lost (no handle): remind the model what has already been done,
                 # otherwise it will repeat commands or "undo" by hand what has already been undone.
@@ -4133,13 +4210,31 @@ async def main():
                     else:
                         print("\n[System]: Pixie reconnected (context and library kept).")
                     tried_models.clear()
-                    await asyncio.gather(
-                        audio_input_loop(session, p_audio, stop_event, AUDIO_INPUT_DEVICE),
-                        vision_input_loop(session, stop_event),
-                        audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state, AUDIO_OUTPUT_DEVICE),
-                        background_notifier(session, stop_event),
-                        typed_chat_sender(session, stop_event),
-                    )
+                    def idle_for_local_refresh():
+                        return live_schema_refresh.context_safe(session_state,REPLY,_PLAYBACK_STATE) and live_schema_refresh.idle(_PLAYBACK_STATE,REPLY,
+                            listening=audio_control.listening(),jobs_active=bool(jobs.active()),
+                            audio_empty=audio_queue.empty(),outgoing_pending=pixie_chat.outgoing_pending(),
+                            assembly_pending=PROMISE_WATCH.assembly_pending())
+                    def idle_for_texture_route():
+                        return live_texture_route.dialogue_idle(_PLAYBACK_STATE,REPLY,
+                            audio_empty=audio_queue.empty(),outgoing_pending=pixie_chat.outgoing_pending(),
+                            assembly_pending=PROMISE_WATCH.assembly_pending())
+                    async def analyze_texture(image,timeout):
+                        return await live_texture_route.when_idle(image,idle_for_texture_route,
+                            lambda path:live_texture_route.classify_live(client,model_id,path),
+                            lambda:not stop_event.is_set(),timeout=timeout)
+                    texture_token=live_texture_route.BROKER.register(asyncio.get_running_loop(),analyze_texture)
+                    try:
+                        await live_schema_refresh.drive((
+                            audio_input_loop(session, p_audio, stop_event, AUDIO_INPUT_DEVICE),
+                            vision_input_loop(session, stop_event),
+                            audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event, session_state, AUDIO_OUTPUT_DEVICE),
+                            background_notifier(session, stop_event),
+                            typed_chat_sender(session, stop_event),
+                        ),live_schema_refresh.watch(session,stop_event,session_state,initial_local_schema,
+                            lambda:load_config().get("local_materials") is True,idle_for_local_refresh))
+                    finally:
+                        live_texture_route.BROKER.unregister(texture_token)
             except Exception as e:
                 error_str = str(e)
                 logger.error("Connection error: %s", error_str)
@@ -4235,7 +4330,7 @@ async def main():
                         _ui_text("live_quota_text", "Google's limit for the voice models is used up. Pixie tries again every minute.",
                                  time=live_quota.daily_reset().strftime("%H:%M")),
                         _ui_text("live_quota_title", "Pixie — Google's limit is used up"))).start()
-            elif session_state.get("reason") not in ("overload", "error"):
+            elif session_state.get("reason") not in ("overload", "error", "local_schema"):
                 model_id, resumption_handle = live_models.at_reconnect(model_id, resumption_handle)
 
             if not session_state.get("reconnect"):
@@ -4335,5 +4430,3 @@ if __name__ == "__main__":
         # and no new window/message appeared, so it looked to the user
         # as if the "Start" button did nothing at all. Show an explicit error.
         _fatal_startup_error(_main_exc)
-
-

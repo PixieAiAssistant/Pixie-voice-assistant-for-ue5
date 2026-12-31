@@ -5,7 +5,22 @@ This repository contains the source code of Pixie, a commercial software
 product. The source code is made publicly viewable for transparency and
 portfolio purposes, but it is NOT open-source software. By accessing,
 downloading, or using any part of this repository, you agree to the
-following terms:
+following terms, except as expressly stated below:
+
+EXCLUDED COMPONENTS
+   The separate Blender auxiliary program `agent/v3_blender_uv.py`, including
+   its corresponding source as distributed, is licensed under GNU GPL
+   version 3 or (at your option) any later version, not the terms below.
+   The complete corresponding source is that Python file; it is executed by
+   the separate Blender process. GPL permissions and obligations are not
+   limited by Pixie's proprietary terms. See `agent/third_party/local_licenses/GPL-3.0.txt`.
+
+   Third-party components (including dependencies, optional AI model weights,
+   Blender, bundled notices and other separately licensed source/components)
+   remain governed by their respective licenses and copyright notices.
+   Nothing here restricts rights those licenses grant or replaces their use
+   conditions. See `agent/third_party/local_licenses/THIRD_PARTY_NOTICES.md`.
+   The terms below apply solely to the proprietary Pixie software.
 
 1. VIEWING & LEARNING
    You may view, read, and study the source code for personal, educational,

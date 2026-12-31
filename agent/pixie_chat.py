@@ -104,9 +104,15 @@ def submit(text: str) -> bool:
         for msg in _messages:
             msg["open"] = False
         _messages.append({"who": "user", "text": text, "open": False, "typed": True})
-        _outgoing.append(text)
+        from pixie_files import Message
+        _outgoing.append(Message(text))
         _bump()
     return True
+
+
+def outgoing_pending() -> bool:
+    with _lock:
+        return bool(_outgoing)
 
 
 def take_outgoing() -> list[str]:

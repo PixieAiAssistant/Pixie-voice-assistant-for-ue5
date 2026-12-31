@@ -1407,6 +1407,16 @@ def _tile(name: str, dark: int, side: int = 152):
     img = Image.new("RGBA", (side, side), (0, 0, 0, 0))
     ImageDraw.Draw(img).rounded_rectangle((1, 1, side - 2, side - 2), radius=side * 0.29,
                                           fill=_hex_to_rgb(ACCENT_SOFT[dark]) + (255,))
+    if name=="asset_cube":
+        draw=ImageDraw.Draw(img)
+        ink=_hex_to_rgb(ACCENT_2[dark])+(255,)
+        def line(*points):
+            draw.line([(round(x*side),round(y*side)) for x,y in points],fill=ink,
+                      width=max(2,round(side*.032)),joint="curve")
+        line((.5,.24),(.72,.37),(.72,.63),(.5,.76),(.28,.63),(.28,.37),(.5,.24))
+        line((.28,.37),(.5,.5),(.72,.37))
+        line((.5,.5),(.5,.76))
+        return img
     glyph = _glyph(name, ACCENT_2[dark]) if name else None
     if glyph is not None:
         inner = round(side * 0.46)

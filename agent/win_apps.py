@@ -1452,7 +1452,11 @@ def _open_unreal(name: str = "") -> str:
     if editor and editor.is_file():
         before = {hwnd for hwnd, _ in top_windows()}
         try:
-            subprocess.Popen([str(editor)] + ([str(project)] if project else []),
+            launch = [str(editor)] + ([str(project)] if project else [])
+            if (project and cfg.get("local_materials") and cfg.get("local_geometry_project")==str(project)
+                    and (Path(engine)/"Engine/Plugins/Runtime/GeometryScripting/GeometryScripting.uplugin").is_file()):
+                launch.append("-EnablePlugins=GeometryScripting")
+            subprocess.Popen(launch,
                              creationflags=subprocess.CREATE_NO_WINDOW)
         except OSError as exc:
             return f"❌ Could not start the Unreal editor ({editor}): {exc}"

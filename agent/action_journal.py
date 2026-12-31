@@ -141,6 +141,8 @@ class Journal:
         self._lock = threading.RLock()
         self._entries: deque[Entry] = deque(maxlen=maxlen)
         self._next_id = 1
+        self._project = None
+        self._config_stamp = None
         self._turn = 1
         self._listeners: list[Callable[[], None]] = []
         self._notes: list[str] = []
@@ -187,7 +189,25 @@ class Journal:
             return "journal"
         return None
 
+    def check_project(self):
+        from config_loader import CONFIG_PATH, load_config
+        try:
+            stamp = (str(CONFIG_PATH), CONFIG_PATH.stat().st_mtime_ns)
+        except OSError:
+            stamp = (str(CONFIG_PATH), None)
+        if stamp == self._config_stamp:
+            return
+        project = str(load_config().get("ue_project_path") or "").casefold()
+        with self._lock:
+            if self._project is not None and project != self._project:
+                self._entries.clear()
+                self._redo.clear()
+                self.flash = None
+                self._version += 1
+            self._project, self._config_stamp = project, stamp
+
     def begin(self, tool: str, args: dict | None = None) -> Entry | None:
+        self.check_project()
         kind = self.classify(tool, args)
         with self._lock:
             self._activity = tool
@@ -249,6 +269,7 @@ class Journal:
 
     def undo_group(self) -> list[Entry]:
         """Undoable actions of the last command that has any (newest first)."""
+        self.check_project()
         with self._lock:
             done = [e for e in self._entries if e.undoable]
             if not done:

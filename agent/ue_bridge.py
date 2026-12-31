@@ -142,36 +142,41 @@ def _norm_path(path: Any) -> str:
 
 
 def _pick_node(nodes: list[dict[str, Any]]) -> dict[str, Any]:
-    """Which editor to connect to if several are open.
+    """Never use discovery order to select a project."""
+    from config_loader import load_config
+    import ue_versions
+    cfg=load_config()
+    up=ue_versions.find_uproject(cfg.get("ue_project_path"))
+    matches=[n for n in nodes if up and _norm_path(n.get("project_root"))==_norm_path(up.parent)]
+    if len(nodes)==1 and not (up and cfg.get("ue_project_manual") and not matches):
+        return nodes[0]
+    if len(matches)==1:
+        return matches[0]
+    raise RuntimeError("Choose one active Unreal project in Pixie before editing.")
 
-    It used to take the first one found, so with two projects open Pixie could edit the wrong one.
-    Now we pick the editor with the project from Pixie's settings (ue_project_path), then the one with the selected
-    UE version; if nothing matches, the first one, as before.
-    """
-    if len(nodes) <= 1:
-        return nodes[0]
-    try:
-        from config_loader import load_config
-        import ue_versions
-        cfg = load_config()
-    except Exception:
-        return nodes[0]
-    try:
-        up = ue_versions.find_uproject(cfg.get("ue_project_path"))
-    except Exception:
-        up = None
-    wanted = _norm_path(up.parent) if up else _norm_path(cfg.get("ue_project_path"))
-    if wanted.lower().endswith(".uproject"):
-        wanted = os.path.dirname(wanted)
-    if wanted:
-        for node in nodes:
-            if _norm_path(node.get("project_root")) == wanted:
-                return node
-    version = ue_versions.selected_version(cfg)
-    for node in nodes:
-        if ue_versions.major_minor(str(node.get("engine_version", ""))) == version:
-            return node
-    return nodes[0]
+
+def follow_editor(data):
+    """Use the verified editor context, never a project path from a model call."""
+    from config_loader import load_config,update_config
+    from pathlib import Path
+    import ue_versions
+    up=Path(data.get("project_file") or "")
+    if not up.is_absolute() or up.suffix.lower()!=".uproject" or not up.is_file():
+        return None
+    up=up.resolve()
+    cfg=load_config()
+    current=ue_versions.find_uproject(cfg.get("ue_project_path"))
+    if current and cfg.get("ue_project_manual") and current.resolve()!=up:
+        raise ValueError("Active Unreal project differs from manual selection")
+    changes={}
+    if not current or current.resolve()!=up:
+        changes["ue_project_path"]=str(up)
+    version=ue_versions.major_minor(str(data.get("engine_version","")))
+    if version in ue_versions.available_versions() and not cfg.get("ue_version_user_set") and version!=cfg.get("ue_version"):
+        changes["ue_version"]=version
+    if changes:
+        update_config(**changes)
+    return up
 
 
 _NOT_FOUND = ("UE5 not found: Unreal Editor is not running (closed or crashed), or Python Remote Execution is off "
@@ -217,7 +222,7 @@ class UEBridge:
     def _ensure_connected(self) -> tuple[remote_execution.RemoteExecution, str]:
         if self._remote and self._node_id and self._remote.has_command_connection():
             nodes = [] if self._peer_gone(self._remote) else self._remote.remote_nodes
-            if any(n.get("node_id") == self._node_id for n in nodes):
+            if nodes and _pick_node(nodes)["node_id"] == self._node_id:
                 return self._remote, self._node_id
 
         self.disconnect()
@@ -236,7 +241,11 @@ class UEBridge:
             remote.stop()
             raise RuntimeError(not_found_message())
 
-        node_id = _pick_node(nodes)["node_id"]
+        try:
+            node_id = _pick_node(nodes)["node_id"]
+        except Exception:
+            remote.stop()
+            raise
         last_error: Exception | None = None
         for attempt in range(2):
             try:

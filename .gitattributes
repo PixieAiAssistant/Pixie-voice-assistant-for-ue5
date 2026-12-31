@@ -1,0 +1,2 @@
+# Preserve the exact bytes of upstream legal notices and license copies.
+agent/third_party/local_licenses/* -text -whitespace

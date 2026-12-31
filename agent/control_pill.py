@@ -44,14 +44,15 @@ from config_loader import load_config, update_config
 logger = logging.getLogger("pixie")
 
 # ---- geometry (logical pixels, multiplied by the DPI scale) ----
-PW, PH = 352, 52
-ORB = (28, 26)
-MIC = (70, 26, 17)          # x, y, button radius
-BRAIN = (110, 26, 17)       # the second-brain button
-KEYS = (150, 26, 17)        # the chat with Pixie (keyboard)
-SPK = (192, 26)
-SL_X0, SL_X1, SL_Y = 210, 290, 26
-PCT_RIGHT = 334
+import pill_files, pixie_files
+PW, PH = 392, 52
+ORB = (68, 26)
+MIC = (110, 26, 17)          # x, y, button radius
+BRAIN = (150, 26, 17)       # the second-brain button
+KEYS = (190, 26, 17)        # the chat with Pixie (keyboard)
+SPK = (232, 26)
+SL_X0, SL_X1, SL_Y = 250, 330, 26
+PCT_RIGHT = 374
 SS = 3                      # supersampling
 
 # ---- palette (dark macOS-style HUD) ----
@@ -201,6 +202,7 @@ class Pill:
             self.root.update_idletasks()
             hwnd = int(self.root.wm_frame(), 16) or user32.GetParent(self.root.winfo_id())
             self.hwnd = hwnd
+            pill_files.install_drop(self)
             GWL_EXSTYLE = -20
             style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
             style |= 0x08000000 | 0x00000080      # WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
@@ -238,6 +240,9 @@ class Pill:
             if self.chat is not None:
                 self.chat.follow()
             self.island.update(self.shown)
+            if getattr(self,"ticks",0)%3 == 0:
+                pill_files.follow(self,_LANG.startswith("ru"))
+                pill_files.progress(self)
             for _request in self._brain_requests():
                 self.toggle_console()
             self.ticks = getattr(self, "ticks", 0) + 1
@@ -322,7 +327,7 @@ class Pill:
         self.lamp = self._lamp_state()
         lamp_anim = int(now * 8) % 16 if self.lamp == "working" else 0
         key = (mode, anim, st["volume"], st["output_muted"], self.hover, self.press, self.drag_frac,
-               self.lamp, lamp_anim, self._chat_open())
+               self.lamp, lamp_anim, self._chat_open(), len(pixie_files.pending()))
         if key == self.last_key:
             return
         self.last_key = key
@@ -348,7 +353,7 @@ class Pill:
             for x, y in ((x0, y0), (x1, y1)):          # rounded ends
                 circle(x, y, w / 2, fill)
 
-        d.rounded_rectangle([0, 0, W - 1, H - 1], radius=H / 2, fill=BG + (255,),
+        d.rounded_rectangle([u(46), 0, W - 1, H - 1], radius=H / 2, fill=BG + (255,),
                             outline=BORDER + (255,), width=max(1, int(round(s))))
 
         # --- status dot ---
@@ -385,10 +390,19 @@ class Pill:
         if self.press == "brain":
             fill = _mix(fill, (0, 0, 0), 0.15)
         circle(bx, by, br, fill)
-        r1, k = 8.2, 2.0
-        d.polygon([(u(bx), u(by - r1)), (u(bx + k), u(by - k)), (u(bx + r1), u(by)), (u(bx + k), u(by + k)),
-                   (u(bx), u(by + r1)), (u(bx - k), u(by + k)), (u(bx - r1), u(by)), (u(bx - k), u(by - k))],
-                  fill=ICON)
+        for side in (-1,1):
+            points=[(0,-6),(2,-8),(5,-7),(6,-4),(8,-3),(9,0),(8,3),(6,4),(6,6),(4,8),(2,8),(0,6),(0,-6)]
+            d.line([(u(bx+side*x),u(by+y)) for x,y in points],fill=ICON,width=max(1,round(u(1.45))),joint="curve")
+            line(bx+side*6,by-4,bx+side*4,by-2,1.4,ICON)
+            line(bx+side*6,by+4,bx+side*4,by+2,1.4,ICON)
+        points=[(-6,2),(2,-6),(5,-7),(8,-5),(8,-2),(-2,8),(-6,8),(-9,5),(-9,1),(1,-9)]
+        d.line([(u(26+x),u(26+y)) for x,y in points],fill=ICON,width=round(u(1.6)),joint="curve")
+        line(20,28,22,30,1.5,ICON)
+        line(22,30,30,22,1.5,ICON)
+        count=len(pixie_files.pending())
+        if count:
+            circle(38,15,7,VIOLET)
+            d.text((u(38),u(15)),str(count),fill='white',font=self.font,anchor='mm')
         lx, ly = bx + 11.5, by - 11.5
         lamp = LAMP.get(self.lamp, LAMP["off"])
         if self.lamp == "working":
@@ -454,6 +468,8 @@ class Pill:
     # ------------------------------------------------------------------ mouse
     def _hit(self, x, y):
         lx, ly = x / self.scale, y / self.scale
+        if (lx-26)**2+(ly-26)**2 <= 19**2:
+            return "clip"
         if (lx - ORB[0]) ** 2 + (ly - ORB[1]) ** 2 <= 14 ** 2:
             return "orb"
         mx, my, mr = MIC
@@ -499,7 +515,7 @@ class Pill:
         if what == "slider":
             self.press = "slider"
             self._slider_to(e.x)
-        elif what in ("mic", "spk", "brain", "keys"):
+        elif what in ("mic", "spk", "brain", "keys", "clip"):
             self.press = what
         else:
             # Status dot: a click opens the history, movement drags the panel.
@@ -528,6 +544,8 @@ class Pill:
         elif what and self._hit(e.x, e.y) == what:
             if what == "mic":
                 audio_control.toggle_mic()
+            elif what == "clip":
+                pill_files.picker(self, _LANG.startswith("ru"))
             elif what == "brain":
                 self.toggle_console()
             elif what == "keys":
@@ -680,7 +698,7 @@ class Pill:
 # ======================================================================================
 # The "island": status of Pixie's actions in Unreal + undo (Dynamic Island style)
 # ======================================================================================
-IW = PW
+IW = PW - 46
 IH = 40                     # compact mode
 ROW_H = 24
 HIST_HEAD = 34
@@ -750,6 +768,7 @@ class Island:
             else:
                 return ("history", None)
         flash = journal.flash
+        journal.check_project()
         newest = journal.last(1)
         newer_action = bool(newest) and newest[0].started > (flash[2] if flash else 0)
         if flash and (flash[0] == "busy" or (now - flash[2] < SHOW_FLASH and not newer_action)):
@@ -764,6 +783,9 @@ class Island:
         last = journal.last(1)
         if last and last[0].state in ("done", "failed") and (now - last[0].finished < SHOW_RECENT or self.hover):
             return ("recent", last[0])
+        group = journal.undo_group()
+        if group:
+            return ("recent", group[0])
         return None
 
     def _can_undo(self) -> bool:
@@ -780,7 +802,7 @@ class Island:
                 self.fade = 0.0
             return
         spin = int(now * 12) % 24 if content[0] in ("run",) or (content[0] == "flash" and content[1][0] == "busy") else 0
-        key = (content[0], journal.version, spin, self.chip_hover, self.history_open)
+        key = (content[0], id(content[1]), journal.version, spin, self.chip_hover, self.history_open)
         if key != self.last_key:
             self.last_key = key
             img = self._render(content, now)
@@ -817,6 +839,7 @@ class Island:
     def _position(self):
         root = self.pill.root
         px, py = root.winfo_x(), root.winfo_y()
+        px += self.pill.w - self.size[0]
         w, h = self.size
         gap = int(8 * self.scale)
         screen_h = root.winfo_screenheight()
@@ -898,7 +921,7 @@ class Island:
                     extra = f"+{len(group) - 1}"
             self._icon(d, u, 22, cy, icon, now)
             right = IW - 16
-            if kind == "recent" and can_undo and data.undoable:
+            if kind == "recent" and can_undo and data.undoable and group and data is group[0]:
                 x0 = self._chip(d, u, cy, _t("pill_undo"))
                 right = x0 - 8
             if extra:  # "+2": how many more actions will be undone together with this one

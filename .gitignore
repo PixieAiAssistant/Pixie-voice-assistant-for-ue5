@@ -70,3 +70,4 @@ ue_plugin/Tests/.work/
 agent/plugin_builds/
 # Files of the cursor control, downloaded by the app
 agent/cursor/
+/reports/

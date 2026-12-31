@@ -293,6 +293,8 @@ class Dashboard(ctk.CTk):
         self.cursor_card = cursor_ui.CursorCard(outer, self._lang)
         self.cursor_card.pack(fill="x", pady=(0, 12))
         self._build_ue_card(outer)
+        import local_assets_ui
+        local_assets_ui.build(outer,self)
         self._build_heavy_card(outer)
 
         # --- Update banner slot: above everything else ---
@@ -404,7 +406,7 @@ class Dashboard(ctk.CTk):
         self.ue_version_var = ctk.StringVar(value=ue_versions.selected_version(self.data))
         self._ue_menu_var = ctk.StringVar(value=f"UE {self.ue_version_var.get()}")
         theme.option_menu(
-            row, values=[f"UE {v}" for v in versions], width=104,
+            row, values=["Auto"]+[f"UE {v}" for v in versions], width=104,
             variable=self._ue_menu_var, command=self._on_ue_version_pick,
         ).pack()
         self.ue_status_label = theme.autowrap(ctk.CTkLabel(
@@ -414,8 +416,20 @@ class Dashboard(ctk.CTk):
                                          command=lambda: self._ensure_plugin(force_note=True, rebuild=True))
         self._plugin_retry_job = None
         self._ensure_plugin()
+        def follow():
+            fresh=load_config()
+            for field in ("ue_project_path","ue_version","ue_version_user_set"):
+                self.data[field]=fresh.get(field)
+            v=ue_versions.selected_version(fresh)
+            self.ue_version_var.set(v)
+            self._ue_menu_var.set(f"UE {v}")
+            card.after(2500,follow)
+        card.after(2500,follow)
 
     def _on_ue_version_pick(self, label: str):
+        if label=="Auto":
+            self.data=update_config(ue_version_user_set=False,ue_project_manual=False)
+            return
         version = label.replace("UE", "").strip()
         if version == self.ue_version_var.get():
             return
@@ -1428,9 +1442,15 @@ class Dashboard(ctk.CTk):
         if self._agent_proc.poll() is None:
             return True
 
+        self._agent_exit_code=self._agent_proc.returncode
         self._agent_proc = None
         self._agent_pid = None
         return False
+
+    def _exit_message(self):
+        code=getattr(self,"_agent_exit_code",None)
+        text="Pixie остановилась. Подробности в pixie_agent.log" if self._lang=="ru" else "Pixie stopped. See pixie_agent.log"
+        return text if code is None else f"{text} (0x{code & 0xffffffff:08X})"
 
     def _on_start_stop(self):
         """Main button handler: Start ↔ Stop."""
@@ -1449,6 +1469,7 @@ class Dashboard(ctk.CTk):
         except OSError:
             pass
         try:
+            self._agent_exit_code=None
             self._agent_proc = subprocess.Popen(
                 _agent_command(),
                 cwd=os.path.dirname(os.path.abspath(sys.argv[0])),
@@ -1488,7 +1509,7 @@ class Dashboard(ctk.CTk):
             self._agent_expected = False
             self._refresh_agent_state()
             if died:      # not stopped by the user: say so instead of quietly showing "ready" again
-                self.subtitle_label.configure(text=_loc("agent_failed", self._lang))
+                self.subtitle_label.configure(text=self._exit_message())
                 self.orb.set_state("error")
             return
         self._agent_poll_job = self.after(2000, self._poll_agent)
@@ -1620,7 +1641,7 @@ class Dashboard(ctk.CTk):
             # The agent exited before it could connect (no key, no network…).
             self._hide_loading()
             self._refresh_agent_state()
-            self.subtitle_label.configure(text=_loc("agent_failed", self._lang))
+            self.subtitle_label.configure(text=self._exit_message())
             self.orb.set_state("error")
             return
         if self._agent_is_ready():

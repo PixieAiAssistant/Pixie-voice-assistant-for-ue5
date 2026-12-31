@@ -1298,7 +1298,10 @@ class QuickSettingsPage(ctk.CTkFrame):
         self.data["voice_name"] = self.voice_var.get()
         self.data["personality"] = self._personality_label_to_key.get(self.personality_var.get(), DEFAULT_PERSONALITY)
         self.data["project_type"] = self._project_label_to_key.get(self.project_var.get(), DEFAULT_PROJECT_TYPE)
-        self.data["ue_project_path"] = self.path_entry.get().strip()
+        chosen=self.path_entry.get().strip()
+        if chosen!=self.data.get("ue_project_path"):
+            self.data["ue_project_manual"]=bool(chosen)
+        self.data["ue_project_path"] = chosen
         self.data["gdd_path"] = self._gdd_path_value
         # Audio settings
         self.data["audio_input_device"] = self._audio_index_map.get(self.audio_input_var.get(), None)
