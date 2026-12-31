@@ -60,7 +60,7 @@ class Routing(unittest.TestCase):
             up.write_text("{}")
             data={"project_file":str(up),"engine_version":"5.9.0"}
             with patch("config_loader.load_config",return_value={"ue_project_path":"Z:/missing"}),patch("config_loader.update_config") as update:
-                self.assertEqual(up,ue_bridge.follow_editor(data))
+                self.assertEqual(up.resolve(),ue_bridge.follow_editor(data))
                 update.assert_called_once_with(ue_project_path=str(up.resolve()),ue_version="5.9")
                 with self.assertRaises(RuntimeError):
                     ue_bridge._pick_node([{"project_root":"A"},{"project_root":"B"}])

@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.3.2"
 
 
 # =========================================================================

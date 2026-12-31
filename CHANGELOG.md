@@ -2,6 +2,10 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 2.3.2
+
+* Fixed release validation for Windows temporary folders using short (8.3) path names. The project detection already resolves the actual path.
+
 ## 2.3.1
 
 * More resilient local generation checkpoint writes and staged plugin installation when Windows briefly locks a file.
