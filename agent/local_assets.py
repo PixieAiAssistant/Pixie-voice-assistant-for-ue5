@@ -30,6 +30,68 @@ def _write_checkpoint(path, data, check, *, attempts=6):
             time.sleep(.1*(attempt+1))
 
 
+def _cleanup_import_cache(cache, folder, files):
+    """Prune worker scratch only after verified import and requested placement.
+
+    Keep the final GLB/texture sources for UE reimport and geometry reuse,
+    and keep small request/diagnostic records. Never touch another job.
+    A sharing violation must not turn a successful import into a failed job.
+    """
+    folder, cache = Path(folder), Path(cache)
+
+    def linked(path):
+        return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+
+    try:
+        if (not re.fullmatch(r"[a-f0-9]{32}", folder.name) or
+                folder.parent != cache or linked(cache) or linked(folder) or
+                cache.resolve(strict=True) != cache.absolute() or
+                folder.resolve(strict=True) != cache.resolve(strict=True)/folder.name):
+            return False
+        keep = {Path(p).absolute() for p in files.values()}
+        if not keep or any(not p.is_relative_to(folder.absolute()) or not p.is_file()
+                           or p.resolve() != p for p in keep):
+            return False
+        keep.add((folder/"T_Pixie_NativeNormal.png").absolute())
+
+        def prune(path):
+            if path.absolute() in keep:
+                return
+            # Do not follow symlinks, junctions or any redirected child.
+            if linked(path) or path.resolve(strict=True) != path.absolute():
+                raise OSError("Redirected cache entry")
+            if path.is_dir():
+                for child in list(path.iterdir()):
+                    prune(child)
+                if not any(path.iterdir()):
+                    path.rmdir()
+            elif path.is_file():
+                path.unlink()
+
+        # These are worker-owned artifacts, not every file in the job folder.
+        scratch = (
+            "raw.glb", "raw.npz", "raw-clean.glb", "master.glb",
+            "moderate.npz", "high-clean.npz", "high.npz", "low.npz",
+            "SG512.pt", "SG1024.pt", "uv-input.npz", "uv-packed.npz",
+            "UV.glb", "Static.pxh", "Atlas_BaseColor.png",
+            "Atlas_NormalGL.png", "Roughness.png", "Metallic.png",
+            "reference-original.png", "reference.png", "input.png", "cut.png",
+            "views", "albedo", "original", "surface",
+        )
+        clean = True
+        for name in scratch:
+            path = folder/name
+            if not path.exists():
+                continue
+            try:
+                prune(path)
+            except OSError:
+                clean = False
+        return clean
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _wait_for_stage(label, script, params, required, check, progress, *, timeout=180):
     """Wait in the queue, with no ML worker resident and no editor lock."""
     from ml_install import gpu_info
@@ -565,6 +627,27 @@ def submit(args):
                               "--edit",photo_dir/"reference.png","--",brief)
                 else:
                     stage("FLUX reference","v3_reference.py",sd,root/"models",folder,"--",brief)
+                # The human must see the actual reference before classification
+                # or a single heavy 3D stage starts. Approval is bound to the
+                # exact preview and cutout, so resuming never approves a new image.
+                import asset_preview
+                approved_path=folder/"preview-approved.json"
+                image, approval=asset_preview.reference_identity(folder)
+                try:
+                    approved=json.loads(approved_path.read_text("utf8"))==approval
+                except (OSError,ValueError,TypeError):
+                    approved=False
+                if not approved:
+                    if approved_path.exists() and any(label not in
+                            {"FLUX reference","Prepare photo","FLUX edit"} for label in completed):
+                        raise ValueError("Approved reference changed after 3D work began; start a new generation")
+                    job.add_progress("Awaiting reference approval")
+                    if not asset_preview.BROKER.wait(image,prompt,check):
+                        raise ValueError("Reference rejected. 3D generation not started; wait for a new user request.")
+                    check()
+                    if asset_preview.reference_identity(folder)[1]!=approval:
+                        raise ValueError("Reference changed while awaiting approval")
+                    _write_checkpoint(approved_path,approval,check)
                 # Route only after seeing the actual FLUX cutout. The
                 # inexpensive deterministic classifier writes a checkpoint;
                 # a resumed job must follow the exact already-made choice.
@@ -696,6 +779,10 @@ def submit(args):
             if not placed.startswith("✅") or '"placed"' not in placed:
                 return False, "Imported "+dest+" but placement failed: "+placed[:240]
             summary += " "+placed
+        if not job.cancel_requested:
+            job.add_progress("Cleaning temporary generation files")
+            if not _cleanup_import_cache(cache,folder,files):
+                summary += " (Some temporary files retained.)"
         return True, summary+" Imported "+dest
 
     result = jobs.submit("local_asset","FLUX surface" if only else "Static prop",run,

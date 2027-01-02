@@ -2,6 +2,11 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 2.3.4
+
+* **Preview before local 3D generation.** Pixie shows the generated reference and waits for your on-screen or spoken approval before choosing the texture workflow and starting geometry. Decline to stop without spending time on the heavy 3D stages. An interrupted approved job can resume using the same reference.
+* **Automatic cache cleanup.** After a successful import and requested placement, Pixie removes temporary generation files while retaining the final reimport sources and geometry for later material changes. Failed or cancelled jobs keep their recovery data.
+
 ## 2.3.3
 
 * Undo and Redo project isolation now checks the actual configuration value even when Windows assigns two changes the same modification timestamp. Unreadable settings temporarily disable journal access rather than using a stale project.

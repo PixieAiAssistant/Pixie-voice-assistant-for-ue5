@@ -17,7 +17,8 @@ def test_v3_runtime_requires_managed_install(tmp_path):
 
 @pytest.mark.parametrize("tile",[False,True])
 @pytest.mark.parametrize("use_live",[False,True])
-def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live):
+@pytest.mark.parametrize("approve",[False,True])
+def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live,approve):
     import sys
     import local_assets as la
     import content_tools as ct
@@ -32,6 +33,9 @@ def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live):
         returncode=0
         def __init__(self,cmd,**kwargs):
             calls.append(tuple(map(str,cmd)))
+            if any(str(x).endswith("v3_reference.py") for x in cmd):
+                (Path(kwargs["cwd"])/"reference-original.png").write_bytes(b"fixture preview")
+                (Path(kwargs["cwd"])/"cut.png").write_bytes(b"fixture cutout")
             if "--output" in calls[-1]:
                 path=Path(calls[-1][calls[-1].index("--output")+1])
                 path.write_text(json.dumps({"route":"tile" if tile else "unique",
@@ -40,12 +44,18 @@ def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live):
         def __enter__(self):return self
         def __exit__(self,*args):pass
 
+    def approve_reference(image,prompt,check):
+        assert image.name=="reference-original.png"
+        assert len(calls)==1 and any(x.endswith("v3_reference.py") for x in calls[0])
+        return approve
+
     with patch("licensing.is_pro_active",return_value=True), \
          patch("local_materials.enabled",return_value=True), \
          patch.object(la,"runtime",return_value=(python,root,root/"sd.exe")), \
          patch.object(la,"v3_runtime",return_value=(v3root,v3python)), \
          patch("blender_runtime.resolve_blender",return_value=blend), \
          patch("v3_tile.resolve_tile_policy",return_value="dielectric"), \
+         patch("asset_preview.BROKER.wait",side_effect=approve_reference) as preview, \
          patch("live_texture_route.BROKER.request",return_value=("one" if tile else "multiple") if use_live else None), \
          patch.object(ct,"_project_dir",return_value=tmp_path), \
          patch("ml_install.gpu_info",return_value=dict(free=10000,available=6000,commit_free=7500)), \
@@ -58,6 +68,11 @@ def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live):
         import time
         job=Mock(cancel_requested=False,created=time.time())
         ok,summary=runner(job)
+        assert preview.call_count==1
+        if not approve:
+            assert not ok and "Reference rejected" in summary
+            assert len(calls)==1
+            return
         assert ok,summary
         scripts=[next(Path(x).name for x in c if x.endswith(".py")) for c in calls]
         assert "v3_geometry.py" in scripts and "v3_blender_uv.py" in scripts
@@ -75,6 +90,17 @@ def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live):
         assert Path(gpu[0])==v3python
         blender=next(c for c in calls if any(x.endswith("v3_blender_uv.py") for x in c))
         assert Path(blender[0])==blend and "--factory-startup" in blender
+        assert (request.parent/"preview-approved.json").is_file()
+        prior_calls=len(calls)
+        la.submit(dict(prompt="test",surface="stone",import_to_ue=False,resume=request.parent.name))
+        resumed=submit.call_args.args[2]
+        ok,summary=resumed(job)
+        assert ok,summary
+        assert preview.call_count==1 and len(calls)==prior_calls
+        (request.parent/"cut.png").write_bytes(b"changed")
+        la.submit(dict(prompt="test",surface="stone",import_to_ue=False,resume=request.parent.name))
+        ok,summary=submit.call_args.args[2](job)
+        assert not ok and "Approved reference changed" in summary
 
 
 def test_detached_shell_cleanup_only_removes_hidden():

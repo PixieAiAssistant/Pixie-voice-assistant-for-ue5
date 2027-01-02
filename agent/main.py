@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "2.3.3"
+APP_VERSION = "2.3.4"
 
 
 # =========================================================================
@@ -659,6 +659,23 @@ class _TranscriptLog:
     def __init__(self) -> None:
         self.user: list[str] = []
         self.pixie: list[str] = []
+        self.preview_words: list[str] = []
+        self.preview_request = None
+
+    def preview_voice(self, text, finished=False):
+        import asset_preview
+        if not self.preview_words:
+            self.preview_request = asset_preview.BROKER.voice_request()
+        self.preview_words.append(text)
+        if finished:
+            self.finish_preview_voice()
+
+    def finish_preview_voice(self):
+        import asset_preview
+        if self.preview_words:
+            asset_preview.BROKER.answer_text(self.preview_request,"".join(self.preview_words))
+        self.preview_words.clear()
+        self.preview_request=None
 
     def add(self, who: str, text: str) -> None:
         (self.user if who == "user" else self.pixie).append(text)
@@ -684,6 +701,7 @@ def _note_transcripts(content, log: "_TranscriptLog") -> None:
             PROMISE_WATCH.user_spoke(heard.text)
             CURSOR.new_request(heard.text)
             log.add("user", heard.text)
+            log.preview_voice(heard.text, bool(getattr(heard,"finished",False)))
             pixie_chat.note_user(heard.text)        # the chat window shows the voice conversation too
         said = getattr(content, "output_transcription", None)
         if said is not None and getattr(said, "text", None):
@@ -2760,23 +2778,34 @@ async def background_notifier(session, stop_event):
             if stop_event.is_set():
                 break
             busy = (_PLAYBACK_STATE.get("tool_busy") or _PLAYBACK_STATE["generating"]
-                    or time.monotonic() < _PLAYBACK_STATE["speaking_until"] + 1.2)
+                    or _PLAYBACK_STATE.get("voice_sending")
+                    or time.monotonic() < max(_PLAYBACK_STATE["speaking_until"] + 1.2,
+                                              _PLAYBACK_STATE.get("user_voice_until",0)+.7))
             if busy:
                 continue
+            import asset_preview
+            preview=asset_preview.BROKER.announcement()
             items = jobs.take_announcements()
-            if not items:
+            if not items and preview is None:
                 continue
-            text = ("\n".join(items) + "\n[System event, not the user speaking: tell the user this result now in one or "
-                    "two short spoken sentences — what changed and what they should do next. Do not call tools for it.]")
+            notes=list(items)
+            if preview is not None:
+                notes.append("A local 3D reference preview is visible. Ask if the user likes it and wants to start 3D generation. "
+                             "They can click Generate 3D or say 'confirm generation' in their language. "
+                             "The existing job waits for their actual confirmation; do not call any generation tool again.")
+            text = ("\n".join(notes) + "\n[System event, not the user speaking: tell the user this result now in one or "
+                    "two short spoken sentences: what changed and what they should do next. Do not call tools for it.]")
             try:
                 PROMISE_WATCH.system_turn()
                 _PLAYBACK_STATE["system_input_at"]=time.monotonic()
                 await session.send_client_content(
                     turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
-                print(f"\n[Background]: {items[0][:200]}")
+                print(f"\n[Background]: {notes[0][:200]}")
                 logger.info("Background announcement sent: %s", text[:500])
             except Exception as exc:
                 jobs.requeue_announcements(items)
+                if preview is not None:
+                    asset_preview.BROKER.requeue(preview)
                 logger.warning("Could not send a background announcement: %s", exc)
                 await asyncio.sleep(2.0)
     except asyncio.CancelledError:
@@ -2808,6 +2837,10 @@ async def typed_chat_sender(session, stop_event):
                     CURSOR.new_request(text)
                     pixie_files.begin(text)
                     note = f" [Local attachments: {len(text.files)}. Use reference=attached for a photo.]" if getattr(text,"files",()) else ""
+                    import asset_preview
+                    preview=asset_preview.BROKER.voice_request()
+                    if asset_preview.BROKER.answer_text(preview,str(text)):
+                        note += " [The user answered the on-screen preview. Existing job handled their decision; do not start a duplicate.]"
                     await session.send_client_content(
                         turns=types.Content(role="user", parts=[types.Part(text=str(text)+note)]), turn_complete=True)
                     logger.info("Typed chat message sent: %s", text[:300])
@@ -3784,6 +3817,7 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         # one reply. The undo group changes when the user speaks again (REPLY.tool_starts).
                         REPLY.turn_complete()
                         pixie_files.end()
+                        transcript_log.finish_preview_voice()
                         transcript_log.flush()
                         pixie_chat.end_turn()
                         # While a chain of cursor steps still runs, nothing is unfinished yet.

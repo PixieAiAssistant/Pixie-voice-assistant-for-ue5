@@ -1413,6 +1413,9 @@ scripted geometry, OBJ or primitives. Only use primitives when explicitly asked 
 or construction from cubes. Complete every authorized simple assembly step in this turn, check
 each result and continue with remaining parts without waiting for another utterance. Stop on
 interruption, ambiguity or error. For functional/rigged tasks use generate_asset for static parts.
+A new 3D reference opens an on-screen approval window before any geometry work. The existing background job
+waits for the user's click or spoken confirmation; never call generate_asset again to approve it or simulate
+a click/key press. Rejection means stop, not automatic retry. A new picture requires a new user request.
 On local failure report the exact stage and ask before any alternative or paid call.
 """
 

@@ -57,7 +57,7 @@ Enable **Local asset generation** in Pixie to download its optional model pack. 
 | 🎮 **Levels** | Spawns, moves, copies and deletes actors, lights, cameras and components. Saves, plays, takes screenshots. |
 | 🧩 **Blueprints** | Adds and wires nodes, variables and functions, compiles, reads the errors. |
 | 🎨 **Materials and input** | Material graphs and instances, Input Actions, key bindings. |
-| 🧱 **Local 3D assets** | Creates static props and textures on your PC, optimizes the mesh with baked surface detail, then imports and places it in Unreal. Optional model pack. |
+| 🧱 **Local 3D assets** | Shows a reference for your approval, then creates static props and textures on your PC, optimizes and places them in Unreal. Temporary generation files are cleaned after success. Optional model pack. |
 | 🪨 **Free game assets** | Seamless textures with normal and roughness maps, game sounds, models from your own Blender. |
 | 🤝 **Second brain** | Hands C++, refactoring and big tasks to Claude Code, Codex, Gemini CLI, OpenCode or OpenRouter, on your own account. |
 | 🖱 **The rest of Windows** | A cursor of her own: clicks, types, scrolls, drags files. Opens programs and sites. |

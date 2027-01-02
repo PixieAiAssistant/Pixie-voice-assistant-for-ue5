@@ -146,6 +146,9 @@ def progress(panel):
                "Surface properties":"Свойства поверхности","Combining textures":"Сборка текстур",
                "UV and normals":"Развёртка и нормали","Visibility":"Видимость",
                "Importing and checking mesh/material":"Импорт и проверка"}.get(stage,stage)
+    if panel.clip_ru:
+        stage={"Awaiting reference approval":"Жду подтверждения",
+               "Cleaning temporary generation files":"Уборка временных файлов"}.get(stage,stage)
     if stage.startswith("GameAsset-Tex "):
         stage=("Текстурирование " if panel.clip_ru else "Texture denoising ")+stage.split(" ",1)[1]
     if percent is not None and "%" not in stage:

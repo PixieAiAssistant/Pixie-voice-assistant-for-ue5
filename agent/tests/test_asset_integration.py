@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 import pytest
 import hashlib
 import json
@@ -110,8 +111,8 @@ def test_assignment_and_default_spawn(tmp_path):
 
 
 
-@pytest.mark.parametrize("import_only",[False,True])
-def test_parent_waits_through_import(tmp_path,monkeypatch,import_only):
+@pytest.mark.parametrize("import_only,fail_placement",[(False,False),(True,False),(False,True)])
+def test_parent_waits_through_import(tmp_path,monkeypatch,import_only,fail_placement):
     import content_tools as ct
     import job_manager
     import sys
@@ -136,12 +137,18 @@ def test_parent_waits_through_import(tmp_path,monkeypatch,import_only):
     def imported(*a,**kw):
         assert jobs.locks.covers("local_asset:2",["ue:editor"])
         assert jobs.locks.acquire("claude:7",["ue:editor"])
+        source=Path(a[0]["files"][0])
+        source.write_bytes(b"fixture final GLB")
+        (source.parent/"SG1024.pt").write_bytes(b"scratch")
+        (source.parent/"views").mkdir()
+        (source.parent/"views"/"render.png").write_bytes(b"scratch")
+        (source.parent/"T_Pixie_NativeNormal.png").write_bytes(b"reimport source")
         return '✅\n{"imported":[{"asset":"/Game/Prop"}]}'
     monkeypatch.setattr(ct,"ue_import",imported)
     monkeypatch.setattr(la,"verified_mesh",lambda *a:"/Game/Prop")
     monkeypatch.setattr("asset_ledger.note",Mock())
     monkeypatch.setattr("action_journal.journal",Mock())
-    place=Mock(return_value='✅ {"placed":"Prop"}')
+    place=Mock(return_value="fixture placement failed" if fail_placement else '✅ {"placed":"Prop"}')
     monkeypatch.setattr("ue_blueprint_tools._run",place)
     def parent(job):
         def call(name,args):
@@ -152,7 +159,18 @@ def test_parent_waits_through_import(tmp_path,monkeypatch,import_only):
         queued=call("generate_asset",args)
         assert "Queued #2" in queued,queued
         result=json.loads(call("local_asset_status",dict(job_id=2)))
-        assert "Imported" in result["result"] and ("placed" in result["result"])!=import_only,result
+        assert "Imported" in result["result"],result
+        folder=next((tmp_path/"Saved/PixieGenerated/LocalAssets").iterdir())
+        assert (folder/"Static.glb").read_bytes()==b"fixture final GLB"
+        assert (folder/"T_Pixie_NativeNormal.png").is_file()
+        assert (folder/"request.json").is_file()
+        assert (folder/"import.json").is_file()
+        assert (folder/"SG1024.pt").exists()==fail_placement
+        assert (folder/"views").exists()==fail_placement
+        if fail_placement:
+            assert "placement failed" in result["result"], result
+        else:
+            assert ("placed" in result["result"])!=import_only,result
         return True,"verified"
     task=jobs.submit("openrouter","fixture",parent,resources=["ue:editor"])
     assert jobs.wait(task.id,5).result=="verified",task.result
@@ -188,3 +206,61 @@ def test_atomic_checkpoint_retries_windows_sharing_lock(tmp_path):
         with pytest.raises(PermissionError):
             la._write_checkpoint(target,["new"],Mock(),attempts=2)
     assert json.loads(target.read_text())==["FLUX reference"]
+
+def test_cleanup_standalone_material_retains_import_sources_and_other_jobs(tmp_path):
+    cache=tmp_path/"LocalAssets"
+    folder=cache/("a"*32)
+    sibling=cache/("b"*32)
+    surface=folder/"surface"
+    (surface/"iid").mkdir(parents=True)
+    sibling.mkdir()
+    (sibling/"SG1024.pt").write_bytes(b"not this job")
+    files={}
+    for role in ("BaseColor","Roughness","Metallic"):
+        source=surface/f"T_Surface_{role}.png"
+        source.write_bytes(b"source")
+        files[role]=str(source)
+    (surface/"iid"/"scratch.png").write_bytes(b"intermediate")
+    (surface/"reference.png").write_bytes(b"intermediate")
+    (folder/"request.json").write_text("{}")
+    (folder/"user_notes.txt").write_text("leave unrelated root files")
+    assert la._cleanup_import_cache(cache,folder,files)
+    assert sorted(p.name for p in surface.iterdir())==sorted(Path(p).name for p in files.values())
+    assert (folder/"request.json").is_file()
+    assert (folder/"user_notes.txt").is_file()
+    assert (sibling/"SG1024.pt").is_file()
+
+
+def test_cleanup_preserves_scratch_if_final_source_missing_or_job_outside_cache(tmp_path):
+    cache=tmp_path/"LocalAssets"
+    folder=cache/("a"*32)
+    folder.mkdir(parents=True)
+    scratch=folder/"SG1024.pt"
+    scratch.write_bytes(b"scratch")
+    assert not la._cleanup_import_cache(cache,folder,{"mesh":str(folder/"Static.glb")})
+    assert scratch.exists()
+    outside=tmp_path/("b"*32)
+    outside.mkdir()
+    (outside/"SG1024.pt").write_bytes(b"unsafe")
+    (outside/"Static.glb").write_bytes(b"mesh")
+    assert not la._cleanup_import_cache(cache,outside,{"mesh":str(outside/"Static.glb")})
+    assert (outside/"SG1024.pt").exists()
+
+def test_cleanup_lock_does_not_remove_reimport_sources_or_stop_other_cleanup(tmp_path,monkeypatch):
+    cache=tmp_path/"LocalAssets"
+    folder=cache/("a"*32)
+    folder.mkdir(parents=True)
+    source=folder/"Static.glb"
+    locked=folder/"SG1024.pt"
+    other=folder/"raw.npz"
+    for p in (source,locked,other):
+        p.write_bytes(b"fixture")
+    real_unlink=Path.unlink
+    def unlink(path,*a,**kw):
+        if path==locked:
+            raise PermissionError("locked by another process")
+        return real_unlink(path,*a,**kw)
+    monkeypatch.setattr(Path,"unlink",unlink)
+    assert not la._cleanup_import_cache(cache,folder,{"mesh":str(source)})
+    assert locked.exists() and source.exists()
+    assert not other.exists()

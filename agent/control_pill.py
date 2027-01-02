@@ -241,6 +241,8 @@ class Pill:
                 self.chat.follow()
             self.island.update(self.shown)
             if getattr(self,"ticks",0)%3 == 0:
+                import asset_preview
+                asset_preview.tick(self,_LANG.startswith("ru"))
                 pill_files.follow(self,_LANG.startswith("ru"))
                 pill_files.progress(self)
             for _request in self._brain_requests():
