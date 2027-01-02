@@ -168,3 +168,33 @@ def test_voice_revision_requires_actual_input_for_current_visible_preview(tmp_pa
         assert broker.revise_voice("Remove the beard, retain the pose.")
         assert future.result(timeout=3)==ap.Revision("Remove the beard, retain the pose.")
         assert not broker.revise_voice("change again")
+
+def test_all_review_strings_use_project_localization():
+    import localization as loc
+    languages=set(loc.UI_LOCALIZATION)
+    assert languages==set(loc._ASSET_PREVIEW)
+    keys=set(loc._ASSET_PREVIEW["en"])
+    assert {"asset_preview_object_title","asset_preview_texture_title","asset_preview_hint",
+            "asset_preview_placeholder","asset_preview_revise","asset_preview_cancel",
+            "asset_preview_generate","asset_preview_apply","asset_preview_wait"}<=keys
+    for language in languages:
+        assert set(loc._ASSET_PREVIEW[language])==keys
+        for key in keys:
+            value=loc._(key,language)
+            assert value==loc._ASSET_PREVIEW[language][key] and value.strip()
+            assert value!=key
+
+
+@pytest.mark.parametrize("language",["en","ru","uk","es","zh","hi","fr","de"])
+@pytest.mark.parametrize("decision",[True,False])
+def test_localized_explicit_preview_voice_decisions(tmp_path,language,decision):
+    from localization import _
+    broker=ap.Broker()
+    with ThreadPoolExecutor() as pool:
+        future=pool.submit(broker.wait,tmp_path/"preview.png","fixture",lambda:None,
+                           display_timeout=2,answer_timeout=2)
+        req=wait_request(broker)
+        broker.mark_shown(req)
+        key="asset_preview_voice_confirm" if decision else "asset_preview_voice_cancel"
+        assert broker.answer_text(req,_(key,language))
+        assert future.result(timeout=3) is decision

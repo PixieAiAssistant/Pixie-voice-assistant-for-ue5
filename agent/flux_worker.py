@@ -241,6 +241,10 @@ def execute(command, cwd):
     return dict(**budget.report(), min_free_gpu_mb=budget.free-budget.peak+budget.base, min_free_ram_mb=ram)
 
 
+class PhotoBackgroundError(ValueError):
+    """The inexpensive cutout cannot isolate the object confidently."""
+
+
 def photo(path, folder):
     """Retain alpha or remove only a connected, near-uniform backdrop."""
     from PIL import ImageOps
@@ -256,7 +260,7 @@ def photo(path, folder):
         edge = np.concatenate((rgb[0],rgb[-1],rgb[:,0],rgb[:,-1]))
         bg = np.median(edge,axis=0)
         if np.percentile(np.linalg.norm(edge-bg,axis=1),90)>36:
-            raise ValueError("Complex background: use a cutout or a photo on a plain background")
+            raise PhotoBackgroundError("Complex background: use a cutout or a photo on a plain background")
         dist = np.linalg.norm(rgb-bg,axis=2)
         seed = np.zeros_like(dist,dtype=bool)
         seed[[0,-1]]=True
@@ -266,7 +270,7 @@ def photo(path, folder):
         image.putalpha(alpha)
     bbox=alpha.getbbox()
     if not bbox or np.mean(np.asarray(alpha)>127)<.01:
-        raise ValueError("No clear foreground in reference")
+        raise PhotoBackgroundError("No clear foreground in reference")
     folder.mkdir(exist_ok=True,parents=True)
     crop=image.crop(bbox)
     side=round(max(crop.size)*1.2)
@@ -277,6 +281,63 @@ def photo(path, folder):
     canvas.paste(cut,mask=cut.getchannel("A"))
     canvas.save(folder/"input.png")
     canvas.save(folder/"reference.png")
+
+
+def normalize_photo(path, target):
+    """Decode and orient a user image without altering the depicted object."""
+    from PIL import ImageOps
+    with Image.open(path) as src:
+        if src.width*src.height > 32_000_000:
+            raise ValueError("Reference too large")
+        image=ImageOps.exif_transpose(src).convert("RGBA")
+    image.thumbnail((1536,1536),Image.Resampling.LANCZOS)
+    canvas=Image.new("RGB",image.size,"white")
+    canvas.paste(image,mask=image.getchannel("A"))
+    target=Path(target)
+    target.parent.mkdir(parents=True,exist_ok=True)
+    canvas.save(target)
+
+
+def prepare_photo(path,folder):
+    """Preserve simple photos exactly; mark complex ones for a FLUX edit."""
+    folder=Path(folder)
+    folder.mkdir(parents=True,exist_ok=True)
+    try:
+        photo(path,folder)
+    except PhotoBackgroundError:
+        normalize_photo(path,folder/"photo-input.png")
+        result={"needs_flux":True}
+    else:
+        result={"needs_flux":False}
+    tmp=folder/"photo-preparation.tmp"
+    tmp.write_text(json.dumps(result),encoding="utf8")
+    tmp.replace(folder/"photo-preparation.json")
+
+
+def texture_photo(path,folder,max_size=2048):
+    """Use the attached material itself: center crop without distortion,
+    then the same periodic edge blend as the normal FLUX material pipeline."""
+    from PIL import ImageOps
+    with Image.open(path) as src:
+        if src.width*src.height > 32_000_000:
+            raise ValueError("Reference too large")
+        rgba=ImageOps.exif_transpose(src).convert("RGBA")
+    if min(rgba.size)<32:
+        raise ValueError("Texture reference too small")
+    canvas=Image.new("RGB",rgba.size,"white")
+    canvas.paste(rgba,mask=rgba.getchannel("A"))
+    side=min(canvas.size)
+    if max_size not in (512,2048):
+        raise ValueError("Invalid texture size limit")
+    size=min(max_size,2048 if side>1024 else 1024 if side>512 else 512)
+    x,y=(canvas.width-side)//2,(canvas.height-side)//2
+    source=canvas.crop((x,y,x+side,y+side)).resize((size,size),Image.Resampling.LANCZOS)
+    folder=Path(folder)
+    folder.mkdir(parents=True,exist_ok=True)
+    source.save(folder/"reference.png")
+    tile=Image.fromarray(periodic(np.asarray(source))).resize((size,size),Image.Resampling.LANCZOS)
+    tile.save(folder/"T_Surface_BaseColor.png")
+    (folder/"flux.json").write_text(json.dumps({"source":"attached_photo","crop":[x,y,side,side]}),encoding="utf8")
 
 
 def generate(sd, models, folder, subject, surface, edit=None):
@@ -322,6 +383,15 @@ if __name__ == "__main__":
         sys.exit(0)
     if sys.argv[1:2] == ["--photo"]:
         photo(Path(sys.argv[2]),Path(sys.argv[3]))
+        sys.exit(0)
+    if sys.argv[1:2] == ["--prepare-photo"]:
+        prepare_photo(Path(sys.argv[2]),Path(sys.argv[3]))
+        sys.exit(0)
+    if sys.argv[1:2] == ["--normalize-photo"]:
+        normalize_photo(Path(sys.argv[2]),Path(sys.argv[3]))
+        sys.exit(0)
+    if sys.argv[1:2] == ["--texture-photo"]:
+        texture_photo(Path(sys.argv[2]),Path(sys.argv[3]),int(sys.argv[4]) if len(sys.argv)>4 else 2048)
         sys.exit(0)
     parser = argparse.ArgumentParser()
     parser.add_argument("--edit",type=Path)

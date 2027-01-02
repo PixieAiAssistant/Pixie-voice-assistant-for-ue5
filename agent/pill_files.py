@@ -107,7 +107,7 @@ def picker(panel,ru):
     menu.tk_popup(panel.root.winfo_rootx(),panel.root.winfo_rooty()+panel.h)
 
 
-def progress(panel):
+def progress(panel,lang="en"):
     from job_manager import jobs, HEAVY_JOB_LABELS
     labels={**HEAVY_JOB_LABELS,'local_asset':'3D','material':'Material'}
     active=[j for j in jobs.list(active_only=True) if j.kind in labels and time.time()-j.created>=2] if panel.shown else []
@@ -146,10 +146,20 @@ def progress(panel):
                "Surface properties":"Свойства поверхности","Combining textures":"Сборка текстур",
                "UV and normals":"Развёртка и нормали","Visibility":"Видимость",
                "Importing and checking mesh/material":"Импорт и проверка"}.get(stage,stage)
-    if panel.clip_ru:
-        stage={"Revising reference with FLUX":"Исправляю изображение",
-               "Awaiting reference approval":"Жду подтверждения",
-               "Cleaning temporary generation files":"Уборка временных файлов"}.get(stage,stage)
+    from localization import _ as loc
+    stage_key={
+        "Awaiting reference approval":"asset_preview_wait",
+        "Revising reference with FLUX":"asset_preview_revision",
+        "Cleaning temporary generation files":"asset_preview_clean",
+        "Prepare photo":"asset_preview_prepare_photo",
+        "FLUX remove background":"asset_preview_remove_bg",
+        "Prepare texture photo":"asset_preview_prepare_texture",
+        "FLUX edit":"asset_preview_edit_photo",
+        "Pixie: analyzing reference material":"asset_preview_analyze",
+        "Assessing reference material: local fallback":"asset_preview_analyze_fallback",
+    }.get(stage)
+    if stage_key:
+        stage=loc(stage_key,lang)
     if stage.startswith("GameAsset-Tex "):
         stage=("Текстурирование " if panel.clip_ru else "Texture denoising ")+stage.split(" ",1)[1]
     if percent is not None and "%" not in stage:

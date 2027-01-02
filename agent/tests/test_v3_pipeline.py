@@ -17,7 +17,7 @@ def test_v3_runtime_requires_managed_install(tmp_path):
 
 @pytest.mark.parametrize("tile",[False,True])
 @pytest.mark.parametrize("use_live",[False,True])
-@pytest.mark.parametrize("approve",[False,True])
+@pytest.mark.parametrize("approve",[False,True,None])
 def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live,approve):
     import sys
     import local_assets as la
@@ -47,6 +47,8 @@ def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live,approve):
     def approve_reference(image,prompt,check,kind='object'):
         assert image.name=="reference-original.png"
         assert len(calls)==1 and any(x.endswith("v3_reference.py") for x in calls[0])
+        if approve is None:
+            raise ValueError("Reference approval timed out; generation not started")
         return approve
 
     with patch("licensing.is_pro_active",return_value=True), \
@@ -69,9 +71,17 @@ def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live,approve):
         job=Mock(cancel_requested=False,created=time.time())
         ok,summary=runner(job)
         assert preview.call_count==1
+        if approve is None:
+            assert not ok and "timed out" in summary and "Resume ID" in summary
+            retained=next((tmp_path/"Saved/PixieGenerated/LocalAssets").iterdir())
+            assert (retained/"completed.json").exists()
+            assert la._cache_state(retained)["state"]=="failed"
+            assert len(calls)==1
+            return
         if not approve:
             assert not ok and "Reference rejected" in summary
             assert len(calls)==1
+            assert not list((tmp_path/"Saved/PixieGenerated/LocalAssets").iterdir())
             return
         assert ok,summary
         scripts=[next(Path(x).name for x in c if x.endswith(".py")) for c in calls]
@@ -218,8 +228,8 @@ def test_edit_pipeline_reuses_exact_image_before_any_heavy_stage(tmp_path,monkey
 @pytest.mark.parametrize("answer,route",[
     ("one","tile"),("multiple","unique"),("uncertain","unique"),(None,"tile"),(None,"unique")
 ])
-@pytest.mark.parametrize("edit",[False,True])
-def test_attached_photo_approved_then_classified_before_mesh(tmp_path,monkeypatch,answer,route,edit):
+@pytest.mark.parametrize("edit,complex_bg",[(False,False),(False,True),(True,True)])
+def test_attached_photo_approved_then_classified_before_mesh(tmp_path,monkeypatch,answer,route,edit,complex_bg):
     import time,sys
     import local_assets as la
     import content_tools as ct
@@ -234,14 +244,23 @@ def test_attached_photo_approved_then_classified_before_mesh(tmp_path,monkeypatc
             cmd=list(map(str,cmd))
             script=next(Path(x).name for x in cmd if x.endswith(".py"))
             calls.append((script,cmd))
-            if "--photo" in cmd:
-                path=Path(cmd[cmd.index("--photo")+2])
+            if "--prepare-photo" in cmd:
+                path=Path(cmd[cmd.index("--prepare-photo")+2])
                 path.mkdir(parents=True,exist_ok=True)
-                assert Path(cmd[cmd.index("--photo")+1])==source
-                (path/"reference.png").write_bytes(b"prepared approved photo")
-                (path/"cut.png").write_bytes(b"prepared cutout")
+                assert Path(cmd[cmd.index("--prepare-photo")+1])==source
+                (path/"photo-preparation.json").write_text(json.dumps({"needs_flux":complex_bg}))
+                if complex_bg:
+                    (path/"photo-input.png").write_bytes(b"prepared approved photo")
+                else:
+                    (path/"reference.png").write_bytes(b"prepared approved photo")
+                    (path/"cut.png").write_bytes(b"prepared cutout")
+            if "--normalize-photo" in cmd:
+                path=Path(cmd[cmd.index("--normalize-photo")+2])
+                path.parent.mkdir(parents=True,exist_ok=True)
+                assert Path(cmd[cmd.index("--normalize-photo")+1])==source
+                path.write_bytes(b"prepared approved photo")
             if script=="v3_reference.py":
-                assert edit and "--edit" in cmd
+                assert (edit or complex_bg) and "--edit" in cmd
                 path=Path(cmd[cmd.index(str(root/"models"))+1])
                 assert Path(cmd[cmd.index("--edit")+1]).read_bytes()==b"prepared approved photo"
                 (path/"reference-original.png").write_bytes(b"edited approved photo")
@@ -253,14 +272,16 @@ def test_attached_photo_approved_then_classified_before_mesh(tmp_path,monkeypatc
         def poll(self):return self.returncode
         def __enter__(self):return self
         def __exit__(self,*args):pass
-    approved=b"edited approved photo" if edit else b"prepared approved photo"
+    flux=edit or complex_bg
+    approved=b"edited approved photo" if flux else b"prepared approved photo"
     def approve(image,prompt,check,**kw):
         assert image.read_bytes()==approved
-        assert len(calls)==1+int(edit) and "--photo" in calls[0][1]
+        assert len(calls)==1+int(flux)
+        assert ("--normalize-photo" if edit else "--prepare-photo") in calls[0][1]
         return True
     def classify(image,check):
         assert image.read_bytes()==approved
-        assert len(calls)==1+int(edit)
+        assert len(calls)==1+int(flux)
         return answer
     monkeypatch.setattr("licensing.is_pro_active",lambda:True)
     monkeypatch.setattr("local_materials.enabled",lambda:True)
@@ -282,7 +303,7 @@ def test_attached_photo_approved_then_classified_before_mesh(tmp_path,monkeypatc
     assert result[0],result
     classifier.assert_called_once()
     scripts=[script for script,_ in calls]
-    assert scripts.count("v3_reference.py")==int(edit) # only redraw when explicitly requested
+    assert scripts.count("v3_reference.py")==int(flux) # only edits or complex-background fallback
     tile_calls=[(i,cmd) for i,(script,cmd) in enumerate(calls) if script=="flux_worker.py" and "--surface" in cmd]
     if route=="tile":
         assert len(tile_calls)==1
@@ -293,3 +314,60 @@ def test_attached_photo_approved_then_classified_before_mesh(tmp_path,monkeypatc
         assert "v3_albedo.py" not in scripts
     else:
         assert not tile_calls and "v3_albedo.py" in scripts
+
+@pytest.mark.parametrize("edit",[False,True])
+def test_attached_texture_preserved_unless_explicit_edit(tmp_path,monkeypatch,edit):
+    import time,sys
+    import local_assets as la
+    import content_tools as ct
+    python=Path(sys.executable)
+    root=tmp_path/"pack";root.mkdir()
+    (root/".pixie-local-v1").write_text("sg")
+    source=tmp_path/"brick.png";source.write_bytes(b"attached brick image")
+    calls=[]
+    class Proc:
+        returncode=0
+        def __init__(self,cmd,**kwargs):
+            cmd=list(map(str,cmd))
+            script=next(Path(x).name for x in cmd if x.endswith(".py"))
+            calls.append((script,cmd))
+            if "--texture-photo" in cmd:
+                path=Path(cmd[cmd.index("--texture-photo")+2])
+                assert Path(cmd[cmd.index("--texture-photo")+1])==source
+                path.mkdir(parents=True,exist_ok=True)
+                (path/"reference.png").write_bytes(b"direct brick sample")
+                (path/"T_Surface_BaseColor.png").write_bytes(b"direct seamless tile")
+            if "--surface" in cmd and "--edit" in cmd:
+                path=Path(cmd[cmd.index(str(root/"models"))+1])
+                assert Path(cmd[cmd.index("--edit")+1]).read_bytes()==b"direct brick sample"
+                path.mkdir(parents=True,exist_ok=True)
+                (path/"reference.png").write_bytes(b"edited brick sample")
+                (path/"T_Surface_BaseColor.png").write_bytes(b"edited seamless tile")
+        def poll(self):return self.returncode
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+    def approve(image,prompt,check,**kw):
+        assert image.name=="T_Surface_BaseColor.png" and kw["kind"]=="texture"
+        assert image.read_bytes()==(b"edited seamless tile" if edit else b"direct seamless tile")
+        assert len(calls)==1+int(edit)
+        return True
+    monkeypatch.setattr("licensing.is_pro_active",lambda:True)
+    monkeypatch.setattr("local_materials.enabled",lambda:True)
+    monkeypatch.setattr(la,"runtime",lambda:(python,root,root/"sd"))
+    monkeypatch.setattr("pixie_files.reference",lambda _:source)
+    gate=Mock(side_effect=approve)
+    monkeypatch.setattr("asset_preview.BROKER.wait",gate)
+    monkeypatch.setattr(ct,"_project_dir",lambda:tmp_path)
+    monkeypatch.setattr("ml_install.gpu_info",lambda:dict(free=10000,available=6000,commit_free=7500))
+    monkeypatch.setattr(la.subprocess,"Popen",Proc)
+    monkeypatch.setattr(la.jobs,"attach_process",lambda *a:True)
+    submit=Mock(return_value=Mock(id=42))
+    monkeypatch.setattr(la.jobs,"submit",submit)
+    la.submit(dict(prompt="brick wall",surface="red brick",reference="attached",surface_only=True,edit_reference=edit,import_to_ue=False))
+    result=submit.call_args.args[2](Mock(cancel_requested=False,created=time.time()))
+    assert result[0],result
+    gate.assert_called_once()
+    scripts=[script for script,_ in calls]
+    assert scripts==["flux_worker.py"]*(1+int(edit))+["marigold_worker.py","view_pipeline.py"]
+    assert sum("--edit" in cmd for _,cmd in calls)==int(edit)
+    assert (root/"runtime/workers/flux_worker.py").is_file()

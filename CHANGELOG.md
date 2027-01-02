@@ -2,6 +2,13 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 2.3.7
+
+* **Prepare attached photos automatically.** Pixie isolates objects from simple backgrounds locally and uses FLUX to remove more complex backgrounds. Review only the prepared image, then proceed with the selected 3D workflow.
+* **Use attached material references directly.** Turn a supplied sample into a seamless material at up to 2K without generative redrawing. Request an edit to use FLUX instead, with the same iterative approval window.
+* The object and texture approval windows, instructions and new progress messages follow all eight Pixie interface languages.
+* **Bounded generation cache.** Explicitly cancelled unpublished jobs are cleaned up. Failed checkpoints are retained for recovery; at the next generation, old failed jobs are removed after seven days or oldest-first above 5 GiB. Published/imported sources and active jobs are protected. Unmarked older caches are not automatically deleted.
+
 ## 2.3.6
 
 * Uploaded photos and edited photo references now use the same material classification as generated references, after review and before geometry. If the scene depicts one repeating surface, FLUX creates the material swatch from the exact approved reference; otherwise the unique-texture workflow is used. Internal swatches do not trigger a second approval window.

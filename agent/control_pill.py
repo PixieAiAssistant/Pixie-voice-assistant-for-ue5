@@ -242,9 +242,9 @@ class Pill:
             self.island.update(self.shown)
             if getattr(self,"ticks",0)%3 == 0:
                 import asset_preview
-                asset_preview.tick(self,_LANG.startswith("ru"))
+                asset_preview.tick(self,_LANG)
                 pill_files.follow(self,_LANG.startswith("ru"))
-                pill_files.progress(self)
+                pill_files.progress(self,_LANG)
             for _request in self._brain_requests():
                 self.toggle_console()
             self.ticks = getattr(self, "ticks", 0) + 1

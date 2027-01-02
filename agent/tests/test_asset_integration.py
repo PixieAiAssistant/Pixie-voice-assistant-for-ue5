@@ -144,6 +144,9 @@ def test_parent_waits_through_import(tmp_path,monkeypatch,import_only,fail_place
         (source.parent/"views"/"render.png").write_bytes(b"scratch")
         (source.parent/"preview-revisions").mkdir()
         (source.parent/"preview-revisions"/"reference.png").write_bytes(b"scratch")
+        (source.parent/"photo-input.png").write_bytes(b"scratch")
+        (source.parent/"original-texture").mkdir()
+        (source.parent/"original-texture"/"reference.png").write_bytes(b"scratch")
         (source.parent/"T_Pixie_NativeNormal.png").write_bytes(b"reimport source")
         return '✅\n{"imported":[{"asset":"/Game/Prop"}]}'
     monkeypatch.setattr(ct,"ue_import",imported)
@@ -170,6 +173,8 @@ def test_parent_waits_through_import(tmp_path,monkeypatch,import_only,fail_place
         assert (folder/"SG1024.pt").exists()==fail_placement
         assert (folder/"views").exists()==fail_placement
         assert (folder/"preview-revisions").exists()==fail_placement
+        assert (folder/"photo-input.png").exists()==fail_placement
+        assert (folder/"original-texture").exists()==fail_placement
         if fail_placement:
             assert "placement failed" in result["result"], result
         else:
@@ -267,3 +272,82 @@ def test_cleanup_lock_does_not_remove_reimport_sources_or_stop_other_cleanup(tmp
     assert not la._cleanup_import_cache(cache,folder,{"mesh":str(source)})
     assert locked.exists() and source.exists()
     assert not other.exists()
+
+
+def test_cache_retention_only_evicts_old_and_over_budget_failed_jobs(tmp_path):
+    import time
+    cache=tmp_path/"LocalAssets"
+    now=time.time()
+    def entry(letter,state,age,size=20):
+        folder=cache/(letter*32)
+        folder.mkdir(parents=True)
+        (folder/"request.json").write_text("{}")
+        (folder/"completed.json").write_text("[]")
+        (folder/"scratch.bin").write_bytes(b"x"*size)
+        if state:
+            (folder/la._CACHE_STATE).write_text(json.dumps({"state":state,"updated":now-age}))
+        return folder
+    old=entry("a","failed",8*86400)
+    over=entry("b","failed",2*86400,2000)
+    recent=entry("c","failed",1)
+    active=entry("d","working",9*86400)
+    published=entry("e","protected",9*86400)
+    unknown=entry("f",None,9*86400)
+    current=entry("1","failed",10*86400)
+    unsafe=entry("2","failed",10*86400)
+    (unsafe/"import.json").write_text("{}")
+    la._prune_failed_cache(cache,(current,),now=now,max_bytes=1024)
+    assert not old.exists() and not over.exists()
+    assert all(p.exists() for p in (recent,active,published,unknown,current,unsafe))
+    assert not la._discard_cache(cache,published)
+    assert la._discard_cache(cache,active)
+    assert published.exists()
+
+
+def test_cache_retention_does_not_follow_redirected_children(tmp_path):
+    cache=tmp_path/"LocalAssets"
+    folder=cache/("a"*32)
+    folder.mkdir(parents=True)
+    (folder/"request.json").write_text("{}")
+    (folder/"completed.json").write_text("[]")
+    la._cache_state(folder,"failed")
+    outside=tmp_path/"unrelated"
+    outside.mkdir()
+    (outside/"keep.txt").write_text("keep")
+    try:
+        (folder/"redirect").symlink_to(outside,target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlink creation unavailable")
+    assert not la._discard_cache(cache,folder)
+    assert (outside/"keep.txt").read_text()=="keep"
+
+
+@pytest.mark.parametrize("side,cap,expected",[(512,2048,512),(900,2048,1024),(1536,2048,2048),(2300,2048,2048),(2300,512,512)])
+def test_attached_texture_resolution(tmp_path,side,cap,expected):
+    # Other application tests intentionally stub parts of Pillow. Use a
+    # fresh interpreter to exercise the real standalone worker.
+    import subprocess,sys
+    probe=subprocess.run([sys.executable,"-B","-c","from PIL import PngImagePlugin"],capture_output=True,text=True)
+    if probe.returncode:
+        pytest.skip("PNG support unavailable in test interpreter")
+    script = """
+import sys
+from pathlib import Path
+from PIL import Image
+from flux_worker import texture_photo
+root=Path(sys.argv[1])
+side,cap,expected=map(int,sys.argv[2:])
+source=root/'source.png'
+Image.new('RGB',(side+12,side),(115,93,76)).save(source)
+folder=root/'tile'
+texture_photo(source,folder,cap)
+for name in ('reference.png','T_Surface_BaseColor.png'):
+    with Image.open(folder/name) as image:
+        assert image.size==(expected,expected)
+        assert image.getpixel((0,0))==(115,93,76)
+"""
+    result=subprocess.run([sys.executable,"-B","-c",script,str(tmp_path),str(side),str(cap),str(expected)],
+                          capture_output=True,text=True,cwd=Path(__file__).resolve().parents[1])
+    if result.returncode and "ModuleNotFoundError" in result.stderr:
+        pytest.skip("Optional worker dependencies unavailable")
+    assert result.returncode==0,result.stderr

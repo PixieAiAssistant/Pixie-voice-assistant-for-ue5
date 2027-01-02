@@ -75,8 +75,8 @@ def _cleanup_import_cache(cache, folder, files):
             "SG512.pt", "SG1024.pt", "uv-input.npz", "uv-packed.npz",
             "UV.glb", "Static.pxh", "Atlas_BaseColor.png",
             "Atlas_NormalGL.png", "Roughness.png", "Metallic.png",
-            "reference-original.png", "reference.png", "input.png", "cut.png",
-            "views", "albedo", "original", "surface", "preview-revisions",
+            "reference-original.png", "reference.png", "input.png", "cut.png", "photo-input.png",
+            "views", "albedo", "original", "original-texture", "surface", "preview-revisions",
         )
         clean = True
         for name in scratch:
@@ -90,6 +90,112 @@ def _cleanup_import_cache(cache, folder, files):
         return clean
     except (OSError, RuntimeError, ValueError):
         return False
+
+
+
+# Only jobs explicitly journaled as disposable may be evicted. Earlier versions
+# did not record whether an import/export was attempted; leave those alone.
+CACHE_MAX_AGE = 7 * 86400
+CACHE_MAX_BYTES = 5 * 1024**3
+_CACHE_STATE = "cache-retention.json"
+
+
+def _safe_cache_tree(cache, folder):
+    """Return size after verifying that every entry is within this job."""
+    import stat
+    cache, folder = Path(cache), Path(folder)
+    def plain(path):
+        st = path.lstat()
+        if path.is_symlink() or getattr(st,"st_file_attributes",0) & 0x400:
+            raise OSError("Redirected cache entry")
+        return st
+    if (folder.parent != cache or not re.fullmatch(r"[a-f0-9]{32}", folder.name)
+            or cache.resolve(strict=True) != cache.absolute()
+            or folder.resolve(strict=True) != folder.absolute()):
+        raise ValueError("Invalid job cache path")
+    plain(cache)
+    total=0
+    pending=[folder]
+    while pending:
+        path=pending.pop()
+        st=plain(path)
+        if stat.S_ISDIR(st.st_mode):
+            pending.extend(path.iterdir())
+        elif stat.S_ISREG(st.st_mode):
+            total+=st.st_size
+        else:
+            raise OSError("Unexpected cache entry")
+    return total
+
+
+def _cache_state(folder, value=None):
+    path=folder/_CACHE_STATE
+    if folder.is_symlink() or folder.resolve()!=folder.absolute() or getattr(folder.lstat(),"st_file_attributes",0)&0x400:
+        if value is not None:
+            raise OSError("Redirected cache directory")
+        return None
+    if value is not None:
+        temporary=folder/(_CACHE_STATE+".tmp")
+        if path.is_symlink() or temporary.is_symlink():
+            raise OSError("Redirected cache state")
+        temporary.write_text(json.dumps({"state":value,"updated":time.time()}),encoding="utf8")
+        temporary.replace(path)
+        return value
+    try:
+        if path.is_symlink():
+            return None
+        result=json.loads(path.read_text("utf8"))
+        return result if isinstance(result,dict) else None
+    except (OSError,ValueError):
+        return None
+
+
+def _discard_cache(cache,folder):
+    """Never remove a published/exported job, or follow redirected entries."""
+    try:
+        state=_cache_state(folder)
+        if (not state or state.get("state") not in {"working","failed"}
+                or (folder/"import.json").exists()):
+            return False
+        _safe_cache_tree(cache,folder)
+        if not (folder/"request.json").is_file() or not (folder/"completed.json").is_file():
+            return False
+        shutil.rmtree(folder)
+        return True
+    except (OSError,RuntimeError,ValueError):
+        return False
+
+
+def _prune_failed_cache(cache, exclude=(), *, now=None, max_age=CACHE_MAX_AGE,
+                        max_bytes=CACHE_MAX_BYTES):
+    """Called under the serialized local GPU job lock; retain active/source jobs."""
+    now=time.time() if now is None else now
+    entries=[]
+    try:
+        for folder in cache.iterdir():
+            if folder in exclude or not folder.is_dir() or not re.fullmatch(r"[a-f0-9]{32}",folder.name):
+                continue
+            try:
+                state=_cache_state(folder)
+                if (not state or state.get("state")!="failed"
+                        or (folder/"import.json").exists()
+                        or not (folder/"completed.json").is_file()
+                        or not (folder/"request.json").is_file()):
+                    continue
+                updated=float(state["updated"])
+                size=_safe_cache_tree(cache,folder)
+                entries.append((updated,size,folder))
+            except (OSError,RuntimeError,ValueError,TypeError,KeyError):
+                continue
+        total=sum(size for _,size,_ in entries)
+        for updated,size,folder in sorted(entries):
+            if now-updated>max_age or total>max_bytes:
+                # Recheck the state immediately before deletion.
+                state=_cache_state(folder)
+                if state and state.get("state")=="failed" and _discard_cache(cache,folder):
+                    total-=size
+    except OSError:
+        pass
 
 
 def _wait_for_stage(label, script, params, required, check, progress, *, timeout=180):
@@ -150,8 +256,8 @@ def stage_floor(script,operation,profile):
     if script=="flux_worker.py":
         if operation=="--mesh":
             return 6400 if eco else 7552
-        if operation=="--photo":
-            return 3200
+        if operation in {"--photo","--prepare-photo","--normalize-photo","--texture-photo"}:
+            return 0
         return 4864
     if script=="v3_reference.py":
         return 4864
@@ -250,8 +356,8 @@ def schemas():
         "if a second brain is connected, otherwise explain. Wait for job result. Never retry in cloud.",
         {"prompt": {"type":"string", "description":"Complete visual brief including explicit style"},
          "surface": {"type":"string", "description":"Describe all finishes, colors and their placement on the object"},
-         "reference":{"type":"string","description":"attached or exact filename explicitly named on Desktop/Downloads. Use for photo to 3D."},
-         "edit_reference":{"type":"boolean","description":"Edit supplied image with FLUX only if explicitly requested before 3D."},
+         "reference":{"type":"string","description":"Attached image or exact local filename: object photo, standalone texture sample or material-only revision."},
+         "edit_reference":{"type":"boolean","description":"True only when the user explicitly requests changes to their attached object or texture image; false preserves the source."},
          "surface_only": {"type":"boolean"}, "height_m":{"type":"number"},
          "texture_mode":{"type":"string","enum":["auto","unique","tile"],
              "description":"Auto uses a repeating material only for clearly homogeneous props; unique gives V3 appearance. Tile requires a single uniform material without unique markings."},
@@ -342,8 +448,6 @@ def submit(args):
     edit = truthy(args.get("edit_reference"))
     if edit and not ref:
         raise ValueError("Editing needs an explicit reference")
-    if ref and (reuse or only):
-        raise ValueError("Photo input requires a new static object")
     photo = pixie_files.reference(str(ref)) if ref else None
     # Leave existing 2D and texture-only reuse routes intact. The approved
     # managed static-prop pipeline never silently calls GameAsset-Tex.
@@ -414,18 +518,40 @@ def submit(args):
     policy = "oxidized" if oxidized else "bare" if metal else "dielectric" if truthy(args.get("dielectric")) else "mixed"
 
     def run(job):
+        from asset_preview import PreviewRejected
+        _prune_failed_cache(cache, (folder,source))
         try:
-            return generate(job)
+            if resume:
+                state=_cache_state(folder)
+                if state and state.get("state")=="failed":
+                    _safe_cache_tree(cache,folder)
+                    _cache_state(folder,"working")
+            result=generate(job)
+            return result
+        except PreviewRejected as exc:
+            removed=_discard_cache(cache,folder)
+            return False, str(exc)+("" if removed else " Temporary files retained.")
         except (ValueError,OSError) as exc:
             if job.cancel_requested:
                 return False, "Cancelled by user"
             return False, str(exc)+(" Resume ID "+key if (folder/"completed.json").exists() else "")
-
         finally:
+            # Do not mark an imported/exported job disposable after a later
+            # placement or bookkeeping failure. Preserve failed checkpoints.
             if folder.exists() and (folder/"request.json").exists():
-                with (folder/"runs.jsonl").open("a",encoding="utf8") as log:
-                    log.write(json.dumps(dict(submitted=job.created,elapsed=time.time()-job.created,
-                                              resume=bool(resume),cancelled=job.cancel_requested))+"\n")
+                try:
+                    state=_cache_state(folder)
+                    if state and state.get("state")=="working":
+                        if job.cancel_requested and _discard_cache(cache,folder):
+                            pass
+                        else:
+                            _cache_state(folder,"failed")
+                    if folder.exists():
+                        with (folder/"runs.jsonl").open("a",encoding="utf8") as log:
+                            log.write(json.dumps(dict(submitted=job.created,elapsed=time.time()-job.created,
+                                                      resume=bool(resume),cancelled=job.cancel_requested))+"\n")
+                except OSError:
+                    pass
 
     def generate(job):
         import asset_ledger
@@ -438,6 +564,9 @@ def submit(args):
         if shutil.disk_usage(cache.parent).free < 512 * 1024**2:
             raise ValueError("Less than 512 MiB available in project cache")
         folder.mkdir(parents=True,exist_ok=bool(resume))
+        if managed and photo:
+            from ml_install import sync_photo_worker
+            sync_photo_worker(root)
         request = dict(prompt=prompt,surface=surface,height=height,metal=metal,oxidized=oxidized,reuse=reuse)
         request.update(target=target,direction=args.get("placement","right"),identity=identity,replace=replace,project_file=str(project_file),policy=policy,only=only,profile=profile,photo=str(photo),edit=edit)
         if v3:
@@ -454,6 +583,7 @@ def submit(args):
         else:
             manifest.write_text(json.dumps(request), encoding="utf8")
             checkpoint.write_text("[]")
+            _cache_state(folder,"working")
         remaining=iter(completed.copy())
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str,[root/"pixie-deps",root/"meshSG/deps"])),
                    CUDA_MODULE_LOADING="LAZY",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1",HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
@@ -509,7 +639,8 @@ def submit(args):
             history=asset_preview.review_loop(folder,canonical,prompt,kind,revision,check,
                        lambda p,value:_write_checkpoint(p,value,check),job.add_progress,
                        downstream_started=any(label not in
-                           {"FLUX reference","Prepare photo","FLUX edit","FLUX surface"} for label in completed))
+                           {"FLUX reference","Prepare photo","FLUX edit","FLUX remove background",
+                            "Prepare texture photo","FLUX surface"} for label in completed))
             nonlocal reviewed_surface,revised_policy
             if history:
                 reviewed_surface=(surface+"; Latest approved corrections override earlier material details. "+
@@ -641,7 +772,19 @@ def submit(args):
         views = folder/"views"
         output = folder/"Static.glb"
         if only or reuse:
-            stage("FLUX surface","flux_worker.py","--surface",sd,root/"models",folder/"surface","--",surface)
+            if photo:
+                if edit:
+                    # Preserve the sample in a separate directory; only the
+                    # explicit requested changes go through FLUX.
+                    stage("Prepare texture photo","flux_worker.py","--texture-photo",photo,folder/"original-texture","512")
+                    stage("FLUX surface","flux_worker.py","--surface",sd,root/"models",folder/"surface",
+                          "--edit",folder/"original-texture/reference.png","--",
+                          "Edit the supplied material reference only as requested. Preserve its other characteristics. "+surface)
+                else:
+                    # No generative redraw for a requested exact sample.
+                    stage("Prepare texture photo","flux_worker.py","--texture-photo",photo,folder/"surface")
+            else:
+                stage("FLUX surface","flux_worker.py","--surface",sd,root/"models",folder/"surface","--",surface)
             color = folder/"surface/T_Surface_BaseColor.png"
             review(folder/"surface","texture")
         if only:
@@ -655,11 +798,24 @@ def submit(args):
                 v3root,_=v3
                 brief=prompt+", "+surface
                 if photo:
-                    photo_dir=folder/"original" if edit else folder
-                    stage("Prepare photo","flux_worker.py","--photo",photo,photo_dir)
                     if edit:
+                        photo_dir=folder/"original"
+                        stage("Prepare photo","flux_worker.py","--normalize-photo",photo,photo_dir/"reference.png")
                         stage("FLUX edit","v3_reference.py",sd,root/"models",folder,
-                              "--edit",photo_dir/"reference.png","--",brief)
+                              "--edit",photo_dir/"reference.png","--",
+                              "Edit this exact object only as requested. Preserve all other details and remove the background if present. "+brief)
+                    else:
+                        stage("Prepare photo","flux_worker.py","--prepare-photo",photo,folder)
+                        preparation=folder/"photo-preparation.json"
+                        # Old resumable photo jobs already have a cutout and
+                        # no preparation receipt. Honour that completed step.
+                        needs_flux=json.loads(preparation.read_text("utf8"))["needs_flux"] if preparation.is_file() else False
+                        if needs_flux:
+                            stage("FLUX remove background","v3_reference.py",sd,root/"models",folder,
+                                  "--edit",folder/"photo-input.png","--",
+                                  "Remove the surrounding background from this exact object, isolate it on a pure white backdrop. "
+                                  "Preserve its identity, proportions, pose, view, colors and all details; do not redesign it. "
+                                  "The intended object is: "+prompt)
                 else:
                     stage("FLUX reference","v3_reference.py",sd,root/"models",folder,"--",brief)
                 review(folder,"object")
@@ -748,6 +904,7 @@ def submit(args):
                 files = {"mesh":str(output)}
                 summary = "Estimated PBR, high-to-low normals. Geometry ID "+source.name
         if not importing:
+            _cache_state(folder,"protected")
             return True, summary+" "+json.dumps(files)
         check()
         job.add_progress("Waiting for Unreal Editor")
@@ -776,6 +933,8 @@ def submit(args):
         if target and identity!=current_identity():
             raise ValueError("Placement target changed. Import stopped.")
         check()
+        # The editor may consume source paths even if import validation fails.
+        _cache_state(folder,"protected")
         reply = ct.ue_import(dict(files=list(files.values()), destination=dest, replace=False,
                                   make_material=only),expected_project=str(project),
                              native_source=native_source,expected_file=str(project_file))

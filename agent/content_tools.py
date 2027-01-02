@@ -1429,6 +1429,11 @@ When the user asks to change a specific detail of the displayed image, call revi
 in English. It edits that exact image and shows another preview; do not call generate_asset again. If the user
 just dislikes it without saying what to change, ask what they want changed. Rejection means stop, not automatic retry.
 Do not proactively speak when the image appears; its review card provides the instructions.
+For an uploaded object photo use reference=attached; edit_reference=true only for explicitly requested changes.
+Background removal is automatic if needed, without restyling the object. For an attached standalone texture,
+use generate_asset with surface_only=true and reference=attached (or the exact named file). Set edit_reference=true
+only when the user requests visual changes; otherwise tile the actual attached image without generative redraw.
+Use apply_to and slot for an explicitly requested material assignment. Do not ignore a supplied texture sample.
 On local failure report the exact stage and ask before any alternative or paid call.
 """
 

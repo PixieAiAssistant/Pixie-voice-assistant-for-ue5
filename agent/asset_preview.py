@@ -10,6 +10,10 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+class PreviewRejected(ValueError):
+    """Explicit user rejection, distinct from timeouts and technical failures."""
+
+
 DISPLAY_TIMEOUT = 20.0
 ANSWER_TIMEOUT = 600.0
 
@@ -111,8 +115,10 @@ class Broker:
         """Only complete, actual user input; never a model-generated tool call."""
         if req is None:
             return False
-        phrase = re.sub(r"[^\w\s]+", " ", str(text).casefold())
-        phrase = " ".join(phrase.split()).replace("\u0451", "\u0435")
+        def normalize(value):
+            phrase = re.sub(r"[^\w\s]+", " ", str(value).casefold())
+            return " ".join(phrase.split()).replace("\u0451", "\u0435")
+        phrase = normalize(text)
         approve = {"confirm generation", "start generation", "generate this", "yes start generation",
                    "\u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0430\u044e \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u044e",
                    "\u0434\u0430 \u043d\u0430\u0447\u0438\u043d\u0430\u0439 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u044e",
@@ -121,6 +127,9 @@ class Broker:
                    "\u043d\u0430\u0447\u0438\u043d\u0430\u0439 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u044e"}
         decline = {"cancel generation", "reject reference", "\u043e\u0442\u043c\u0435\u043d\u0438 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u044e",
                    "\u043e\u0442\u043c\u0435\u043d\u0430 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0438"}
+        from localization import UI_LOCALIZATION, _ as loc
+        approve.update(normalize(loc("asset_preview_voice_confirm",lang)) for lang in UI_LOCALIZATION)
+        decline.update(normalize(loc("asset_preview_voice_cancel",lang)) for lang in UI_LOCALIZATION)
         with self._lock:
             if self._request is not req or not req.shown or req.answer is not None:
                 return False
@@ -294,7 +303,7 @@ def review_loop(folder, canonical, prompt, kind, revise, check, write, progress,
             write(approved_path,identity)
             return list(state["history"])
         if decision is False:
-            raise ValueError("Reference rejected. Generation not started; wait for a new user request.")
+            raise PreviewRejected("Reference rejected. Generation not started; wait for a new user request.")
         if not isinstance(decision,Revision) or downstream_started:
             raise ValueError("Cannot revise after generation began; start a new request")
         if not state_path.exists():
@@ -306,7 +315,7 @@ def review_loop(folder, canonical, prompt, kind, revise, check, write, progress,
         write(state_path,state)
 
 
-def tick(panel, ru):
+def tick(panel, lang="en"):
     """Render the review card on the existing panel Tk thread, with no voice notification."""
     import tkinter as tk
     import customtkinter as ctk
@@ -314,8 +323,9 @@ def tick(panel, ru):
     from config_loader import load_config
     from PIL import Image, ImageDraw, ImageOps
 
-    def tr(r,e):
-        return r if ru else e
+    from localization import _ as loc
+    def tr(key):
+        return loc(key,lang)
 
     req = BROKER.pending()
     current = getattr(panel, "_asset_preview_req", None)
@@ -336,8 +346,8 @@ def tick(panel, ru):
         panel._asset_preview_win = win
         win.withdraw()
         texture=req.kind=="texture"
-        win.title("Pixie | "+tr("Предпросмотр текстуры" if texture else "Предпросмотр объекта",
-                                "Texture preview" if texture else "Object preview"))
+        title=tr("asset_preview_texture_title" if texture else "asset_preview_object_title")
+        win.title("Pixie | "+title)
         win.attributes("-topmost", True)
         win.resizable(False, False)
         scale=max(0.8,min(2.0,getattr(panel,"scale",1.0)))
@@ -351,8 +361,7 @@ def tick(panel, ru):
                            fg_color=theme.ACCENT_SOFT,text_color=theme.ACCENT_2,
                            corner_radius=8,width=56,height=26)
         badge.pack(side="right",anchor="n")
-        ctk.CTkLabel(heading,text=tr("Предпросмотр текстуры" if texture else "Предпросмотр объекта",
-                                   "Texture preview" if texture else "Object preview"),
+        ctk.CTkLabel(heading,text=title,wraplength=max(140,size-65),justify="left",
                      font=theme.FONT_TITLE,text_color=theme.COLOR_TEXT,anchor="w").pack(side="left")
         with Image.open(req.image) as original:
             if original.width*original.height>16_000_000:
@@ -367,30 +376,29 @@ def tick(panel, ru):
         photo=ctk.CTkImage(light_image=bg,dark_image=bg,size=(size,size))
         win._pixie_photo=photo
         ctk.CTkLabel(card,image=photo,text="",fg_color="transparent").pack(padx=18,pady=(4,12))
-        hint=tr("Можете сказать Pixie, что исправить, или написать ниже.",
-                "Tell Pixie what to change, or type your correction below.")
+        hint=tr("asset_preview_hint")
         ctk.CTkLabel(card,text=hint,font=theme.FONT_SMALL,text_color=theme.COLOR_TEXT_DIM,
                      anchor="w",wraplength=size,justify="left").pack(fill="x",padx=18,pady=(0,6))
         row=ctk.CTkFrame(card,fg_color="transparent")
         row.pack(fill="x",padx=18,pady=(0,12))
-        entry=ctk.CTkEntry(row,placeholder_text=tr("Что изменить?","What should change?"),
+        entry=ctk.CTkEntry(row,placeholder_text=tr("asset_preview_placeholder"),
                            height=40,font=theme.FONT_BODY)
         entry.pack(side="left",expand=True,fill="x",padx=(0,8))
         def revise():
             if BROKER.revise(req,entry.get()):
                 win.withdraw()
-        theme.button(row,tr("Исправить","Revise"),kind="secondary",height=40,width=105,command=revise).pack(side="right")
+        theme.button(row,tr("asset_preview_revise"),kind="secondary",height=40,width=105,command=revise).pack(side="right")
         entry.bind("<Return>",lambda event:revise())
         buttons=ctk.CTkFrame(card,fg_color="transparent")
         buttons.pack(fill="x",padx=18,pady=(0,16))
         def finish(approved):
             if BROKER.answer(req,approved):
                 win.withdraw()
-        theme.button(buttons,tr("Отменить","Cancel"),kind="secondary",height=42,command=lambda:finish(False)).pack(
+        theme.button(buttons,tr("asset_preview_cancel"),kind="secondary",height=42,command=lambda:finish(False)).pack(
             side="left",expand=True,fill="x",padx=(0,6))
-        theme.button(buttons,tr("Применить текстуру" if texture else "Начать 3D",
-                                "Apply texture" if texture else "Generate 3D"),kind="primary",height=42,
-                     command=lambda:finish(True)).pack(side="right",expand=True,fill="x",padx=(6,0))
+        theme.button(buttons,tr("asset_preview_apply" if texture else "asset_preview_generate"),
+                     kind="primary",height=42,command=lambda:finish(True)).pack(
+            side="right",expand=True,fill="x",padx=(6,0))
         win.protocol("WM_DELETE_WINDOW",lambda:finish(False))
         win.bind("<Escape>",lambda event:finish(False))
         win.update_idletasks()

@@ -270,6 +270,31 @@ def unpack(root, profile, stop, progress=print, runtime_only=False):
                    creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
 
 
+def sync_photo_worker(root):
+    """Existing users keep their downloaded ML pack; update only the bundled
+    FLUX worker needed for new CPU preparation modes, with no network access."""
+    root=Path(root).resolve()
+    workers=root/"runtime/workers"
+    for path in (root/"runtime",workers):
+        if path.is_symlink() or getattr(path,"is_junction",lambda:False)():
+            raise ValueError("Unsafe local worker path")
+    if workers.resolve().parent!=root/"runtime":
+        raise ValueError("Unsafe local worker destination")
+    workers.mkdir(parents=True,exist_ok=True)
+    source=Path(__file__).with_name("flux_worker.py")
+    target=workers/"flux_worker.py"
+    if target.is_symlink():
+        raise ValueError("Unsafe FLUX worker file")
+    data=source.read_bytes()
+    if target.is_file() and target.read_bytes()==data:
+        return
+    temporary=workers/"flux_worker.py.pixie-update"
+    if temporary.is_symlink():
+        raise ValueError("Unsafe FLUX worker update")
+    temporary.write_bytes(data)
+    temporary.replace(target)
+
+
 def install_workers(runtime):
     """Update packaged CPU workers independently of the model downloads."""
     workers = runtime/"workers"
