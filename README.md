@@ -1,3 +1,5 @@
+🌐 **English** · [**Русский**](docs/readme/README.ru.md) · [**Español**](docs/readme/README.es.md) · [**简体中文**](docs/readme/README.zh.md) · [**हिन्दी**](docs/readme/README.hi.md) · [**Français**](docs/readme/README.fr.md) · [**Deutsch**](docs/readme/README.de.md) · [**Українська**](docs/readme/README.uk.md)
+
 > [!IMPORTANT]
 > **🎁 Giveaway: 1,000 free one-month Pixie Pro subscriptions**
 >
