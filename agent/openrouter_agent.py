@@ -339,6 +339,8 @@ def parse_models(data: Any) -> list[dict]:
             "context_length": context,
             "prompt_price": _per_million(pricing.get("prompt")),
             "completion_price": _per_million(pricing.get("completion")),
+            "reasoning_metadata": True,
+            "reasoning": dict(item["reasoning"]) if isinstance(item.get("reasoning"),dict) else None,
         })
     return out
 
@@ -417,7 +419,7 @@ def sync_models(api_key: str | None = None, max_age: float = MODELS_MAX_AGE, for
     last saved list is kept, so the picker still shows prices from the previous sync.
     """
     models, fetched_at = load_models_cache()
-    if models and not force and time.time() - fetched_at < max_age:
+    if models and models[0].get("reasoning_metadata") and not force and time.time() - fetched_at < max_age:
         return models, fetched_at
     try:
         fresh = list_models(api_key=api_key, timeout=timeout, tools_only=False)
@@ -432,6 +434,38 @@ def sync_models(api_key: str | None = None, max_age: float = MODELS_MAX_AGE, for
     fetched_at = time.time()
     save_models_cache(fresh, fetched_at)
     return fresh, fetched_at
+
+
+_reasoning_snapshot = (None,0.0,[])
+
+
+def model_reasoning_options(model: str, *, rows=None) -> tuple[str,...]:
+    """Return verified gateway options for one model; absent metadata is default only."""
+    global _reasoning_snapshot
+    if rows is None:
+        # The console polls often; don't parse the entire on-disk catalog each frame.
+        cache_path=models_cache_path()
+        try:
+            signature=(str(cache_path),cache_path.stat().st_mtime_ns)
+        except OSError:
+            signature=(str(cache_path),0)
+        cached_signature,checked,cached_rows=_reasoning_snapshot
+        now=time.monotonic()
+        if cached_signature==signature and now-checked<10:
+            rows=cached_rows
+        else:
+            rows,_=load_models_cache()
+            _reasoning_snapshot=(signature,now,rows)
+    entry = next((r for r in rows if r.get("id") == model),None)
+    if not entry or not isinstance(entry.get("reasoning"),dict):
+        return ()
+    r=entry["reasoning"]
+    allowed=("minimal","low","medium","high","xhigh","max")
+    efforts=r.get("supported_efforts", "missing")
+    levels=list(allowed) if efforts is None else [x for x in allowed if isinstance(efforts,list) and x in efforts]
+    if r.get("mandatory") is False:
+        levels.insert(0,"off")
+    return tuple(levels)
 
 
 def tools_models(models: list[dict]) -> list[dict]:
@@ -506,7 +540,7 @@ SYSTEM_PROMPT = """You are the heavy-lifting partner of Pixie, a voice assistant
 for Unreal Engine 5 developers). Pixie (a real-time voice model) handles simple requests herself and delegated THIS
 task to you ({model}) because it needs deep work: C++ or other programming, complex logic, debugging, refactoring,
 builds, Windows automation, scripts, installing/configuring software or long multi-step operations on the PC. Work
-autonomously; never stop to ask for permission. The user can watch your work live in the Pixie console and may type
+autonomously within granted permissions. Pixie may show the user an approval request for sensitive tools; never bypass a denied operation or try an equivalent tool to evade it. The user can watch your work live in the Pixie console and may type
 messages to you there: a message from the user in the middle of the task is a correction or an extra instruction,
 follow it.
 
@@ -599,6 +633,8 @@ def extract_completion(data: Any) -> dict:
         "finish_reason": str(choice.get("finish_reason") or ""),
         "usage": usage,
         "reasoning": _message_text(message.get("reasoning") or message.get("reasoning_content")),
+        "reasoning_details": message.get("reasoning_details") if isinstance(message.get("reasoning_details"),list) else None,
+        "reasoning_replay": message.get("reasoning") if isinstance(message.get("reasoning"),str) else message.get("reasoning_content") if isinstance(message.get("reasoning_content"),str) else None,
     }
 
 
@@ -785,11 +821,15 @@ _SKIP_DIRS = {".git", "binaries", "intermediate", "saved", "deriveddatacache", "
 
 
 class _ToolError(Exception):
-    """A tool misuse the model can fix: it comes back as a ❌ text, never as a crash."""
+    """A tool misuse the model can fix: it comes back as a failed tool result, never as a crash."""
+
+
+class _PermissionDenied(_ToolError):
+    """A denied or expired approval terminates the current batch without retrying it."""
 
 
 def _norm(path: str) -> str:
-    return os.path.normcase(os.path.abspath(path))
+    return os.path.normcase(os.path.realpath(os.path.abspath(path)))
 
 
 def _is_under(path: str, base: str) -> bool:
@@ -849,6 +889,20 @@ class Toolbox:
     def _stopping(self) -> bool:
         return bool(getattr(self.job, "cancel_requested", False))
 
+    def _require_approval(self, title: str, details: str) -> None:
+        """The provider has no native approval protocol: Pixie must ask before sensitive operations."""
+        import brain_approvals
+        if self.job is None or self._stopping():
+            raise _PermissionDenied("Permission not granted: no active second-brain task.")
+        if len(details) > 10000:
+            raise _ToolError("Permission request is too large to display in full; split the action into reviewable steps.")
+        decision = brain_approvals.request(self.job, title, details, options={"allow":"allow_once", "deny":"deny"})
+        if decision != "allow" or self._stopping():
+            raise _PermissionDenied("Permission not granted. Do not retry this operation or bypass the decision; report it to the user.")
+
+    def _outside_workspace(self, path: str) -> bool:
+        return not self.root or _norm(self.root) == _norm(os.path.expanduser("~")) or not _is_under(path, self.root)
+
     def _write_roots(self, task_files: list[str]) -> list[str]:
         """Explicit paths of the task's locked zone; empty = system-wide access (safety guards still apply)."""
         roots: list[str] = []
@@ -878,7 +932,7 @@ class Toolbox:
         text = str(raw or "").strip().strip('"')
         if not text:
             raise _ToolError("Give a file path.")
-        full = win_system.resolve_path(text, self.root)
+        full = os.path.realpath(win_system.resolve_path(text, self.root))
         if any(_is_under(full, ro) for ro in self.read_only):
             raise _ToolError(f"{self._rel(full)} is read-only: the engine folder and Pixie's own folder are never "
                              "changed.")
@@ -943,6 +997,10 @@ class Toolbox:
         full = self._resolve_write(args.get("path"))
         content = args.get("content")
         content = "" if content is None else str(content)
+        if self._outside_workspace(full):
+            self._require_approval("write_file", json.dumps({"path":full,"content":content},ensure_ascii=False))
+            if self._resolve_write(args.get("path")) != full:
+                raise _ToolError("The target changed while awaiting permission.")
         try:
             parent = os.path.dirname(full)
             if parent:
@@ -955,6 +1013,10 @@ class Toolbox:
 
     def tool_edit_file(self, args: dict) -> str:
         full = self._resolve_write(args.get("path"))
+        if self._outside_workspace(full):
+            self._require_approval("edit_file", json.dumps({"path":full,"old_text":args.get("old_text"),"new_text":args.get("new_text")},ensure_ascii=False))
+            if self._resolve_write(args.get("path")) != full:
+                raise _ToolError("The target changed while awaiting permission.")
         try:
             # Keeps the file's encoding and line ends (a cp1251 or CRLF source used to be rewritten as damaged UTF-8/LF).
             win_system.edit_file(full, args.get("old_text"), args.get("new_text"))
@@ -966,6 +1028,9 @@ class Toolbox:
         full = self._resolve_write(args.get("path"))
         raw = args.get("recursive")
         recursive = raw is True or str(raw).strip().lower() in ("1", "true", "yes", "on")
+        self._require_approval("delete_path", json.dumps({"path":full,"recursive":recursive},ensure_ascii=False))
+        if self._resolve_write(args.get("path")) != full:
+            raise _ToolError("The target changed while awaiting permission.")
         try:
             return win_system.delete_path(full, recursive=recursive)
         except win_system.SystemToolError as exc:
@@ -1082,11 +1147,19 @@ class Toolbox:
             raise _ToolError(f"Security: the command was blocked ({reason}). Do not try to work around it with "
                              "another command: tell the user this must be done by hand.")
         shell = str(args.get("shell") or "cmd").strip().lower()
+        if shell not in ("cmd", "powershell", "pwsh", "ps"):
+            raise _ToolError("Unknown shell: use cmd or powershell.")
         cwd_raw = str(args.get("cwd") or "").strip()
         cwd = win_system.resolve_path(cwd_raw, self.root) if cwd_raw else (self.root or os.path.expanduser("~"))
         if not os.path.isdir(cwd):
             raise _ToolError(f"Working folder not found: {cwd}")
         timeout = max(5, min(600, _as_int(args.get("timeout"), 120)))
+        cwd = os.path.realpath(cwd)
+        self._require_approval("run_command", json.dumps({"shell":shell,"cwd":cwd,"timeout":timeout,"command":command},ensure_ascii=False))
+        # Do not let a path change between displaying and running the request.
+        original = win_system.resolve_path(cwd_raw, self.root) if cwd_raw else (self.root or os.path.expanduser("~"))
+        if os.path.realpath(original) != cwd or not os.path.isdir(cwd):
+            raise _ToolError("The working directory changed while awaiting permission.")
         output = tempfile.TemporaryFile()
         try:
             if shell in ("powershell", "pwsh", "ps"):
@@ -1130,7 +1203,8 @@ class Toolbox:
             return "❌ cancelled by the user"
         if timed_out:
             return f"⏱ The command did not finish in {timeout} s and was stopped.\n{tail}".strip()
-        return f"exit code {proc.returncode}\n{tail}".strip()
+        prefix = "" if proc.returncode == 0 else "\u274c "
+        return f"{prefix}exit code {proc.returncode}\n{tail}".strip()
 
     # ------------------------------------------------------------------ dispatch
     def call(self, name: str, args: Any) -> str:
@@ -1147,7 +1221,16 @@ class Toolbox:
                 return f"❌ {name}: {exc}"
         if self.mcp is not None and name in self.mcp.tool_names:
             try:
+                # OpenRouter is a model API, not an IDE process. Its desktop or arbitrary-code MCP tools
+                # also need explicit approval. Ordinary Unreal editor operations stay in the normal workflow.
+                sensitive = name in {"execute_unreal_python", "kill_process", "open_app", "open_url", "type_text", "press_key", "window_control", "unreal_mcp"} or (name == "clipboard" and args.get("action") != "read")
+                if sensitive:
+                    self._require_approval(name, json.dumps(args, ensure_ascii=False, indent=2))
+                if self._stopping():
+                    raise _ToolError("cancelled by the user")
                 return self.mcp.call_tool(name, args)[:TOOL_RESULT_LIMIT]
+            except _ToolError as exc:
+                return "\u274c " + str(exc)
             except OpenRouterError as exc:
                 return f"❌ {name}: {exc.message}"
             except Exception as exc:
@@ -1267,7 +1350,7 @@ def compact_history(messages: list[dict], budget: int = CONTEXT_BUDGET, keep_rec
     """Keeps a long task inside the model's context: once the history is bigger than `budget` characters,
     old tool results (all but the last `keep_recent`) are cut down to their head. Returns how many were trimmed."""
     def size() -> int:
-        return sum(len(str(m.get("content") or "")) + len(json.dumps(m.get("tool_calls") or "")) for m in messages)
+        return sum(len(str(m.get("content") or "")) + len(json.dumps(m.get("tool_calls") or "")) + len(json.dumps(m.get("reasoning_details") or m.get("reasoning") or "")) for m in messages)
 
     if size() <= budget:
         return 0
@@ -1302,13 +1385,30 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
         return False, "cancelled by the user"
     language = str(cfg.get("claude_reply_language") or cfg.get("openrouter_reply_language") or "English")
     timeout_min = max(0.05, float(cfg.get("openrouter_timeout_min") or cfg.get("claude_timeout_min") or 60))
-    deadline = time.monotonic() + timeout_min * 60
+    run_meta = getattr(job, "meta", {})
+    run_number = getattr(job, "run_number", 1)
+    budget = run_meta.get("_openrouter_budget") if isinstance(run_meta, dict) else None
+    if not isinstance(budget, dict) or budget.get("run") != run_number:
+        budget = {"run": run_number, "deadline": time.monotonic() + timeout_min * 60, "cost": 0.0, "turns": 0}
+        if isinstance(run_meta, dict):
+            run_meta["_openrouter_budget"] = budget
+    deadline = budget["deadline"]
     max_turns = int(cfg.get("openrouter_max_turns") or 100)
     if max_turns <= 0:
         max_turns = 100
     max_cost = max(0.0, float(cfg.get("openrouter_max_cost_usd") or 0))
     direct = bool(cfg.get("_direct"))
     reasoning = brain_settings.openrouter_reasoning_payload(cfg)
+    selected_effort = str(cfg.get("openrouter_reasoning") or "").strip()
+    if selected_effort:
+        rows,_=load_models_cache()
+        if not any(r.get("id")==model and r.get("reasoning_metadata") for r in rows):
+            try:
+                rows,_=sync_models(timeout=10.0)
+            except Exception:
+                rows=[]
+        if selected_effort not in model_reasoning_options(model,rows=rows):
+            return False, f"OpenRouter: reasoning '{selected_effort}' is not verified for {model}. Choose the model default or refresh the model catalog."
 
     mcp_client: McpClient | None = None
     mcp_failed = False
@@ -1388,6 +1488,8 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
     def save_meta() -> None:
         try:
             meta["_messages"] = messages
+            budget["cost"] += total_cost
+            budget["turns"] += turns
             meta.update(model=model, prompt_tokens=int(meta.get("prompt_tokens") or 0) + prompt_tokens,
                         completion_tokens=int(meta.get("completion_tokens") or 0) + completion_tokens,
                         turns=int(meta.get("turns") or 0) + turns)
@@ -1404,7 +1506,9 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
     failures={}
     recent=[]
     completed=[]
-    while turns < max_turns:
+    while budget["turns"] + turns < max_turns:
+        if max_cost > 0 and budget["cost"] + total_cost >= max_cost:
+            return stop(False, f"OpenRouter stopped the task: the per-task cost limit of ${max_cost:.2f} was reached. No further tool calls were made.")
         if cancel():
             return stop(False, "cancelled by the user")
         remaining = deadline - time.monotonic()
@@ -1437,26 +1541,36 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
         cost = usage.get("cost")
         if isinstance(cost, (int, float)) and cost > 0:
             total_cost += float(cost)
+        # The provider has already billed this response. Check it before any side effects or success report.
+        if max_cost > 0 and budget["cost"] + total_cost >= max_cost:
+            return stop(False, f"OpenRouter stopped the task: the per-task cost limit of ${max_cost:.2f} was reached. No further tool calls were made.")
+        if time.monotonic() >= deadline:
+            return stop(False, "OpenRouter exceeded its task time limit; no further tool calls were made.")
         if result.get("reasoning"):
             _event(job, "thinking", result["reasoning"][:EVENT_TEXT_LIMIT])
 
         calls, content = result["tool_calls"], result["content"]
+        reasoning_replay = {}
+        if result.get("reasoning_details") is not None:
+            reasoning_replay["reasoning_details"] = result["reasoning_details"]
+        elif result.get("reasoning_replay") is not None:
+            reasoning_replay["reasoning"] = result["reasoning_replay"]
         if not calls:
             reason=result["finish_reason"].lower()
             if reason in {"error","content_filter","length"} or not content.strip():
                 final = content.strip() or "OpenRouter returned no complete answer."
                 final += f" (Incomplete result: {reason or 'empty response'}.)"
-                messages.append({"role":"assistant", "content":content or final})
+                messages.append({"role":"assistant", "content":content or final, **reasoning_replay})
                 return stop(False, final)
             if getattr(job, "inbox", None):
                 # The user typed something while the model was writing its final answer: keep going.
-                messages.append({"role": "assistant", "content": content or ""})
+                messages.append({"role": "assistant", "content": content or "", **reasoning_replay})
                 _event(job, "assistant", content)
                 continue
             final = content.strip()
             if mcp_failed:
                 final += " (The Unreal tools were not available to OpenRouter in this task.)"
-            messages.append({"role": "assistant", "content": content or final})
+            messages.append({"role": "assistant", "content": content or final, **reasoning_replay})
             return stop(True, final)
         if content.strip():
             _event(job, "assistant", content.strip())
@@ -1464,7 +1578,7 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
             "id": call["id"] or f"call_{turns}_{index}", "type": "function",
             "function": {"name": call["name"], "arguments": _args_text(call["arguments"])},
         } for index, call in enumerate(calls)]
-        messages.append({"role": "assistant", "content": content or None, "tool_calls": assistant_calls})
+        messages.append({"role": "assistant", "content": content or None, "tool_calls": assistant_calls, **reasoning_replay})
         for call in assistant_calls:
             if cancel():
                 return stop(False, "cancelled by the user")
@@ -1476,11 +1590,11 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
                     job.add_progress(step)
                 except Exception:
                     pass
-            _event(job, "tool", step or name, name=name, args=_args_text(args)[:EVENT_TEXT_LIMIT])
+            _event(job, "tool", step or name, name=name, tool_id=call["id"], args=_args_text(args)[:EVENT_TEXT_LIMIT])
             text = arg_error or toolbox.call(name, args)
             text = str(text)
-            _event(job, "tool_result", text[:EVENT_TEXT_LIMIT], name=name,
-                   error=text.lstrip().startswith(("❌", "⛔")))
+            failed = bool(arg_error or text.lstrip().startswith(("\u274c", "\u26d4", "Error:")) or re.match(r"exit code (?!0(?:\s|$))-?\d+", text.lstrip()))
+            _event(job, "tool_result", text[:EVENT_TEXT_LIMIT], name=name, tool_id=call["id"], error=failed)
             messages.append({"role": "tool", "tool_call_id": call["id"], "name": name,
                              "content": text[:TOOL_RESULT_LIMIT]})
             signature=(name,hash(call["function"]["arguments"]),hash(text))
@@ -1488,7 +1602,9 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
             if any(len(recent)>=3*n and recent[-n:]==recent[-2*n:-n]==recent[-3*n:-2*n] for n in range(1,5)):
                 return stop(False,f"Stopped a repeated tool loop at {name}. Partial result only. "
                             f"Recent replies: {', '.join(completed[-8:])}. Completion unverified.")
-            if text.lstrip().startswith(("❌","⛔","Error:")) or arg_error:
+            if failed:
+                if "Permission not granted" in text[:160]:
+                    return stop(False, f"Stopped at {name}: permission not granted. No further actions were attempted.")
                 failure_key=(name,call["function"]["arguments"])
                 failures[failure_key]=failures.get(failure_key,0)+1
                 if name.endswith("generate_asset") or failures[failure_key]>=2:
@@ -1498,9 +1614,6 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
                 failures.clear()
             if cancel():
                 return stop(False, "cancelled by the user")
-        if max_cost > 0 and total_cost >= max_cost:
-            return stop(False, f"OpenRouter stopped the task: the per-task cost limit of ${max_cost:.2f} was reached "
-                               f"after {turns} steps. Last step: {_last_step(job)}.")
     return stop(False, f"OpenRouter stopped after {max_turns} steps without a final answer. "
                        f"Partial result only. Recent tool replies: {', '.join(completed[-8:]) or 'none'}. Completion unverified. "
                        f"Last step: {_last_step(job)}.")

@@ -64,20 +64,11 @@ class OptionsTest(unittest.TestCase):
 
     def test_gemini_thinking_settings(self):
         self.assertEqual(brain_settings.gemini_model_configs("", ""), {})
-        cfg25 = brain_settings.gemini_model_configs("gemini-2.5-pro", "medium")
-        self.assertEqual(cfg25["overrides"][0]["match"], {"model": "gemini-2.5-pro"})
-        self.assertEqual(cfg25["overrides"][0]["modelConfig"]["generateContentConfig"]["thinkingConfig"],
-                         {"thinkingBudget": 4096})
+        self.assertEqual(brain_settings.gemini_model_configs("gemini-2.5-pro", "medium"),{})
         cfg3 = brain_settings.gemini_model_configs("gemini-3.1-pro-preview", "low")
-        self.assertEqual(cfg3["overrides"][0]["modelConfig"]["generateContentConfig"]["thinkingConfig"],
-                         {"thinkingLevel": "LOW"})
-        auto = brain_settings.gemini_model_configs("", "high")
-        targets = [o["match"]["model"] for o in auto["overrides"]]
-        self.assertEqual(targets, ["auto", "auto-gemini-2.5", "auto-gemini-3"])
-        self.assertEqual(auto["overrides"][0]["modelConfig"]["generateContentConfig"]["thinkingConfig"],
-                         {"thinkingBudget": 8192})
-        self.assertEqual(auto["overrides"][2]["modelConfig"]["generateContentConfig"]["thinkingConfig"],
-                         {"thinkingLevel": "HIGH"})
+        self.assertEqual(cfg3["overrides"][0]["modelConfig"]["generateContentConfig"]["thinkingConfig"],{"thinkingLevel":"LOW"})
+        self.assertEqual(brain_settings.gemini_model_configs("", "high"),{})
+        self.assertEqual(brain_settings.gemini_model_configs("gemini-3-pro-preview", "medium"),{})
 
 
 class CommandTest(unittest.TestCase):
@@ -109,18 +100,13 @@ class CommandTest(unittest.TestCase):
     def test_gemini_settings_file_has_mcp_and_thinking(self):
         import cli_brains
         folder = tempfile.mkdtemp(prefix="gemini_cfg_")
-        path = cli_brains._gemini_settings(folder, {"url": "http://127.0.0.1:9/mcp", "token": "tok"},
-                                           {"gemini_model": "gemini-2.5-pro", "gemini_reasoning": "low"})
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        self.assertIn("mcpServers", data)
-        self.assertEqual(data["mcpServers"]["pixie"]["headers"]["Authorization"], "Bearer tok")
-        self.assertEqual(data["modelConfigs"]["overrides"][0]["modelConfig"]["generateContentConfig"]
-                         ["thinkingConfig"], {"thinkingBudget": 1024})
-        only_reasoning = cli_brains._gemini_settings(folder, None, {"gemini_reasoning": "high"})
-        data2 = json.loads(Path(only_reasoning).read_text(encoding="utf-8"))
-        self.assertNotIn("mcpServers", data2)
-        self.assertIn("modelConfigs", data2)
-        self.assertEqual(cli_brains._gemini_settings(folder, None, {}), "")
+        path = cli_brains._gemini_settings(folder, {"url":"http://127.0.0.1:9/mcp","token":"tok"},
+                                           {"gemini_model":"gemini-3.1-pro-preview","gemini_reasoning":"low"})
+        data=json.loads(Path(path).read_text(encoding="utf-8"))
+        self.assertEqual(data["mcpServers"]["pixie"]["headers"]["Authorization"],"Bearer tok")
+        self.assertEqual(data["modelConfigs"]["overrides"][0]["modelConfig"]["generateContentConfig"]["thinkingConfig"],{"thinkingLevel":"LOW"})
+        self.assertEqual(cli_brains._gemini_settings(folder,None,{"gemini_reasoning":"high"}),"")
+        self.assertEqual(cli_brains._gemini_settings(folder,None,{}),"")
 
     def test_gemini_command_model_flag(self):
         import cli_brains
@@ -164,7 +150,8 @@ class OpenRouterPayloadTest(unittest.TestCase):
         cfg = {"openrouter_api_key": "sk-test", "openrouter_model": "m/x", "openrouter_max_turns": 2,
                "openrouter_max_cost_usd": 1.0, "openrouter_timeout_min": 5, **config}
         job = Job(9, "openrouter", "t", [])
-        with mock.patch.object(orr, "_urlopen", Http()):
+        rows=[{"id":"m/x","reasoning_metadata":True,"reasoning":{"supported_efforts":["high","none"],"mandatory":False}}]
+        with mock.patch.object(orr, "_urlopen", Http()),mock.patch.object(orr,"load_models_cache",return_value=(rows,0)):
             ok, text = orr.run_task(job, "m/x", "TASK", cfg, root, None)
         self.assertTrue(ok, text)
         return seen[0]
@@ -179,8 +166,8 @@ class WiringTest(unittest.TestCase):
     def test_home_card_has_model_reasoning_rows_and_codex_slider(self):
         src = (AGENT / "app_shell.py").read_text(encoding="utf-8")
         self.assertIn("_render_brain_settings", src)
-        self.assertIn("brain_settings.MODEL_OPTIONS", src)
-        self.assertIn("brain_settings.REASONING_OPTIONS", src)
+        self.assertIn("brain_settings.model_choices", src)
+        self.assertIn("brain_settings.reasoning_choices", src)
         self.assertIn("CTkSlider", src)
         self.assertIn("brain_model_label", src)
         self.assertIn("brain_reasoning_label", src)
@@ -205,19 +192,18 @@ class WiringTest(unittest.TestCase):
     def test_home_pick_callbacks_save_the_provider_specific_values(self):
         try:
             import app_shell
-        except Exception as exc:      # the CI unit-test step runs before customtkinter is installed
+        except Exception as exc:
             self.skipTest(f"app_shell needs the GUI dependencies: {exc}")
-        d = object.__new__(app_shell.Dashboard)
-        d._lang = "en"
-        d.data = {"claude_reasoning": "high"}
-        with mock.patch.object(app_shell, "update_config",
-                               side_effect=lambda **kw: {**d.data, **kw}):
-            app_shell.Dashboard._on_brain_model_pick(d, "codex", "GPT-6.2 Sol")
-            self.assertEqual(d.data["codex_model"], "gpt-6.2-sol")
-            app_shell.Dashboard._on_brain_reasoning_pick(d, "codex", "Ultra")
-            self.assertEqual(d.data["codex_reasoning"], "ultra")
-            app_shell.Dashboard._save_brain_reasoning(d, "claude", "not-a-level")
-            self.assertEqual(d.data["claude_reasoning"], "")
+        d=object.__new__(app_shell.Dashboard);d._lang="en";d.data={"claude_reasoning":"high"};d._refresh_heavy=lambda **_:None
+        model_choices=[("","brain_model_default","Default"),("gpt-6.2-sol",None,"GPT-6.2 Sol")]
+        efforts=[("","brain_reasoning_default","Default"),("high","brain_reasoning_high","High")]
+        with mock.patch.object(app_shell,"update_config",side_effect=lambda **kw:{**d.data,**kw}),mock.patch.object(brain_settings,"model_choices",return_value=model_choices),mock.patch.object(brain_settings,"reasoning_choices",return_value=efforts):
+            app_shell.Dashboard._on_brain_model_pick(d,"codex","GPT-6.2 Sol")
+            self.assertEqual(d.data["codex_model"],"gpt-6.2-sol")
+            app_shell.Dashboard._on_brain_reasoning_pick(d,"codex","High")
+            self.assertEqual(d.data["codex_reasoning"],"high")
+            app_shell.Dashboard._save_brain_reasoning(d,"codex","ultra")
+            self.assertEqual(d.data["codex_reasoning"],"high","unsupported choice must never be saved")
 
     def test_chat_who_shows_gemini_orchestrator_and_model(self):
         brain_console._LANG = "en"
@@ -229,18 +215,20 @@ class WiringTest(unittest.TestCase):
         self.assertIn("Gemini 2.5 Pro", specific)
         self.assertNotIn("orchestrator", specific.lower())
 
-    def test_chat_reasoning_choice_updates_config_and_the_session(self):
+    def test_chat_reasoning_choice_updates_only_the_selected_idle_session(self):
         import config_loader as cl
-        d = object.__new__(brain_console.BrainConsole)
-        d._close_reason_menu = lambda: None
-        d._refresh = lambda: None
-        d._cfg_cache = (0.0, {})
-        job = SimpleNamespace(meta={"run_cfg": {}})
-        d._job = lambda: job
-        with mock.patch.object(cl, "update_config") as upd:
-            brain_console.BrainConsole._set_reasoning(d, "openrouter", "high")
-        upd.assert_called_once_with(openrouter_reasoning="high")
-        self.assertEqual(job.meta["run_cfg"]["openrouter_reasoning"], "high")
+        d=object.__new__(brain_console.BrainConsole);d._close_reason_menu=lambda:None;d._refresh=lambda:None;d._flash=lambda _text:None;d._cfg_cache=(0,{})
+        d._brain_config=lambda:{"openrouter_model":"m/x"}
+        job=SimpleNamespace(meta={"requested_model":"m/x","reasoning_requested":"low"},active=False,kind="openrouter")
+        d._job=lambda:job
+        choices=[("","brain_reasoning_default","Default"),("high","brain_reasoning_high","High")]
+        with mock.patch.object(cl,"update_config") as upd,mock.patch.object(brain_settings,"reasoning_choices",return_value=choices):
+            brain_console.BrainConsole._set_reasoning(d,"openrouter","high")
+            self.assertEqual(job.meta["next_reasoning"],"high")
+            job.active=True
+            brain_console.BrainConsole._set_reasoning(d,"openrouter","")
+            self.assertEqual(job.meta["next_reasoning"],"high")
+        upd.assert_not_called()
 
 
 if __name__ == "__main__":

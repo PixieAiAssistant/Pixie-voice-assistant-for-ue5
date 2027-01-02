@@ -340,7 +340,10 @@ def _make_work(provider: str, status, run_cfg: dict, ctx: dict, mcp, runner, fir
                 ui_cfg = job.meta.get("run_cfg") or {}
                 if reasoning_key in ui_cfg:
                     run_cfg[reasoning_key] = ui_cfg[reasoning_key]
+                job.meta["requested_model"] = str(run_cfg.get(brain_settings.model_key(provider)) or "")
+                job.meta["reasoning_requested"] = str(run_cfg.get(reasoning_key) or "")
                 if provider == "openrouter":
+                    job.meta["requested_model"] = status.model
                     fn = runner or openrouter_agent.run_task
                     extra = {"history": past} if past else {}
                     ok, text = fn(job, status.model, prompt, run_cfg, project_dir, endpoint, extra_dirs, **extra)
@@ -358,11 +361,10 @@ def _make_work(provider: str, status, run_cfg: dict, ctx: dict, mcp, runner, fir
                     extra = {"resume": sid} if sid else {}
                     ok, text = fn(job, status.cli, prompt, run_cfg, project_dir, endpoint, extra_dirs, **extra)
                     sid = job.meta.get("session_id") or ""
-                can_continue = not job.cancel_requested and (provider not in SESSION_PROVIDERS or bool(sid)) and (provider != "openrouter" or bool(past))
+                can_continue = ok and not job.cancel_requested and (provider not in SESSION_PROVIDERS or bool(sid)) and (provider != "openrouter" or bool(past))
                 left = job.final_messages(can_continue)
                 if not left or not can_continue or job.cancel_requested:
-                    if left:
-                        job.add_event("system", "Some queued messages were not delivered; send them again in a new run.")
+                    job.report_undelivered(left)
                     return ok, text
                 prompt = "Message from the user (typed in the Pixie console): " + "\n\n".join(left)
         finally:
@@ -396,7 +398,8 @@ def start_task(provider: str, task: str, args: dict, *, config: dict, jobs: JobM
     run_cfg.setdefault("claude_reply_language", ctx.get("reply_language") or "English")
     run_cfg["_direct"] = direct
     meta = {"task": task, "provider": provider, "zone_pretty": ctx["zone"], "direct": direct,
-            "ctx": ctx, "run_cfg": {}}  # session UI overrides only; never store the credentials
+            "ctx": ctx, "run_cfg": {}, "requested_model": str(run_cfg.get(brain_settings.model_key(provider)) or ""),
+            "reasoning_requested": str(run_cfg.get(brain_settings.reasoning_key(provider)) or "")}  # never store credentials
     if provider == "openrouter":
         run_cfg["task_files"] = _split(args.get("files"))
         meta["task_files"] = list(run_cfg["task_files"])
@@ -405,11 +408,10 @@ def start_task(provider: str, task: str, args: dict, *, config: dict, jobs: JobM
     else:
         jobs.max_parallel[provider] = max(1, int(config.get(f"{provider}_max_parallel") or config.get("claude_max_parallel") or 1))
     work = _make_work(provider, status, run_cfg, ctx, mcp, runner, prompt)
-    job = jobs.submit(provider, title, work, resources=zone, announce=not direct, meta=meta)
+    job = jobs.submit(provider, title, work, resources=zone, announce=not direct, meta=meta,
+                      user_message=task, user_source="" if direct else "pixie")
     if not isinstance(job, Job):
         return f"❌ Could not start: {job.describe()}"
-    if direct and hasattr(job, "add_event"):
-        job.add_event("user", task)
     return job, status
 
 
@@ -451,22 +453,34 @@ def console_send(text: str, job_id: int | None = None, provider: str | None = No
         return False, "Pixie is still starting: the console is not connected yet.", None
     jobs: JobManager = _console["jobs"]
     config = dict(_console["config"]() or {})
-    job = jobs.get(job_id) if job_id else None
+    job = jobs.get(job_id) if job_id is not None else None
+    if job_id is not None and job is None:
+        return False, "This session no longer exists. Select a chat or start a new one.", None
+    expected_run = job.run_number if job is not None else None
     if job is not None and job.active:
-        if not job.push_message(text):
+        if not job.push_message(text, expected_run=expected_run):
             return False, "The current run is stopping or finishing. Wait for it to finish, then send again.", job
         return True, "sent", job
     mcp = _console["mcp"]()
     if job is not None:
         meta = job.meta
         provider = job.kind
-        run_cfg = dict(config)  # refresh credentials, model and limits for every resumed run
+        run_cfg = dict(config)  # refresh credentials and limits; keep this conversation on its own model.
+        model_key=brain_settings.model_key(provider)
+        reasoning_key=brain_settings.reasoning_key(provider)
+        if "requested_model" in meta:
+            requested=str(meta.get("requested_model") or "")
+            if provider!="gemini" and not requested and meta.get("model"):
+                requested=str(meta["model"])
+            run_cfg[model_key]=requested
+        if "reasoning_requested" in meta or "next_reasoning" in meta:
+            run_cfg[reasoning_key]=str(meta.get("next_reasoning",meta.get("reasoning_requested","")) or "")
         run_cfg["_direct"] = True
         ctx = dict(meta.get("ctx") or _console["context"]() or {})
         run_cfg.setdefault("claude_reply_language", ctx.get("reply_language") or "English")
         if provider == "openrouter":
             run_cfg["task_files"] = list(meta.get("task_files") or (meta.get("run_cfg") or {}).get("task_files") or [])
-        status, problem = _status(provider, config)
+        status, problem = _status(provider, run_cfg)
         if problem:
             return False, problem, job
         if provider == "openrouter":
@@ -480,10 +494,9 @@ def console_send(text: str, job_id: int | None = None, provider: str | None = No
                 label = cli_brains.LABELS.get(provider, "Claude")
                 return False, f"This {label} task has no session to continue: start a new chat.", job
             work = _make_work(provider, status, run_cfg, ctx, mcp, None, text, resume=sid)
-        job.add_event("user", text)
-        # The next run uses the newly loaded config, not an earlier override.
-        meta["run_cfg"] = {}
-        resumed = jobs.resume(job.id, work, announce=False, direct=True)
+        # Only the winner of the resume transition may modify this conversation or append a message.
+        resumed = jobs.resume(job.id, work, announce=False, direct=True, user_message=text,
+                              expected_run=expected_run, clear_run_cfg=True)
         if isinstance(resumed, str):
             return False, resumed, job
         return True, "resumed", job

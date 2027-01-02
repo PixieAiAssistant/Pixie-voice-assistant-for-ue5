@@ -36,6 +36,7 @@ import threading
 import time
 
 import brain_settings
+import brain_approvals
 import tkinter as tk
 import tkinter.font as tkfont
 
@@ -60,7 +61,7 @@ RED = "#ff6b62"
 CODE_BG = "#101015"
 
 STATE_COLORS = {"running": VIOLET, "queued": AMBER, "stopping": AMBER, "done": GREEN, "failed": RED,
-                "cancelled": TEXT_FAINT}
+                "cancelled": TEXT_FAINT, "approval": AMBER}
 COLUMN = 760                # max width of the transcript column (logical px)
 POLL_MS = 180
 RENDER_MAX_EVENTS = 60      # transcript entries drawn per tick: opening a busy task never freezes the window
@@ -308,6 +309,8 @@ class ProviderStatus:
                 self.label = "Claude Code" + (f" · {model}" if model else "")
                 self.ready, self.detail = st.ready, st.code
             self.provider = provider if provider in ("openrouter", "codex", "gemini", "opencode") else "claude"
+            if self.ready:
+                brain_settings.refresh_catalog(self.provider,cfg,getattr(st,"cli",None))
         except Exception as exc:
             logger.debug("brain status: %s", exc)
             self.ready, self.detail = False, "error"
@@ -322,6 +325,8 @@ status = ProviderStatus()
 def lamp_state() -> str:
     """The panel lamp: working | queued | failed | ready | off."""
     status.refresh()
+    if brain_approvals.pending():
+        return "queued"
     try:
         import claude_tools
         state = claude_tools.heavy_state()
@@ -429,10 +434,16 @@ class BrainConsole:
         self.list_sig = None
         self.header_sig = None
         self.sending = False
+        self._selection_version = 0
+        self._drafts = {}
+        self._last_event = None
+        self._approval_id = None
         self.notice = ""
         self.notice_until = 0.0
         self._composer_sig = None
         self._dots = 0                       # tool-call markers ("●") drawn so far: recoloured by their result
+        self._tool_dots = {}
+        self._last_tool_dots = {}
         self._last_assistant = ""
         self._fonts: dict = {}
         self._pending: list = []             # callbacks from worker threads, run in the Tk thread by _poll
@@ -548,6 +559,10 @@ class BrainConsole:
         self.meta_lbl.pack(side="right", padx=(0, px(20)))
         tk.Frame(main, bg=BORDER, height=max(1, px(1))).pack(fill="x")
 
+        # A visible notice even when the sidebar is collapsed or another chat is selected.
+        self.other_approval = self._permission_button(main, "", self._open_pending_approval,
+                                                       notice=True, parent_bg=BG)
+
         # composer (packed first at the bottom so the transcript takes the rest)
         self.composer = tk.Canvas(main, bg=BG, highlightthickness=0, height=px(118))
         self.composer.pack(side="bottom", fill="x")
@@ -584,6 +599,30 @@ class BrainConsole:
         self.input.bind("<FocusIn>", lambda _e: self._draw_composer())
         self.input.bind("<FocusOut>", lambda _e: self._draw_composer())
         self._enable_clipboard(self.input)
+
+        # Pinned above the composer, independently of transcript rendering.
+        self.approval_card = tk.Frame(main, bg=SURFACE, highlightbackground=BORDER_HI, highlightthickness=1)
+        self.approval_title = tk.Label(self.approval_card, bg=SURFACE, fg=AMBER, font=self.f_bold,
+                                       justify="left", anchor="w", height=2)
+        self.approval_title.pack(fill="x", padx=px(12), pady=(px(7), px(2)))
+        details_box = tk.Frame(self.approval_card, bg=CODE_BG, height=px(86))
+        details_box.pack(fill="x", padx=px(12))
+        details_box.pack_propagate(False)
+        self.approval_details = tk.Text(details_box, bg=CODE_BG, fg=TEXT, font=self.f_mono_small,
+                                        wrap="word", height=4, width=1, relief="flat", padx=px(6), pady=px(4),
+                                        bd=0, highlightthickness=0)
+        details_scroll = SlimScrollbar(details_box, self.approval_details.yview, scale=self.s,
+                                       bg=CODE_BG, height=1)
+        self.approval_details.configure(yscrollcommand=details_scroll.set, state="disabled")
+        details_scroll.pack(side="right", fill="y")
+        self.approval_details.pack(side="left", fill="both", expand=True)
+        self.approval_options = tk.Frame(self.approval_card, bg=SURFACE)
+        self.approval_options.pack(fill="x", padx=px(12), pady=(px(4), px(8)))
+        def fit_permission_title(e):
+            width = max(px(100), e.width-px(24))
+            lines = 1 if self._measure(self.approval_title.cget("text"), self.f_bold) <= width else 2
+            self.approval_title.configure(wraplength=width, height=lines)
+        self.approval_card.bind("<Configure>", fit_permission_title)
 
         body = tk.Frame(main, bg=BG)
         body.pack(fill="both", expand=True)
@@ -935,6 +974,8 @@ class BrainConsole:
         """A stopped task stays 'stopping' until its runner has really ended."""
         if job is not None and job.active and getattr(job, "cancel_requested", False):
             return "stopping"
+        if job is not None and brain_approvals.pending(job):
+            return "approval"
         return job.state if job is not None else ""
 
     def _stop_hover(self, value: bool):
@@ -998,10 +1039,24 @@ class BrainConsole:
         provider = str(cfg.get("heavy_provider") or status.provider or "opencode").strip().lower()
         return provider if provider in brain_settings.PROVIDERS else "opencode"
 
+    def _session_model_config(self,provider: str) -> dict:
+        cfg=dict(self._brain_config())
+        job=self._job()
+        if job is not None and job.kind==provider:
+            if "requested_model" in job.meta:
+                cfg[brain_settings.model_key(provider)]=job.meta["requested_model"] or job.meta.get("model","")
+                if provider=="gemini":
+                    cfg[brain_settings.model_key(provider)]=job.meta["requested_model"]
+            value=job.meta.get("reasoning_requested",cfg.get(brain_settings.reasoning_key(provider),""))
+            if not job.active:
+                value=job.meta.get("next_reasoning",value)
+            cfg[brain_settings.reasoning_key(provider)]=value
+        return cfg
+
     def _reasoning_chip_text(self, provider: str | None = None) -> str:
         provider = provider or self._current_provider()
-        cfg = self._brain_config()
-        level = brain_settings.reasoning_label(provider, cfg.get(brain_settings.reasoning_key(provider)), _LANG)
+        cfg = self._session_model_config(provider)
+        level = brain_settings.selected_reasoning_label(provider,cfg,_LANG)
         return _t("brain_reasoning_chip", level=level)
 
     def _composer_who(self, provider: str, cfg: dict) -> str:
@@ -1030,7 +1085,7 @@ class BrainConsole:
         if job is not None and self._job_state_key(job) == "stopping":
             return _t("brain_stopping")
         provider = self._current_provider(job)
-        who = self._composer_who(provider, self._brain_config())
+        who = self._composer_who(provider, self._session_model_config(provider))
         return f"{who}   ·   {_t('brain_enter_hint')}"
 
     def _close_reason_menu(self):
@@ -1053,12 +1108,17 @@ class BrainConsole:
         """A small dark list in the window's palette: the reasoning mode for this provider."""
         try:
             provider = self._current_provider()
-            cfg = self._brain_config()
-            choices = brain_settings.REASONING_OPTIONS.get(provider, [])
-            if not choices:
+            cfg = self._session_model_config(provider)
+            job=self._job()
+            if job is not None and job.active:
+                self._flash(_t("brain_reasoning_during_run"))
                 return
+            choices = brain_settings.reasoning_choices(provider,cfg)
+            if len(choices)==1:
+                # Off the Tk thread; the next opening uses the real metadata if available.
+                threading.Thread(target=lambda:brain_settings.refresh_catalog(provider,cfg),daemon=True).start()
             self._close_reason_menu()
-            current = brain_settings.normalize_reasoning(provider, cfg.get(brain_settings.reasoning_key(provider)))
+            current = brain_settings.selected_reasoning(provider,cfg)
             pop = tk.Toplevel(self.win)
             pop.overrideredirect(True)
             pop.attributes("-topmost", True)
@@ -1104,11 +1164,18 @@ class BrainConsole:
     def _set_reasoning(self, provider: str, value: str):
         self._close_reason_menu()
         try:
-            from config_loader import update_config
-            update_config(**{brain_settings.reasoning_key(provider): value})
             job = self._job()
-            if job is not None and isinstance(job.meta.get("run_cfg"), dict):
-                job.meta["run_cfg"][brain_settings.reasoning_key(provider)] = value
+            if job is not None and job.active:
+                self._flash(_t("brain_reasoning_during_run"))
+                return
+            cfg=self._session_model_config(provider)
+            if value not in {v for v,_,_ in brain_settings.reasoning_choices(provider,cfg)}:
+                return
+            if job is not None and job.kind==provider:
+                job.meta["next_reasoning"]=value
+            else:
+                from config_loader import update_config
+                update_config(**{brain_settings.reasoning_key(provider): value})
         except Exception as exc:
             logger.debug("brain reasoning save: %s", exc)
         self._cfg_cache = (0.0, {})
@@ -1173,6 +1240,12 @@ class BrainConsole:
         self._set_lamp(lamp_state())
         self.provider_lbl.configure(text=status.label + ("" if status.ready else "  ·  " + _t("brain_not_ready")))
         if self.selected is not None and job is None:
+            self._drafts[self.selected] = self.input.get("1.0", "end-1c")
+            self.input.delete("1.0", "end")
+            draft = self._drafts.pop(None, "")
+            if draft:
+                self.input.insert("1.0", draft)
+            self._selection_version += 1
             self.selected = None
             self.rendered, self.rendered_version = 0, -1
         # header
@@ -1198,6 +1271,7 @@ class BrainConsole:
             self.title_lbl.configure(text=self._fit(job.title, self.f_title, max(px(120), room)))
             if job.version != self.rendered_version:
                 self._render_events(job)
+        self._refresh_approval(job)
         claude_here = (job.kind == "claude") if job is not None else status.provider == "claude"
         if claude_here and not self.cli_btn.winfo_ismapped():
             self.cli_btn.pack(fill="x", before=self.hint_lbl)
@@ -1206,6 +1280,96 @@ class BrainConsole:
         self.cli_btn.configure(fg=TEXT if self._can_open_cli() else TEXT_FAINT)
         self._update_placeholder()
         self._draw_composer(force=False)
+
+    @staticmethod
+    def _approval_label(label):
+        if label in ("allow_once", "allow_session", "deny", "cancel", "expired"):
+            return _t("brain_approval_" + label)
+        return label
+
+    def _permission_button(self, parent, text, command, *, label="", notice=False, parent_bg=SURFACE):
+        """Native button hit-test, keyboard activation, and a rounded Pixie-style face."""
+        fill = TEXT if label == "allow_once" else SURFACE_HI
+        foreground = BG if label == "allow_once" else (AMBER if notice else TEXT)
+        hover = "#ffffff" if label == "allow_once" else BORDER_HI
+        height = self.px(32 if notice else 42)
+        button = tk.Button(parent, text=text, command=command, font=self.f_small, cursor="hand2",
+                           bg=parent_bg, activebackground=parent_bg, fg=foreground,
+                           activeforeground=foreground, relief="flat", overrelief="flat", bd=0,
+                           highlightthickness=0, padx=0, pady=0, takefocus=True, compound="center")
+        button._perm_hover = False
+        button._perm_focus = False
+        def repaint(_e=None):
+            width = max(1,button.winfo_width())
+            if width < self.px(16):
+                width = self.px(90)
+            colour = hover if button._perm_hover else fill
+            edge = ACCENT_HI if button._perm_focus else (ACCENT if label == "allow_session" else colour)
+            img = self._photo(("round",width,height,colour,edge,parent_bg),
+                              lambda: box_image(width,height,self.px(9),colour,edge,parent_bg))
+            if img is not None:
+                button._img = img
+                button.configure(image=img, width=1, height=height,
+                                 wraplength=max(self.px(24),width-self.px(12)))
+            else:
+                button.configure(bg=colour, activebackground=hover,
+                                 wraplength=max(self.px(24),width-self.px(12)), pady=self.px(4))
+        def mode(attribute, value):
+            setattr(button, attribute, value)
+            repaint()
+        for event, attribute, value in (("<Enter>","_perm_hover",True),("<Leave>","_perm_hover",False),
+                                         ("<FocusIn>","_perm_focus",True),("<FocusOut>","_perm_focus",False)):
+            button.bind(event, lambda _e,a=attribute,v=value: mode(a,v), add="+")
+        button.bind("<Configure>", repaint, add="+")
+        repaint()
+        return button
+
+    def _open_pending_approval(self):
+        waiting = brain_approvals.pending()
+        req = next((r for r in waiting if r.job_id != self.selected), None)
+        if req is not None:
+            self.select(req.job_id)
+
+    def _refresh_approval(self, job):
+        others = [r for r in brain_approvals.pending() if r.job_id != self.selected]
+        if others:
+            self.other_approval.configure(text=_t("brain_state_approval") + f" ({len(others)})")
+            if not self.other_approval.winfo_manager():
+                self.other_approval.pack(side="top",fill="x",before=self.composer,padx=self.px(18),pady=self.px(3))
+        else:
+            self.other_approval.pack_forget()
+        requests = brain_approvals.pending(job) if job is not None else ()
+        req = requests[0] if requests else None
+        key = (req.id, len(requests)) if req else None
+        if self._approval_id == key:
+            return
+        self._approval_id = key
+        for child in self.approval_options.winfo_children():
+            child.destroy()
+        if req is None:
+            self.approval_card.pack_forget()
+            return
+        heading = _t("brain_approval_heading") + "  |  " + brain_approvals.display_title(req.title, _LANG)
+        if len(requests) > 1:
+            heading += f"  (+{len(requests)-1})"
+        self.approval_title.configure(text=heading)
+        self.approval_details.configure(state="normal")
+        self.approval_details.delete("1.0", "end")
+        self.approval_details.insert("1.0", brain_approvals.display_details(req.title, req.details, _LANG))
+        self.approval_details.configure(state="disabled")
+        for index, (k, label) in enumerate(req.options):
+            b = self._permission_button(self.approval_options, self._approval_label(label),
+                                        lambda r=req, decision=k: self._resolve_approval(r, decision), label=label)
+            b.grid(row=index//2,column=index%2,sticky="ew",padx=(0,self.px(5)),pady=(0,self.px(3)))
+            self.approval_options.grid_columnconfigure(index%2,weight=1)
+        self.approval_card.pack(side="bottom", fill="x", padx=self.px(18), pady=(0,self.px(4)),
+                                before=self.text.master)
+
+    def _resolve_approval(self, request, option):
+        if self.selected != request.job_id:
+            return
+        brain_approvals.resolve(request.id, request.job_id, request.run_number, option)
+        self._refresh()
 
     def _measure(self, text: str, font) -> int:
         try:
@@ -1283,7 +1447,10 @@ class BrainConsole:
                      anchor="w", justify="left", wraplength=max(px(80), self.side_w - px(40))).pack(
                 fill="x", padx=px(10), pady=px(4))
             return
-        for job in reversed(jobs[-30:]):
+        recent = jobs[-30:]
+        recent_ids = {j.id for j in recent}
+        visible_jobs = [j for j in jobs if j.id not in recent_ids and brain_approvals.pending(j)] + recent
+        for job in reversed(visible_jobs):
             selected = job.id == self.selected
             bg = SURFACE_HI if selected else SIDEBAR
             row = tk.Frame(self.list_frame, bg=SIDEBAR, cursor="hand2")
@@ -1324,7 +1491,11 @@ class BrainConsole:
                    "opencode": "OpenCode"}.get(job.kind, "OpenRouter")
             sub = f"#{job.id} · {who} · " + (_t("brain_state_" + state_key) if job.active else
                                               _ago(job.finished or job.created))
-            t2 = tk.Label(texts, text=sub, bg=bg, fg=TEXT_FAINT, font=self.f_small, anchor="w")
+            if state_key == "approval":
+                # Give the actionable status the available width instead of truncating it behind the provider.
+                sub = _t("brain_state_approval")
+            t2 = tk.Label(texts, text=sub, bg=bg, fg=AMBER if state_key == "approval" else TEXT_FAINT,
+                          font=self.f_small, anchor="w")
             t2.pack(fill="x")
             widgets = (row, back, dot, texts, t1, t2)
             all_bg = (dot, texts, t1, t2, delete_btn)
@@ -1366,11 +1537,22 @@ class BrainConsole:
         t = self.text
         at_bottom = self.scroll.last >= 0.995 or self.rendered == 0
         events = list(job.events)
+        if self.rendered and getattr(self,"_last_event",None) is not None:
+            seq = self._last_event.get("seq")
+            last_index = next((i for i in range(len(events)-1,-1,-1) if events[i] is self._last_event or (seq is not None and events[i].get("seq") == seq)), None)
+            if last_index is None:
+                self.rendered_version = -1
+            else:
+                self.rendered = last_index + 1
         if self.rendered_version == -1 or self.rendered > len(events):
             t.delete("1.0", "end")
             self.rendered = 0
+            self._dots = 0
+            self._tool_dots = {}
+            self._last_tool_dots = {}
             self.rendered_version = -2          # cleared; -1 alone means "rebuild from scratch"
             self._last_assistant = ""
+            self._last_event = None
             if job.meta.get("task") and not job.meta.get("direct") and (not events or events[0]["kind"] != "user"):
                 self._put_user(job.meta["task"], label=_t("brain_from_pixie"))
         if t.tag_ranges("pending_line"):
@@ -1383,6 +1565,7 @@ class BrainConsole:
         total = len(events)
         while self.rendered < total and drawn < RENDER_MAX_EVENTS:
             self._put_event(job, events[self.rendered])
+            self._last_event = events[self.rendered]
             self.rendered += 1
             drawn += 1
             if time.monotonic() >= deadline:
@@ -1390,7 +1573,9 @@ class BrainConsole:
         if self.rendered >= total:
             self.rendered_version = job.version
         if job.state == "running":
-            if getattr(job, "cancel_requested", False):
+            if brain_approvals.pending(job):
+                pending = "!  " + _t("brain_state_approval")
+            elif getattr(job, "cancel_requested", False):
                 pending = "◌  " + _t("brain_stopping")
             else:
                 pending = "●  " + (job.progress[-1] if job.progress else _t("brain_thinking"))
@@ -1412,7 +1597,7 @@ class BrainConsole:
         if len(text) > limit:
             text = text[: limit - 1] + "…"
         if kind == "user":
-            self._put_user(text)
+            self._put_user(text, label=_t("brain_from_pixie") if ev.get("source")=="pixie" else "")
         elif kind == "assistant":
             if text.strip():
                 self._last_assistant = text.strip()
@@ -1429,14 +1614,29 @@ class BrainConsole:
             if name.startswith("mcp__pixie__"):
                 name = name[len("mcp__pixie__"):]
             self._dots += 1
-            t.insert("end", "●  ", ("tool", "tool_dot", f"dot{self._dots}"))
+            tag = f"dot{self._dots}"
+            run = ev.get("run_number", getattr(job, "run_number", 1))
+            tool_id = ev.get("tool_id")
+            if tool_id is not None and tool_id != "":
+                self._tool_dots[(run, str(tool_id))] = tag
+            self._last_tool_dots[run] = tag
+            # Tk retains tag definitions after clearing the transcript. Reset the
+            # dot's color before reusing its name on a rebuild.
+            t.tag_configure(tag, foreground=VIOLET)
+            t.insert("end", "●  ", ("tool", "tool_dot", tag))
             t.insert("end", name, ("tool", "tool_name"))
             t.insert("end", ("  " + target if target else "") + "\n", "tool")
         elif kind == "tool_result":
             lines = [ln for ln in text.strip().splitlines() if ln.strip()]
             err = bool(ev.get("error"))
-            tag = f"dot{self._dots}"
-            if t.tag_ranges(tag):
+            run = ev.get("run_number", getattr(job, "run_number", 1))
+            tool_id = ev.get("tool_id")
+            if tool_id is not None and tool_id != "":
+                # An unknown identified result must not alter an unrelated call.
+                tag = self._tool_dots.get((run, str(tool_id)))
+            else:
+                tag = self._last_tool_dots.get(run)
+            if tag and t.tag_ranges(tag):
                 t.tag_configure(tag, foreground=RED if err else GREEN)
             if not lines:
                 body = _t("brain_no_output")
@@ -1445,8 +1645,15 @@ class BrainConsole:
             else:
                 body = "\n   ".join(ln[:220] for ln in lines[:3]) + "\n   " + _t("brain_more_lines", n=len(lines) - 3)
             t.insert("end", "⎿  " + body + "\n", "tool_err" if err else "tool_out")
+        elif kind == "approval_request":
+            t.insert("end", _t("brain_approval_heading") + ": " + brain_approvals.display_title(text, _LANG) + "\n", "system")
+            details = brain_approvals.display_details(text, str(ev.get("details") or ""), _LANG)
+            if details:
+                t.insert("end", details[:limit] + "\n", "tool")
+        elif kind == "approval_result":
+            t.insert("end", _t("brain_approval_result") + ": " + self._approval_label(ev.get("decision_label", "expired")) + "\n", "system")
         elif kind == "system":
-            t.insert("end", text + "\n", "system")
+            t.insert("end", brain_approvals.display_notice(text, _LANG) + "\n", "system")
         elif kind == "error":
             t.insert("end", "✕  " + text + "\n", "error")
         elif kind == "result":
@@ -1455,7 +1662,7 @@ class BrainConsole:
                 self._markdown(text)
             elif text.strip() and state != "done":
                 t.insert("end", text.strip() + "\n", "error")
-            took = _duration(job.elapsed()) if job.started else ""
+            took = _duration(ev["elapsed_sec"]) if "elapsed_sec" in ev else (_duration(job.elapsed()) if job.started else "")
             mark = {"done": "✓  " + _t("brain_done"), "cancelled": "■  " + _t("brain_state_cancelled")}.get(
                 state, "✕  " + _t("brain_state_failed"))
             t.insert("end", mark + (f"  ·  {took}" if took else "") + "\n", "done" if state == "done" else "failed")
@@ -1496,7 +1703,15 @@ class BrainConsole:
 
     # ------------------------------------------------------------------ actions
     def select(self, job_id):
+        if job_id != self.selected:
+            self._drafts[self.selected] = self.input.get("1.0", "end-1c")
+            self.input.delete("1.0", "end")
+            draft = self._drafts.pop(job_id, "")
+            if draft:
+                self.input.insert("1.0", draft)
+        self._selection_version += 1
         self.selected = job_id
+        self._last_event = None
         self.rendered, self.rendered_version = 0, -1
         self.list_sig = None
         self.text.delete("1.0", "end")
@@ -1525,9 +1740,7 @@ class BrainConsole:
 
     def _deleted(self, job_id, ok: bool, info: str):
         if self.selected == job_id:
-            self.selected = None
-            self.rendered, self.rendered_version = 0, -1
-            self.text.delete("1.0", "end")
+            self.select(None)
         if not ok:
             self._flash(str(info).lstrip("❌ ").split(". ")[0][:140])
         self.list_sig = None
@@ -1576,6 +1789,7 @@ class BrainConsole:
         self.input.delete("1.0", "end")
         self._update_placeholder()
         job_id = self.selected
+        selection_version = self._selection_version
 
         def work():
             try:
@@ -1583,21 +1797,26 @@ class BrainConsole:
                 ok, info, job = claude_tools.console_send(text, job_id)
             except Exception as exc:
                 ok, info, job = False, str(exc), None
-            self._post(lambda: self._sent(ok, info, job, text))
+            self._post(lambda: self._sent(ok, info, job, text, job_id, selection_version))
 
         threading.Thread(target=work, name="pixie-brain-send", daemon=True).start()
 
-    def _sent(self, ok, info, job, text):
+    def _sent(self, ok, info, job, text, origin=None, selection_version=None):
         self.sending = False
+        still_here = self.selected == origin and (selection_version is None or self._selection_version == selection_version)
         if not ok:
-            self.input.insert("1.0", text)        # never lose what the user typed
-            self._flash(info.lstrip("❌ ").split(". ")[0][:140])
-        elif job is not None and job.id != self.selected:
+            if self.selected == origin:
+                self.input.insert("1.0", text + "\n")
+                self._flash(info[:140])
+            else:
+                self._drafts[origin] = text + "\n" + self._drafts.get(origin, "")
+                self._flash(_t("brain_approval_send_failed"))
+        elif still_here and job is not None and job.id != self.selected:
             self.select(job.id)
         self._refresh()
 
     def _flash(self, text: str):
-        self.notice = text
+        self.notice = brain_approvals.display_notice(text, _LANG)
         self.notice_until = time.time() + 7
         self._draw_composer()
 
@@ -1729,6 +1948,37 @@ class BrainConsole:
             pass
         self._refresh()
 
+    def show_permission(self, job_id):
+        if not self.visible():
+            self.select(job_id)
+            # On Windows, Tk's ordinary deiconify may activate the newly mapped
+            # window even without focus_force. Guard the wrapper during mapping;
+            # restore normal keyboard/mouse activation immediately afterward.
+            if os.name == "nt":
+                try:
+                    from ctypes import wintypes
+                    u = ctypes.windll.user32
+                    u.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+                    u.GetAncestor.restype = wintypes.HWND
+                    get_style, set_style = u.GetWindowLongPtrW, u.SetWindowLongPtrW
+                    get_style.argtypes = [wintypes.HWND, ctypes.c_int]
+                    get_style.restype = ctypes.c_ssize_t
+                    set_style.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+                    set_style.restype = ctypes.c_ssize_t
+                    hwnd = u.GetAncestor(self.win.winfo_id(), 2)
+                    style = get_style(hwnd, -20)
+                    set_style(hwnd, -20, style | 0x08000000)  # WS_EX_NOACTIVATE
+                    try:
+                        self.win.deiconify()
+                        self.win.update_idletasks()
+                    finally:
+                        set_style(hwnd, -20, style)
+                except Exception:
+                    self.win.deiconify()
+            else:
+                self.win.deiconify()
+        self._refresh()
+
     def hide(self):
         self.win.withdraw()
 
@@ -1755,17 +2005,25 @@ def _blend(c1: str, c2: str, t: float) -> str:
 # Opening from other threads (the global hotkey)
 # ---------------------------------------------------------------------------
 
-_requests: list[str] = []
+_requests: list = []
+_requests_lock = threading.Lock()
 
 
 def request_toggle() -> None:
     """Thread-safe: the panel's Tk loop picks this up on its next tick (hotkeys run in their own thread)."""
-    _requests.append("toggle")
+    with _requests_lock:
+        _requests.append("toggle")
 
 
-def take_requests() -> list[str]:
-    out = list(_requests)
-    del _requests[:len(out)]
+def request_show(job_id, run_number, request_id):
+    with _requests_lock:
+        _requests.append(("approval", job_id, run_number, request_id))
+
+
+def take_requests() -> list:
+    with _requests_lock:
+        out = list(_requests)
+        _requests.clear()
     return out
 
 

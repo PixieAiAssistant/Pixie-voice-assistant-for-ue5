@@ -947,8 +947,12 @@ class Dashboard(ctk.CTk):
         or_model = str(getattr(self._openrouter_state, "model", "") or "") if provider == "openrouter" else ""
         # What the rows SHOW: a status check that confirms the saved model must not rebuild them (that closed an
         # open model list under the user's cursor).
-        shown_model = or_model or str(self.data.get(brain_settings.model_key(provider)) or "")
-        sig = (provider, enabled, shown_model,
+        shown_model = str(self.data.get(brain_settings.model_key(provider)) or "") or or_model
+        catalog_config = dict(self.data)
+        catalog_config[brain_settings.model_key(provider)] = shown_model
+        model_choices = brain_settings.model_choices(provider, catalog_config)
+        reason_choices = brain_settings.reasoning_choices(provider, catalog_config)
+        sig = (provider, enabled, shown_model, tuple(model_choices), tuple(reason_choices),
                str(self.data.get(brain_settings.reasoning_key(provider)) or ""),
                bool(openrouter_agent.api_key_from(self.data)) if provider == "openrouter" else True, self._lang)
         if sig == self._brain_sig:
@@ -974,33 +978,33 @@ class Dashboard(ctk.CTk):
         if provider == "openrouter":
             # A real drop-down (search + prices) right here; the connection page only holds the API key now.
             has_key = bool(openrouter_agent.api_key_from(self.data))
-            model = str(or_model or self.data.get(brain_settings.model_key("openrouter")) or "").strip()
+            model = shown_model.strip()
             if not has_key:
                 text = _loc("brain_model_openrouter_need_key", self._lang)
             else:
-                text = self._short_model_name(model) if model else _loc("brain_model_openrouter_choose", self._lang)
+                text = model if model else _loc("brain_model_openrouter_choose", self._lang)
             self._or_model_btn = theme.picker_button(model_row, text, self._on_openrouter_model_click, dim=not has_key)
             self._or_model_btn.pack(fill="x")
-            if model:
-                theme.Tooltip(self._or_model_btn, model)
+            self._fit_brain_field(self._or_model_btn, lambda value=text: value, picker=True)
         elif provider == "opencode":
             # OpenCode knows its connected providers itself: the model is a free provider/model reference.
             oc_model = str(self.data.get(brain_settings.model_key("opencode")) or "").strip()
-            text = self._short_model_name(oc_model) if oc_model else _loc("brain_model_opencode_default", self._lang)
+            text = oc_model if oc_model else _loc("brain_model_opencode_default", self._lang)
             self._oc_model_btn = theme.picker_button(model_row, text, self._on_opencode_model_click)
             self._oc_model_btn.pack(fill="x")
-            if oc_model:
-                theme.Tooltip(self._oc_model_btn, oc_model)
+            self._fit_brain_field(self._oc_model_btn, lambda value=text: value, picker=True)
         else:
-            choices = list(brain_settings.MODEL_OPTIONS.get(provider, []))
-            current = str(self.data.get(brain_settings.model_key(provider)) or "").strip()
+            choices = list(model_choices)
+            current = shown_model.strip()
             if current and current not in {c[0] for c in choices}:
-                choices.insert(1, (current, None, current))
+                choices.insert(1, (current, None, _loc("brain_model_unverified",self._lang,model=current)))
             labels = [self._brain_choice_label(c) for c in choices]
             chosen = current if current in {c[0] for c in choices} else ""
             var = ctk.StringVar(value=self._brain_choice_label(next(c for c in choices if c[0] == chosen)))
-            theme.option_menu(model_row, values=labels, variable=var,
-                              command=lambda label, p=provider: self._on_brain_model_pick(p, label)).pack(fill="x")
+            model_menu = theme.option_menu(model_row, values=labels, variable=var,
+                                           command=lambda label, p=provider: self._on_brain_model_pick(p, label))
+            model_menu.pack(fill="x")
+            self._fit_brain_field(model_menu, model_menu.get, variable=var)
 
         reason_row = ctk.CTkFrame(frame, fg_color="transparent")
         reason_row.grid(row=0, column=1, sticky="new", padx=(6, 0))
@@ -1010,18 +1014,26 @@ class Dashboard(ctk.CTk):
         caption.pack(fill="x", pady=(0, 5))
         ctk.CTkLabel(caption, text=_loc("brain_reasoning_label", self._lang), font=theme.FONT_SMALL, height=18,
                      text_color=theme.COLOR_TEXT_DIM, anchor="w").pack(side="left")
-        theme.hint(caption, _loc(note_key, self._lang))
-        choices = list(brain_settings.REASONING_OPTIONS.get(provider, []))
+        theme.hint(caption, _loc(note_key, self._lang) + "\n" + _loc("brain_catalog_note",self._lang))
+        choices = list(reason_choices)
         values = [c[0] for c in choices]
         labels = [self._brain_choice_label(c) for c in choices]
-        current = brain_settings.normalize_reasoning(provider, self.data.get(brain_settings.reasoning_key(provider)))
-        if provider == "codex":
+        raw_effort = str(self.data.get(brain_settings.reasoning_key(provider)) or "")
+        current = brain_settings.selected_reasoning(provider, catalog_config)
+        shown_effort = brain_settings.selected_reasoning_label(provider,catalog_config,self._lang)
+        if provider == "codex" and len(values)>1:
             idx = values.index(current) if current in values else 0
-            val_lbl = ctk.CTkLabel(caption, text=labels[idx], font=theme.FONT_CAPS, text_color=theme.COLOR_TEXT,
-                                   height=18, anchor="e")
-            val_lbl.pack(side="right")
+            # Keep the entire value under the slider, not squeezed beside the
+            # caption/hint (Persistent and localized default labels may be long).
+            val_lbl = ctk.CTkLabel(reason_row, text=shown_effort, font=theme.FONT_CAPS,
+                                   text_color=theme.COLOR_TEXT, height=18, anchor="w", justify="left")
+            def wrap_value(event):
+                width = max(40, int(event.width / (val_lbl._get_widget_scaling() or 1.0)))
+                if val_lbl.cget("wraplength") != width:
+                    val_lbl.configure(wraplength=width)
+            tkinter.Misc.bind(reason_row, "<Configure>", wrap_value, "+")
 
-            last = [idx]
+            last = [idx if raw_effort in values else -1]
 
             def moved(value, labels=labels, val_lbl=val_lbl, values=values, last=last, p=provider):
                 i = max(0, min(len(values) - 1, int(round(float(value)))))
@@ -1036,11 +1048,61 @@ class Dashboard(ctk.CTk):
                                    button_color=theme.ACCENT, button_hover_color=theme.ACCENT_HOVER,
                                    command=moved)
             slider.set(idx)
-            slider.pack(fill="x", pady=(10, 10))
+            slider.pack(fill="x", pady=(5, 2))
+            val_lbl.pack(fill="x")
         else:
-            var = ctk.StringVar(value=brain_settings.reasoning_label(provider, current, self._lang))
-            theme.option_menu(reason_row, values=labels, variable=var,
-                              command=lambda label, p=provider: self._on_brain_reasoning_pick(p, label)).pack(fill="x")
+            var = ctk.StringVar(value=shown_effort)
+            reason_menu = theme.option_menu(reason_row, values=labels, variable=var,
+                                            command=lambda label, p=provider: self._on_brain_reasoning_pick(p, label))
+            reason_menu.pack(fill="x")
+            self._fit_brain_field(reason_menu, reason_menu.get, variable=var)
+
+    @staticmethod
+    def _fit_brain_field(widget, full_text, *, picker=False, variable=None):
+        """Keep the displayed label out of the arrow while preserving exact menu values.
+
+        CTkOptionMenu exposes its full value through get() and invokes callbacks
+        with that value. Only its inner rendered label is abbreviated; the drop-
+        down choices, config and full hover text remain untouched.
+        """
+        import tkinter.font as tkfont
+        def fit(_event=None):
+            try:
+                if not widget.winfo_exists() or widget.winfo_width() <= 1:
+                    return
+                full = str(full_text())
+                inner = widget._text_label
+                scale = widget._get_widget_scaling() or 1.0
+                # The arrow and left inset together require about 38 logical px.
+                reserve = (42 if picker else 57) * scale
+                width = max(1, widget.winfo_width() - reserve)
+                measure = tkfont.Font(root=widget, font=inner.cget("font")).measure
+                shown = full
+                if measure(full) > width:
+                    while shown and measure(shown + "\u2026") > width:
+                        shown = shown[:-1]
+                    shown = shown.rstrip() + "\u2026"
+                if inner.cget("text") != shown:
+                    inner.configure(text=shown)
+            except (tkinter.TclError, AttributeError):
+                pass
+        tkinter.Misc.bind(widget, "<Configure>", fit, "+")
+        widget.after_idle(fit)
+        if variable is not None:
+            def changed(*_args):
+                try:
+                    widget.after_idle(fit)
+                except tkinter.TclError:
+                    pass
+            trace = variable.trace_add("write", changed)
+            def remove_trace(event):
+                if event.widget is widget:
+                    try:
+                        variable.trace_remove("write", trace)
+                    except tkinter.TclError:
+                        pass
+            tkinter.Misc.bind(widget, "<Destroy>", remove_trace, "+")
+        theme.Tooltip(widget, lambda: str(full_text()))
 
     # --- OpenRouter: the model drop-down on the home card ---
     def _on_openrouter_model_click(self):
@@ -1101,7 +1163,7 @@ class Dashboard(ctk.CTk):
 
     def _on_opencode_model_pick(self, model_id: str):
         model_id = str(model_id or "").strip()
-        self.data = update_config(opencode_model=model_id)
+        self._save_brain_model("opencode",model_id)
         self._oc_model_popup = None
         self._refresh_heavy(use_cache=True)
 
@@ -1109,13 +1171,8 @@ class Dashboard(ctk.CTk):
         model_id = str(model_id or "").strip()
         if not model_id:
             return
-        self.data = update_config(openrouter_model=model_id)
-        status = openrouter_agent.check_status(dict(self.data), use_cache=True)
-        if status.code in ("network", "error") and self._openrouter_state is not None:
-            # The key was fine a moment ago: keep showing it as connected with the new model.
-            status = openrouter_agent.OpenRouterStatus("ready", model=model_id,
-                                                       key_tail=getattr(self._openrouter_state, "key_tail", ""))
-        self._show_openrouter(status)
+        self._save_brain_model("openrouter",model_id)
+        self._refresh_heavy(use_cache=True)
 
     def _brain_choice_label(self, entry) -> str:
         return brain_settings.choice_label(entry, self._lang)
@@ -1125,23 +1182,31 @@ class Dashboard(ctk.CTk):
         text = str(text or "").strip()
         return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
-    def _on_brain_model_pick(self, provider: str, label: str):
-        for entry in brain_settings.MODEL_OPTIONS.get(provider, []):
-            if self._brain_choice_label(entry) == label:
-                self.data = update_config(**{brain_settings.model_key(provider): entry[0]})
-                return
-        current = str(self.data.get(brain_settings.model_key(provider)) or "").strip()
-        if current and label == current:
+    def _save_brain_model(self, provider: str, model_id: str):
+        if str(self.data.get(brain_settings.model_key(provider)) or "") == model_id:
             return
+        new_config = dict(self.data)
+        new_config[brain_settings.model_key(provider)] = model_id
+        # When deliberately choosing a new model, keep the old effort only if the new model advertises it.
+        effort=brain_settings.selected_reasoning(provider,new_config)
+        self.data=update_config(**{brain_settings.model_key(provider):model_id,brain_settings.reasoning_key(provider):effort})
+
+    def _on_brain_model_pick(self, provider: str, label: str):
+        for entry in brain_settings.model_choices(provider,self.data):
+            if self._brain_choice_label(entry) == label:
+                self._save_brain_model(provider,entry[0])
+                self._refresh_heavy(use_cache=True)
+                return
 
     def _on_brain_reasoning_pick(self, provider: str, label: str):
-        for entry in brain_settings.REASONING_OPTIONS.get(provider, []):
+        for entry in brain_settings.reasoning_choices(provider,self.data):
             if self._brain_choice_label(entry) == label:
-                self._save_brain_reasoning(provider, entry[0])
+                self._save_brain_reasoning(provider,entry[0])
                 return
 
     def _save_brain_reasoning(self, provider: str, value: str):
-        value = brain_settings.normalize_reasoning(provider, value)
+        if value not in {v for v,_,_ in brain_settings.reasoning_choices(provider,self.data)}:
+            return
         if str(self.data.get(brain_settings.reasoning_key(provider)) or "") == value:
             return
         self.data = update_config(**{brain_settings.reasoning_key(provider): value})
@@ -1183,6 +1248,12 @@ class Dashboard(ctk.CTk):
                 self.after(0, lambda: self._show_claude(status))
             except Exception:
                 pass
+            if status.ready:
+                brain_settings.refresh_catalog("claude",cfg,getattr(status,"cli",None))
+                try:
+                    self.after(0,self._render_brain_settings)
+                except Exception:
+                    pass
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1200,9 +1271,9 @@ class Dashboard(ctk.CTk):
         self._set_heavy_status(_loc(key, self._lang), theme.COLOR_TEXT if ready else theme.COLOR_TEXT_DIM)
         action = {"not_installed": ("claude_install_btn", self._on_claude_action),
                   "not_logged_in": ("claude_login_btn", self._on_claude_action),
-                  "ready": ("claude_open_window_btn", self._on_claude_open_window),
-                  "api_billing": ("claude_open_window_btn", self._on_claude_open_window)}.get(status.code)
-        self._layout_heavy_actions((_loc(action[0], self._lang), action[1]) if action else None)
+                  "ready": ("cli_settings_btn", self._on_claude_action),
+                  "api_billing": ("cli_settings_btn", self._on_claude_action)}.get(status.code)
+        self._layout_heavy_actions((_loc(action[0], self._lang, name="Claude Code"), action[1]) if action else None)
 
     def _refresh_openrouter(self, use_cache: bool = False):
         cfg = dict(self.data)
@@ -1213,6 +1284,12 @@ class Dashboard(ctk.CTk):
                 self.after(0, lambda: self._show_openrouter(status))
             except Exception:
                 pass
+            if status.ready:
+                brain_settings.refresh_catalog("openrouter",cfg,getattr(status,"cli",None))
+                try:
+                    self.after(0,self._render_brain_settings)
+                except Exception:
+                    pass
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1253,6 +1330,12 @@ class Dashboard(ctk.CTk):
                 self.after(0, lambda: self._show_cli(status))
             except Exception:
                 pass
+            if status.ready:
+                brain_settings.refresh_catalog(provider,cfg,getattr(status,"cli",None))
+                try:
+                    self.after(0,self._render_brain_settings)
+                except Exception:
+                    pass
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1270,16 +1353,14 @@ class Dashboard(ctk.CTk):
                "api_billing": "cli_status_api_billing"}.get(status.code, "cli_status_not_installed")
         ready = status.ready
         self.heavy_lamp.set_state("online" if ready else "offline")
-        self._set_heavy_status(_loc(key, self._lang, name=name, sub=sub),
-                               theme.COLOR_TEXT if ready else theme.COLOR_TEXT_DIM)
-        if provider == "opencode" and status.code in ("ready", "api_billing"):
+        status_text = _loc("brain_gemini_google_connected",self._lang) if provider == "gemini" and status.method == "google" and ready else _loc(key,self._lang,name=name,sub=sub)
+        self._set_heavy_status(status_text, theme.COLOR_TEXT if ready else theme.COLOR_TEXT_DIM)
+        if status.code in ("ready", "api_billing"):
             # Like OpenRouter: a connected brain keeps its connection/settings page one click away on the card.
             action = ("cli_settings_btn", self._on_cli_action)
         else:
             action = {"not_installed": ("cli_install_btn", self._on_cli_action),
-                      "not_logged_in": ("cli_login_btn", self._on_cli_action),
-                      "ready": ("cli_open_window_btn", self._on_cli_open_window),
-                      "api_billing": ("cli_open_window_btn", self._on_cli_open_window)}.get(status.code)
+                      "not_logged_in": ("cli_login_btn", self._on_cli_action)}.get(status.code)
         self._layout_heavy_actions((_loc(action[0], self._lang, name=name), action[1]) if action else None)
 
     def _on_cli_action(self):

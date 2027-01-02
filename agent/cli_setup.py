@@ -149,6 +149,9 @@ class CliSetupPage(ctk.CTkFrame):
                          HEAD_WRAP_PAD, fill="x", padx=0, pady=(0, 2))
         self._wrap_label(head, self._t("cli_setup_subtitle"), theme.FONT_BODY, theme.COLOR_TEXT_DIM,
                          HEAD_WRAP_PAD, fill="x", padx=0)
+        if self._provider=="gemini":
+            self._wrap_label(head,self._t("brain_gemini_legacy_note"),theme.FONT_SMALL,theme.COLOR_TEXT_DIM,
+                             HEAD_WRAP_PAD,fill="x",padx=0,pady=(4,0))
 
         self._body = theme.ScrollArea(self)
         self._body.pack(fill="both", expand=True)
@@ -276,7 +279,8 @@ class CliSetupPage(ctk.CTkFrame):
                           self._t(f"cli_setup_step2_desc_{self._provider}"), state)
         if signed_in:
             key = "cli_setup_step2_ready" if self._status.code == "ready" else "cli_setup_step2_api_billing"
-            self._note(body, self._t(key), theme.COLOR_SUCCESS, theme.FONT_SMALL)
+            status_text=self._t("brain_gemini_google_connected") if self._provider=="gemini" and self._status.method=="google" else self._t(key)
+            self._note(body, status_text, theme.COLOR_SUCCESS, theme.FONT_SMALL)
             account = str(getattr(self._status, "detail", "") or "").strip() if self._provider == "opencode" else ""
             if account:
                 self._note(body, self._t("cli_setup_step2_account", account=account),

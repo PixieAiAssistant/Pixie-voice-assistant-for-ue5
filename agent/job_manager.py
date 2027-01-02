@@ -56,6 +56,7 @@ class Job:
     events: list = field(default_factory=list)
     inbox: deque = field(default_factory=deque)   # messages typed in the console while the job runs
     version: int = 0
+    event_seq: int = 0
 
     MAX_EVENTS = 3000
     MAX_EVENT_CHARS = 12000   # one transcript line: keeps a huge model/tool output from freezing the console
@@ -79,18 +80,22 @@ class Job:
         value = str(text or "")
         if len(value) > self.MAX_EVENT_CHARS:
             value = value[: self.MAX_EVENT_CHARS - 1] + "…"
-        entry = {"kind": str(kind), "text": value, "ts": time.time()}
-        entry.update(extra)
-        self.events.append(entry)
-        if len(self.events) > self.MAX_EVENTS:
-            del self.events[:len(self.events) - self.MAX_EVENTS]
-        self.version += 1
+        with self._inbox_lock:
+            self.event_seq += 1
+            entry = {"kind": str(kind), "text": value, "ts": time.time()}
+            entry.update(extra)
+            entry.update(seq=self.event_seq, run_number=self.run_number)
+            self.events.append(entry)
+            if len(self.events) > self.MAX_EVENTS:
+                del self.events[:len(self.events) - self.MAX_EVENTS]
+            self.version += 1
 
-    def push_message(self, text: str) -> bool:
+    def push_message(self, text: str, expected_run: int | None = None) -> bool:
         """Accept only while this run can still receive input."""
         text = str(text or "").strip()
         with self._inbox_lock:
-            if not text or self.cancel_requested or not self.active or not self.accepting_input:
+            if (not text or self.cancel_requested or not self.active or not self.accepting_input
+                    or (expected_run is not None and self.run_number != expected_run)):
                 return False
             self.inbox.append(text)
             self.add_event("user", text)
@@ -115,6 +120,11 @@ class Job:
             if not out or not can_continue or self.cancel_requested:
                 self.accepting_input = False
             return out
+
+    def report_undelivered(self, messages: list[str]) -> None:
+        """Keep the exact contents visible and distinguish unsent input from a delivered message."""
+        for text in messages:
+            self.add_event("system", "Not delivered; please send again: " + text, undelivered=True)
 
     def elapsed(self) -> float:
         if not self.started:
@@ -191,7 +201,8 @@ class JobManager:
 
     # ------------------------------------------------------------------ submit / run
     def submit(self, kind: str, title: str, runner: Callable[[Job], tuple[bool, str]], resources=None,
-               announce: bool = True, queue_if_busy: bool = True, meta: dict | None = None) -> Job | Conflict:
+               announce: bool = True, queue_if_busy: bool = True, meta: dict | None = None,
+               user_message: str = "", user_source: str = "") -> Job | Conflict:
         """Creates a job. If its zone is locked by another job it waits in the queue (queue_if_busy)
         or the Conflict is returned and nothing is created."""
         resources = [r for r in (resources or []) if r]
@@ -202,6 +213,8 @@ class JobManager:
             job = Job(self._next_id, kind, title or kind, resources, runner, announce, meta=dict(meta or {}))
             self._next_id += 1
             self._jobs[job.id] = job
+            if user_message:
+                job.add_event("user", user_message, source=user_source)
             if conflict is not None:
                 job.add_progress(f"waiting: {conflict.describe()}")
             self._prune()
@@ -308,13 +321,12 @@ class JobManager:
             with job._inbox_lock:
                 job.accepting_input = False
                 left = job.take_messages()
-                if left:
-                    job.add_event("system", "Some queued messages were not delivered; send them again in a new run.")
+                job.report_undelivered(left)
             job.result = str(text or "").strip()
             job.finished = time.time()
             job.proc = None
             job.runner = None  # completed history must not retain credential-bearing closures
-            job.add_event("result", job.result, state=job.state)
+            job.add_event("result", job.result, state=job.state, elapsed_sec=job.elapsed())
             self.locks.release(job.owner)
             deleted=bool(job.meta.get("_deleted"))
             if not deleted:
@@ -364,6 +376,10 @@ class JobManager:
                 job.finished = time.time()
                 job.runner = None
                 job.result = "interrupted before start" if job.cancel_reason == "shutdown" else "cancelled before it started"
+                with job._inbox_lock:
+                    job.accepting_input = False
+                    job.report_undelivered(job.take_messages())
+                job.add_event("result", job.result, state=job.state, elapsed_sec=job.elapsed())
                 self._cond.notify_all()
                 proc = None
             else:
@@ -374,7 +390,9 @@ class JobManager:
         self._schedule()
         return f"✅ Task #{job.id} cancelled."
 
-    def resume(self, job_id, runner: Callable[[Job], tuple[bool, str]], announce: bool | None = None, *, direct: bool | None = None) -> Job | str:
+    def resume(self, job_id, runner: Callable[[Job], tuple[bool, str]], announce: bool | None = None, *,
+               direct: bool | None = None, user_message: str = "", expected_run: int | None = None,
+               clear_run_cfg: bool = False) -> Job | str:
         """Runs a FINISHED job again with a new runner: a follow-up from the console continues the same
         conversation (same id, same transcript, same zone). Returns the job or an error text."""
         with self._lock:
@@ -383,22 +401,32 @@ class JobManager:
                 return f"❌ No background task #{job_id}."
             if job.active:
                 return f"❌ Task #{job.id} is still {job.state}."
-            job.runner = runner
-            job.state = "queued"
-            job.run_number += 1
-            job.cancel_requested = False
-            job.cancel_reason = ""
-            job.accepting_input = True
-            job.inbox.clear()
-            job.meta.pop("timed_out", None)
-            job.result = ""
-            job.finished = 0.0
-            job.started = 0.0
-            if announce is not None:
-                job.announce = announce
-            if direct is not None:
-                job.meta["direct"] = direct
-            job.version += 1
+            if expected_run is not None and job.run_number != expected_run:
+                return f"Task #{job.id} has already continued. Please send again."
+            with job._inbox_lock:
+                job.runner = runner
+                job.state = "queued"
+                job.run_number += 1
+                job.cancel_requested = False
+                job.cancel_reason = ""
+                job.accepting_input = True
+                job.inbox.clear()
+                job.meta.pop("timed_out", None)
+                job.meta.pop("_shown_start", None)
+                job.meta.pop("_shown_end", None)
+                job.progress.clear()
+                if clear_run_cfg:
+                    job.meta["run_cfg"] = {}
+                job.result = ""
+                job.finished = 0.0
+                job.started = 0.0
+                if announce is not None:
+                    job.announce = announce
+                if direct is not None:
+                    job.meta["direct"] = direct
+                if user_message:
+                    job.add_event("user", user_message)
+                job.version += 1
         self._emit(job)
         self._schedule()
         return job

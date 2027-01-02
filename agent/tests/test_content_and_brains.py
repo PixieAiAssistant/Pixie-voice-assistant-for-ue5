@@ -417,36 +417,13 @@ class FakeJob:
 
 
 class CliBrainsTest(unittest.TestCase):
-    def run_one(self, provider, lines, rc=0, mcp=None):
-        seen = {}
-
-        def popen(cmd, **kw):
-            seen.update(cmd=cmd, env=kw["env"])
-            seen["proc"] = FakeProc(lines, rc)
-            if provider == "gemini" and mcp:
-                seen["settings"] = json.loads(Path(kw["env"]["GEMINI_CLI_SYSTEM_SETTINGS_PATH"]).read_text())
-            return seen["proc"]
-
-        job = FakeJob()
-        ok, text = cli_brains.run_task(job, provider, provider + ".cmd", "TASK BODY", {}, "", mcp, popen=popen)
-        return ok, text, job, seen
-
-    def test_codex_run(self):
-        mcp = {"url": "http://127.0.0.1:5/mcp", "token": "tok"}
-        ok, text, job, seen = self.run_one("codex", CODEX_LINES, mcp=mcp)
-        self.assertTrue(ok)
-        self.assertEqual(text, "Done: bricks imported.")
-        self.assertEqual(job.meta["session_id"], "th-1")
-        self.assertEqual(seen["cmd"][:3], ["codex.cmd", "exec", "--json"])
-        self.assertEqual(seen["cmd"][-1], "-")
-        self.assertIn('mcp_servers.pixie.url="http://127.0.0.1:5/mcp"', seen["cmd"])
-        self.assertEqual(seen["env"]["PIXIE_MCP_TOKEN"], "tok")
-        self.assertIn("<pixie_instructions>", seen["proc"].stdin.kept)
-        self.assertIn("TASK BODY", seen["proc"].stdin.kept)
-        kinds = [k for k, _ in job.events]
-        self.assertIn("tool", kinds)
-        self.assertIn("tool_result", kinds)
-        self.assertIn("generate_texture", job.progress)
+    def test_codex_run_dispatches_native_interactive_adapter(self):
+        import codex_interactive
+        job=FakeJob(); mcp={"url":"http://127.0.0.1:5/mcp","token":"tok"}; popen=mock.Mock()
+        with mock.patch.object(codex_interactive,"run_task",return_value=(True,"done")) as run:
+            assert cli_brains.run_task(job,"codex","codex.cmd","TASK BODY",{},"",mcp,popen=popen,resume="th-1")== (True,"done")
+        run.assert_called_once_with(job,"codex.cmd","TASK BODY",{},"",mcp,None,popen=popen,resume="th-1")
+        popen.assert_not_called()
 
     def test_codex_resume_and_api_keys_hidden(self):
         with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "sk-x", "GEMINI_API_KEY": "g"}):
@@ -457,23 +434,13 @@ class CliBrainsTest(unittest.TestCase):
         cmd = cli_brains.build_command("codex", "codex", {}, "D:/P", None, resume="th-1")
         self.assertEqual(cmd[-3:], ["resume", "th-1", "-"])
 
-    def test_codex_limit_and_failure(self):
-        lines = ['{"type":"thread.started","thread_id":"t"}',
-                 '{"type":"turn.failed","error":{"message":"You\'ve hit your usage limit."}}']
-        ok, text, _, _ = self.run_one("codex", lines, rc=1)
-        self.assertFalse(ok)
-        self.assertIn("limit", text)
-
-    def test_gemini_run(self):
-        mcp = {"url": "http://127.0.0.1:5/mcp", "token": "tok"}
-        ok, text, job, seen = self.run_one("gemini", GEMINI_LINES, mcp=mcp)
-        self.assertTrue(ok)
-        self.assertEqual(text, "All done.")
-        self.assertEqual(job.meta["session_id"], "g-7")
-        self.assertIn("--output-format", seen["cmd"])
-        self.assertIn("yolo", seen["cmd"])
-        self.assertEqual(seen["settings"]["mcpServers"]["pixie"]["headers"]["Authorization"], "Bearer tok")
-        self.assertIn("ue_import a.png", job.progress)
+    def test_gemini_run_dispatches_native_acp_adapter(self):
+        import acp_brains
+        job=FakeJob(); mcp={"url":"http://127.0.0.1:5/mcp","token":"tok"}; popen=mock.Mock()
+        with mock.patch.object(acp_brains,"run_task",return_value=(False,"native error")) as run:
+            assert cli_brains.run_task(job,"gemini","gemini.cmd","TASK BODY",{},"",mcp,popen=popen,resume="g-7")== (False,"native error")
+        run.assert_called_once_with(job,"gemini","gemini.cmd","TASK BODY",{},"",mcp,None,popen=popen,resume="g-7")
+        popen.assert_not_called()
 
     def test_status_parsing(self):
         self.assertEqual(cli_brains.parse_codex_login(0, "Logged in using ChatGPT"), (True, "chatgpt"))

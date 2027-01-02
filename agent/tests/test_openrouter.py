@@ -361,8 +361,9 @@ class ToolboxTest(unittest.TestCase):
 
     def test_explicit_task_file_outside_project(self):
         explicit = _boot.tmpdir("explicit") / "Note.txt"
-        box = orr.Toolbox(str(self.root), config={}, task_files=[str(explicit)])
-        self.assertTrue(box.call("write_file", {"path": str(explicit), "content": "x"}).startswith("✅"))
+        box = orr.Toolbox(str(self.root), config={}, task_files=[str(explicit)],job=Job(7,"openrouter","test",[],state="running"))
+        with mock.patch("brain_approvals.request",return_value="allow"):
+            self.assertTrue(box.call("write_file", {"path": str(explicit), "content": "x"}).startswith("✅"))
         self.assertEqual(box.call("read_file", {"path": str(explicit)}), "x")
         stray = _boot.tmpdir("stray") / "other.txt"
         self.assertTrue(box.call("read_file", {"path": str(stray)}).startswith("❌"),
@@ -373,7 +374,9 @@ class ToolboxTest(unittest.TestCase):
         self.assertIn("disabled", off.call("run_command", {"command": "echo hi"}))
         self.assertTrue(off.call("some_tool", {}).startswith("❌ Unknown tool"))
         on = self.box(allow_shell=True)
-        out = on.call("run_command", {"command": "echo pixie-shell-test"})
+        on.job = Job(7, "openrouter", "test", [], state="running")
+        with mock.patch("brain_approvals.request",return_value="allow"):
+            out = on.call("run_command", {"command": "echo pixie-shell-test"})
         self.assertIn("exit code 0", out)
         self.assertIn("pixie-shell-test", out)
 

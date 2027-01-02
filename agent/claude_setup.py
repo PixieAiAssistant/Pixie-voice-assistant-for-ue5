@@ -332,7 +332,7 @@ class ClaudeSetupPage(ctk.CTkFrame):
                          BODY_WRAP_PAD, fill="x", padx=18, pady=(0, 10))
         theme.button(card, self._t("claude_setup_done_btn"), "primary", height=38,
                      command=self._back).pack(fill="x", padx=18, pady=(0, 6))
-        theme.button(card, self._t("claude_open_window_btn"), "secondary", height=38,
+        theme.button(card, self._t("cli_setup_open_window_btn", name="Claude Code"), "secondary", height=38,
                      command=self._open_window).pack(fill="x", padx=18, pady=(0, 12))
         if self._open_error:
             self._wrap_label(card, self._t("claude_open_window_failed"), theme.FONT_SMALL, theme.COLOR_DANGER,

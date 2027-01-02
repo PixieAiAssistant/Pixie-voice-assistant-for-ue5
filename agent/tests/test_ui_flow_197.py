@@ -134,18 +134,15 @@ class HeavyCardTest(unittest.TestCase):
         show = _method(src, "_show_openrouter")
         self.assertIn('"no_model": ("openrouter_choose_model_btn", self._on_openrouter_model_click)', show)
 
-    def test_picking_a_model_saves_it_and_shows_ready(self):
-        d = object.__new__(self.app_shell.Dashboard)
-        d.data = {"openrouter_api_key": "sk-or-test", "openrouter_model": ""}
-        d._openrouter_state = SimpleNamespace(code="no_model", model="", key_tail="…t")
-        shown = []
-        d._show_openrouter = shown.append
-        status = self.app_shell.openrouter_agent.OpenRouterStatus("ready", model="m/x", key_tail="…t")
-        with mock.patch.object(self.app_shell, "update_config", side_effect=lambda **kw: {**d.data, **kw}), \
-                mock.patch.object(self.app_shell.openrouter_agent, "check_status", return_value=status):
-            self.app_shell.Dashboard._on_openrouter_model_pick(d, "m/x")
-        self.assertEqual(d.data["openrouter_model"], "m/x")
-        self.assertEqual(shown[0].code, "ready")
+    def test_picking_a_model_saves_it_and_refreshes_in_background(self):
+        d=object.__new__(self.app_shell.Dashboard)
+        d.data={"openrouter_api_key":"sk-or-test","openrouter_model":""}
+        d._refresh_heavy=mock.Mock()
+        with mock.patch.object(self.app_shell,"update_config",side_effect=lambda **kw:{**d.data,**kw}),mock.patch.object(self.app_shell.openrouter_agent,"check_status") as sync_check:
+            self.app_shell.Dashboard._on_openrouter_model_pick(d,"m/x")
+        self.assertEqual(d.data["openrouter_model"],"m/x")
+        sync_check.assert_not_called()
+        d._refresh_heavy.assert_called_once_with(use_cache=True)
 
     def test_rerender_closes_an_open_picker(self):
         src = _src("app_shell.py")

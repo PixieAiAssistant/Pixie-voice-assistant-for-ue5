@@ -86,6 +86,10 @@ def child_env(config: dict | None = None, extra: dict | None = None) -> dict[str
     if auth_mode(config) == "subscription":
         for key in _STRIP_IN_SUBSCRIPTION:
             env.pop(key, None)
+    # The environment outranks --effort in Claude Code. An explicit Pixie choice
+    # must reach the provider, while blank keeps the user's existing default.
+    if brain_settings.claude_effort(config):
+        env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
     env.setdefault("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0")
     if extra:
         env.update({k: str(v) for k, v in extra.items()})
@@ -178,6 +182,150 @@ def check_status(config: dict | None, use_cache: bool = True, max_age: float = 1
 def forget_status() -> None:
     with _status_lock:
         _status_cache.clear()
+    with _catalog_lock:
+        _catalog_cache.clear()
+    brain_settings.clear_catalog_attempts()
+
+
+# The Agent SDK's initialization response exposes the installed CLI's available models
+# and supported effort levels without submitting a user message or running inference.
+_CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+@dataclass(frozen=True)
+class ClaudeModelInfo:
+    value: str
+    resolved_model: str
+    display_name: str
+    efforts: tuple[str, ...]
+    supports_effort: bool
+    supports_thinking_off: bool | None
+
+
+@dataclass(frozen=True)
+class ClaudeModelCatalog:
+    models: tuple[ClaudeModelInfo, ...]
+    version: str = ""
+    checked: float = field(default_factory=time.monotonic)
+
+    def find(self, value: str) -> ClaudeModelInfo | None:
+        raw = str(value or "default").strip()
+        return next((m for m in self.models if m.value == raw), None) or next(
+            (m for m in self.models if m.value != "default" and m.resolved_model == raw), None) or next(
+            (m for m in self.models if m.resolved_model == raw), None)
+
+    def model_options(self) -> list[tuple[str, str | None, str]]:
+        options = []
+        for model in self.models:
+            if model.value == "default":
+                options.append(("", "brain_model_default", "Default (account)"))
+            else:
+                # Include the actual model version, never infer it from an alias.
+                name = model.resolved_model.removeprefix("claude-") if model.resolved_model.startswith("claude-") else model.resolved_model
+                parts = name.split("-")
+                if len(parts) >= 3 and parts[0] in ("opus", "sonnet", "haiku", "fable") and all(x.isdigit() for x in parts[1:3]):
+                    label = f"Claude {model.display_name} {parts[1]}.{parts[2]}"
+                else:
+                    label = model.display_name + (f" ({model.resolved_model})" if model.resolved_model and model.resolved_model != model.value else "")
+                options.append((model.value, None, label))
+        return options
+
+    def reasoning_options(self, model: str) -> tuple[str, ...]:
+        info = self.find(model)
+        return ("", *info.efforts) if info is not None else ("",)
+
+
+_catalog_lock = threading.Lock()
+_catalog_cache: dict[tuple[str, str], ClaudeModelCatalog] = {}
+
+
+def _catalog_key(cli: str, config: dict | None) -> tuple[str, str]:
+    return (os.path.normcase(os.path.abspath(cli)), auth_mode(config))
+
+
+def cached_model_catalog(config: dict | None = None, cli: str | None = None,
+                         max_age: float = 300.0) -> ClaudeModelCatalog | None:
+    cli = cli or find_cli(config)
+    if not cli:
+        return None
+    with _catalog_lock:
+        catalog = _catalog_cache.get(_catalog_key(cli, config))
+    return catalog if catalog and time.monotonic() - catalog.checked <= max_age else None
+
+
+def parse_model_catalog(output: str) -> ClaudeModelCatalog | None:
+    for line in output.splitlines():
+        try:
+            data = json.loads(line)
+            if data.get("type") != "control_response":
+                continue
+            envelope = data.get("response") or {}
+            if envelope.get("request_id") != "pixie-model-catalog" or envelope.get("subtype") != "success":
+                continue
+            body = envelope.get("response") or {}
+            models = []
+            seen = set()
+            for raw in body.get("models") or []:
+                if not isinstance(raw, dict):
+                    continue
+                value, resolved, name = (raw.get("value"), raw.get("resolvedModel"), raw.get("displayName"))
+                if not all(isinstance(v, str) and v for v in (value, resolved, name)) or value in seen:
+                    continue
+                seen.add(value)
+                effort_list = raw.get("supportedEffortLevels")
+                supports = raw.get("supportsEffort") is True
+                efforts = tuple(e for e in _CLAUDE_EFFORTS if supports and isinstance(effort_list, list) and e in effort_list)
+                off = raw.get("supportsThinkingOff")
+                models.append(ClaudeModelInfo(value, resolved, name, efforts, supports, off if isinstance(off, bool) else None))
+            if models and "default" in seen:
+                return ClaudeModelCatalog(tuple(models), str(body.get("claude_code_version") or ""))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return None
+
+
+def refresh_model_catalog(config: dict | None = None, cli: str | None = None,
+                          runner: Callable[..., Any] | None = None, timeout: float = 20.0) -> ClaudeModelCatalog | None:
+    """Native metadata only; no user prompt, no tools, no session on disk. Run off the UI thread."""
+    cli = cli or find_cli(config)
+    if not cli:
+        return None
+    command = [cli, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+               "--no-session-persistence", "--safe-mode", "--strict-mcp-config", "--tools", "",
+               "--permission-mode", "dontAsk"]
+    request = json.dumps({"type": "control_request", "request_id": "pixie-model-catalog",
+                          "request": {"subtype": "initialize", "hooks": {}}}) + "\n"
+    try:
+        proc = (runner or subprocess.run)(command, input=request, capture_output=True, text=True, encoding="utf-8",
+                                         errors="replace", timeout=timeout, env=child_env(config),
+                                         creationflags=CREATE_NO_WINDOW)
+        catalog = parse_model_catalog(proc.stdout or "") if proc.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        catalog = None
+    key = _catalog_key(cli, config)
+    with _catalog_lock:
+        if catalog is not None:
+            _catalog_cache[key] = catalog
+        else:
+            _catalog_cache.pop(key, None)
+    return catalog
+
+
+def validate_model_selection(config: dict | None, catalog: ClaudeModelCatalog | None) -> str:
+    """Reject choices not present in the CLI's actual catalog rather than silently downgraded."""
+    if catalog is None:
+        return ""
+    cfg = config or {}
+    model, effort = str(cfg.get("claude_model") or "").strip(), brain_settings.claude_effort(cfg)
+    raw_effort = str(cfg.get("claude_reasoning") or "").strip().lower()
+    if raw_effort and not effort:
+        return f"Claude Code does not recognize effort {raw_effort!r}. Choose a supported level."
+    info = catalog.find(model)
+    if info is None and model:
+        return f"Claude Code does not list the selected model {model!r}. Refresh models and choose an available model."
+    if effort and (info is None or effort not in info.efforts):
+        return f"Claude Code does not offer effort {effort!r} for {model or 'the default model'}. Choose a supported level."
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -691,8 +839,7 @@ def open_claude_window(config: dict | None = None, cwd: str | None = None, popen
 SYSTEM_APPEND = """You are the heavy-lifting partner of Pixie, a voice assistant on the user's Windows PC (and a buddy for
 Unreal Engine 5 developers). Pixie (a real-time voice model) handles simple requests herself and delegated THIS task
 to you because it needs deep work: C++ or other programming, complex logic, debugging, refactoring, builds, Windows
-automation, scripts, installing/configuring software or long multi-step operations on the PC. Work autonomously; never
-stop to ask for permission. The user can watch your work live in the Pixie console and may type messages to you there:
+automation, scripts, installing/configuring software or long multi-step operations on the PC. Work autonomously within the current permissions. Native permission requests appear in the Pixie console; continue after the user approves, and never evade a denial by using an equivalent tool. The user can watch your work live in the Pixie console and may type messages to you there:
 a message from the user in the middle of the task is a correction or an extra instruction, follow it.
 
 You work across the WHOLE Windows PC like a desktop IDE agent — not only inside the Unreal project:
@@ -727,7 +874,7 @@ FINAL_DIRECT = ("The user is talking to you DIRECTLY in the Pixie console (not t
                 "{language}: a clear, compact report (markdown is fine): what you changed, whether it works, what is "
                 "left.")
 
-# Everything a coding agent needs; in print mode (-p) a tool that is not listed here is denied.
+# Native tool names. Do not blanket-allow mutating tools: manual permission mode routes prompts to Pixie.
 ALLOWED_TOOLS = ("Read", "Edit", "Write", "MultiEdit", "Glob", "Grep", "LS", "TodoWrite", "TodoRead",
                  "NotebookRead", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent", "Skill",
                  "mcp__pixie", "mcp__pixie__*")
@@ -799,20 +946,18 @@ def build_command(cli: str, config: dict, mcp_config_path: str | None, system_fi
                   add_dirs: list[str] | None = None, resume: str = "", stream_input: bool = False,
                   open_dirs: list[str] | None = None) -> list[str]:
     cmd = [cli, "-p", "--output-format", "stream-json", "--verbose",
-           "--permission-mode", str(config.get("claude_permission_mode") or "acceptEdits"),
+           "--permission-mode", "default",
+           "--permission-prompt-tool", "stdio",
            "--append-system-prompt-file", system_file]
-    if stream_input:
-        # Two-way stream: the console can send the user's messages while Claude works (see run_task).
-        cmd += ["--input-format", "stream-json"]
+    # The provider's permission requests use the same two-way JSON stream as console messages.
+    cmd += ["--input-format", "stream-json"]
     if resume:
         cmd += ["--resume", resume]
-    allowed = list(ALLOWED_TOOLS)
-    if config.get("claude_allow_shell", True):
-        allowed += list(SHELL_TOOLS)
-    cmd += ["--allowedTools", *allowed]
     # Extra folders (the engine) are reference material: readable, never edited.
     denied = [f"{tool}({_rule_path(folder)}/**)" for folder in (add_dirs or []) if folder and os.path.isdir(folder)
               for tool in ("Edit", "Write")]
+    if not config.get("claude_allow_shell", True):
+        denied += list(SHELL_TOOLS)
     if denied:
         cmd += ["--disallowedTools", *denied]
     if mcp_config_path:
@@ -886,6 +1031,7 @@ class StreamParser:
 
     def __init__(self) -> None:
         self.session_id = ""
+        self.resolved_model = ""
         self.result: str | None = None
         self.is_error = False
         self.cost: float | None = None
@@ -912,6 +1058,7 @@ class StreamParser:
         if ev.get("session_id"):
             self.session_id = str(ev["session_id"])
         if etype == "system" and ev.get("subtype") == "init":
+            self.resolved_model = str(ev.get("model") or "")
             for server in ev.get("mcp_servers") or []:
                 if isinstance(server, dict) and server.get("name") == "pixie" and server.get("status") not in ("connected", None):
                     self.mcp_failed.append(str(server.get("status")))
@@ -934,7 +1081,8 @@ class StreamParser:
                         args = json.dumps(block.get("input") or {}, ensure_ascii=False)[:6000]
                     except (TypeError, ValueError):
                         args = ""
-                    self.events.append(("tool", step, {"name": str(block.get("name") or ""), "args": args}))
+                    self.events.append(("tool", step, {"name": str(block.get("name") or ""), "args": args,
+                                                      "tool_id": str(block.get("id") or "")}))
             return step
         if etype == "user":
             msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
@@ -942,12 +1090,13 @@ class StreamParser:
             for block in content if isinstance(content, list) else []:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
                     self.events.append(("tool_result", _block_text(block.get("content"))[:6000],
-                                        {"error": bool(block.get("is_error"))}))
+                                        {"error": bool(block.get("is_error")),
+                                         "tool_id": str(block.get("tool_use_id") or "")}))
             return None
         if etype == "result":
             self.results += 1
             self.result = str(ev.get("result") or "")
-            self.is_error = bool(ev.get("is_error")) or str(ev.get("subtype", "success")) not in ("success", "")
+            self.is_error = bool(ev.get("is_error")) or ev.get("subtype") != "success"
             if isinstance(ev.get("total_cost_usd"), (int, float)):
                 self.cost = float(ev["total_cost_usd"])
             if isinstance(ev.get("num_turns"), int):
@@ -1004,14 +1153,25 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
              add_dirs: list[str] | None = None, popen=subprocess.Popen, resume: str = "") -> tuple[bool, str]:
     """Runs `claude -p` for one task. mcp = {"url":..., "token":...} or None. Returns (ok, spoken summary).
 
-    With claude_stream_input (default on) the prompt goes in as a stream-json user message and stdin stays
-    open: messages the user types in the Pixie console (job.inbox) are written to Claude while it works. After
+    The prompt goes in as a stream-json user message and stdin stays open for native permission replies: messages the user types in the Pixie console (job.inbox) are written to Claude while it works. After
     a result, stdin is closed once nothing more is queued, and Claude exits. `resume` continues an earlier
     session (a follow-up typed in the console after the task ended).
     """
+    catalog = cached_model_catalog(config, cli)
+    explicit = bool(str(config.get("claude_model") or "").strip() or str(config.get("claude_reasoning") or "").strip())
+    # Installed adapters use native metadata even if the UI has not refreshed yet.
+    # Test/fake executables use their own popen and need no provider connection.
+    if catalog is None and explicit and os.path.isfile(cli) and popen is subprocess.Popen:
+        catalog = refresh_model_catalog(config, cli)
+        if catalog is None:
+            return False, "Could not verify Claude Code's available models and reasoning levels. Refresh the model list or choose the account default."
+    invalid = validate_model_selection(config, catalog)
+    if invalid:
+        return False, invalid
     language = str(config.get("claude_reply_language") or "English")
     timeout = max(0.05, float(config.get("claude_timeout_min") or 60)) * 60
-    stream_input = bool(config.get("claude_stream_input", True))
+    # Even legacy configs disabling conversation streaming must retain the permission channel.
+    stream_input = True
     with tempfile.TemporaryDirectory(prefix="pixie_claude_") as tmp:
         system_file = os.path.join(tmp, "system.md")
         with open(system_file, "w", encoding="utf-8") as f:
@@ -1037,6 +1197,10 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
         stderr_tail: list[str] = []
         state = {"sent": 0, "closed": False, "last_out": time.monotonic(), "awaiting": False}
         io_lock = threading.Lock()
+        control_lock = threading.Lock()
+        pending_controls: dict[str, threading.Event] = {}
+        seen_controls: set[str] = set()
+        approval_threads: list[threading.Thread] = []
 
         def pump_stderr():
             try:
@@ -1057,6 +1221,84 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
                     return True
                 except (OSError, ValueError):
                     return False
+
+        def control_reply(request_id: str, response: dict) -> bool:
+            # Never funnel provider replies through send(), which counts user turns.
+            with io_lock:
+                if state["closed"] or proc.poll() is not None:
+                    return False
+                try:
+                    proc.stdin.write(json.dumps({"type": "control_response", "response": {
+                        "request_id": request_id, **response}}, ensure_ascii=False) + "\n")
+                    proc.stdin.flush()
+                    return True
+                except (OSError, ValueError):
+                    return False
+
+        def handle_control(ev: dict) -> bool:
+            etype = ev.get("type")
+            if etype not in ("control_request", "control_cancel_request"):
+                return False
+            rid = ev.get("request_id")
+            if not isinstance(rid, str) or not rid:
+                return True
+            with control_lock:
+                if etype == "control_cancel_request":
+                    cancelled = pending_controls.get(rid)
+                    if cancelled:
+                        cancelled.set()
+                    # Even a cancel preceding its request must not be approved later.
+                    seen_controls.add(rid)
+                    return True
+                if rid in seen_controls:
+                    return True
+                seen_controls.add(rid)
+                cancelled = threading.Event()
+                pending_controls[rid] = cancelled
+            req = ev.get("request")
+            if not isinstance(req, dict):
+                req = {}
+
+            def stale() -> bool:
+                return (cancelled.is_set() or state["closed"] or proc.poll() is not None
+                        or getattr(job, "cancel_requested", False)
+                        or getattr(job, "run_number", 0) != run_number)
+
+            def respond() -> None:
+                try:
+                    name, inputs = req.get("tool_name"), req.get("input")
+                    if req.get("subtype") != "can_use_tool" or not isinstance(name, str) or not name or not isinstance(inputs, dict):
+                        response = {"subtype": "error", "error": "Unsupported or malformed permission request"}
+                    else:
+                        # Show the exact requested input, never a provider-suggested blanket permission rule.
+                        details = json.dumps(inputs, ensure_ascii=False, indent=2)
+                        reason = req.get("decision_reason")
+                        if isinstance(reason, str) and reason:
+                            details += "\n\n" + reason
+                        decision = None
+                        if not stale():
+                            try:
+                                import brain_approvals
+                                decision = brain_approvals.request(job, "Claude Code: " + name, details,
+                                                                  options={"allow": "allow_once", "deny": "deny"},
+                                                                  cancel=stale)
+                            except Exception:
+                                # A missing UI, timeout, invalid answer or cancellation can never grant access.
+                                decision = None
+                        response = {"subtype": "success", "response": (
+                            {"behavior": "allow", "updatedInput": inputs} if decision == "allow" and not stale()
+                            else {"behavior": "deny", "message": "Permission not granted by the user"})}
+                    with control_lock:
+                        if not stale():
+                            control_reply(rid, response)
+                finally:
+                    with control_lock:
+                        pending_controls.pop(rid, None)
+
+            thread = threading.Thread(target=respond, daemon=True)
+            approval_threads.append(thread)
+            thread.start()
+            return True
 
         def close_input():
             with io_lock:
@@ -1103,7 +1345,15 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
             parser = StreamParser()
             for line in proc.stdout:
                 state["last_out"] = time.monotonic()
+                try:
+                    native = json.loads(line)
+                except (ValueError, TypeError):
+                    native = None
+                if isinstance(native, dict) and handle_control(native):
+                    continue
                 step = parser.feed(line)
+                if step == "started" and parser.resolved_model:
+                    job.meta["model"] = parser.resolved_model
                 for kind, text, extra in parser.events:
                     _event(job, kind, text, **extra)
                 parser.events.clear()
@@ -1121,6 +1371,11 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
             killer.cancel()
             killer.join(2)
             close_input()
+            with control_lock:
+                for cancelled in pending_controls.values():
+                    cancelled.set()
+            for thread in approval_threads:
+                thread.join(0.5)
             if feeder_thread is not None:
                 feeder_thread.join(2)
             pump.join(2)
@@ -1134,15 +1389,17 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
             spent = float(job.meta["cost_usd"]) + float(spent)
         job.meta.update(session_id=parser.session_id or job.meta.get("session_id", ""), cost_usd=spent,
                         turns=parser.turns)
+        if parser.resolved_model:
+            job.meta["model"] = parser.resolved_model
         job.meta["timed_out"] = timed_out.is_set()
         if timed_out.is_set():
             return False, f"Claude did not finish in {int(timeout // 60)} minutes and was stopped. Last step: " \
                           f"{job.progress[-1] if job.progress else 'none'}."
         if job.cancel_requested:
             return False, "cancelled by the user"
-        if parser.result is None:
+        if parser.result is None or parser.results < state["sent"]:
             tail = " ".join(stderr_tail[-5:])[:400]
-            return False, f"Claude Code exited (code {proc.returncode}) without a result. {tail}".strip()
+            return False, f"Claude Code exited (code {proc.returncode}) without a result for the latest user message. {tail}".strip()
         text = parser.result.strip() or parser.last_text.strip()
         if parser.denials:
             text += f" (Claude was not allowed to use: {', '.join(sorted(set(parser.denials)))[:200]})"

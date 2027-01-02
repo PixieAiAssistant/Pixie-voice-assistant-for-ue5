@@ -41,7 +41,7 @@ NPM_PACKAGES = {"codex": "@openai/codex", "gemini": "@google/gemini-cli", "openc
 DOCS = {"codex": "https://developers.openai.com/codex/cli", "gemini": "https://github.com/google-gemini/gemini-cli",
         "opencode": "https://opencode.ai/docs"}
 _API_KEYS = {"codex": ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"),
-             "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT"),
+             "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI"),
              # OpenCode connects providers through its own sign-in/keys; env keys would silently override it.
              "opencode": ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENCODE_API_KEY")}
 
@@ -398,6 +398,10 @@ def check_status(provider: str, config: dict | None, use_cache: bool = True, max
 def forget_status() -> None:
     with _cache_lock:
         _cache.clear()
+    import codex_model_catalog, acp_brains
+    codex_model_catalog.forget_catalog()
+    acp_brains.forget_catalog()
+    brain_settings.clear_catalog_attempts()
 
 
 # ================================================================================================ install / sign in / window
@@ -1375,6 +1379,9 @@ def filter_opencode_models(models: list[str], query: str) -> list[str]:
 def forget_opencode_models() -> None:
     """Drops the cached catalog: a new sign-in / another account may see other providers and models."""
     _opencode_models_cache.clear()
+    import acp_brains
+    acp_brains.forget_catalog()
+    brain_settings.clear_catalog_attempts()
 
 
 def opencode_models(cli: str, config: dict | None = None, use_cache: bool = True,
@@ -1477,6 +1484,8 @@ def opencode_config_content(cli: str, mcp: dict | None, major: int | None = None
 
 def build_command(provider: str, cli: str, config: dict, cwd: str, mcp: dict | None,
                   add_dirs: list[str] | None = None, resume: str = "") -> list[str]:
+    # Legacy headless command construction retained for compatibility diagnostics only.
+    # The actual second-brain runtime always uses the interactive protocol in run_task().
     allow_shell = bool(config.get("claude_allow_shell", True))
     model = str(config.get(f"{provider}_model") or "").strip()
     variant = brain_settings.opencode_variant(config) if provider == "opencode" else ""
@@ -1490,10 +1499,7 @@ def build_command(provider: str, cli: str, config: dict, cwd: str, mcp: dict | N
         effort = brain_settings.codex_effort(config)
         if effort:
             cmd += ["-c", f'model_reasoning_effort="{effort}"']
-        if allow_shell:
-            cmd.append("--dangerously-bypass-approvals-and-sandbox")
-        else:
-            cmd += ["--sandbox", "workspace-write", "-c", 'approval_policy="never"']
+        cmd += ["--sandbox", "workspace-write" if allow_shell else "read-only", "-c", 'approval_policy="never"']
         for d in dirs:
             cmd += ["--add-dir", d]
         if auth_mode(provider, config) == "subscription":
@@ -1510,8 +1516,6 @@ def build_command(provider: str, cli: str, config: dict, cwd: str, mcp: dict | N
     if provider == "opencode":
         # `opencode run` reads the prompt from piped stdin (the same convention as Codex), so no length limit.
         cmd = [cli, "run", "--format", "json", "--thinking"]
-        if allow_shell:
-            cmd.append("--auto")    # auto-approve the tools the user's OpenCode config does not deny
         major = opencode_version_major(cli)
         if major >= 2:
             # v2 carries the reasoning variant inside the model reference: provider/model#variant
@@ -1526,7 +1530,7 @@ def build_command(provider: str, cli: str, config: dict, cwd: str, mcp: dict | N
         if resume:
             cmd += ["--session", resume]
         return cmd
-    cmd = [cli, "--output-format", "stream-json", "--approval-mode", "yolo" if allow_shell else "auto_edit"]
+    cmd = [cli, "--output-format", "stream-json", "--approval-mode", "default"]
     if model:
         cmd += ["--model", model]
     if dirs:
@@ -1852,108 +1856,14 @@ class OpenCodeParser:
 # ================================================================================================ running one task
 def run_task(job, provider: str, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | None,
              add_dirs: list[str] | None = None, popen=subprocess.Popen, resume: str = "") -> tuple[bool, str]:
-    """One task on Codex / Gemini CLI. The system prompt rides at the top of the prompt (neither CLI has an
-    'append to system prompt' flag that keeps its own tools prompt). Returns (ok, summary)."""
-    label = LABELS[provider]
-    language = str(config.get("claude_reply_language") or "English")
-    timeout = max(0.05, float(config.get("claude_timeout_min") or 60)) * 60
-    system = claude_agent.system_text(language, job.id, bool(config.get("_direct"))).replace(
-        "Claude task #", f"{label} task #")
-    body = prompt if resume else f"<pixie_instructions>\n{system}\n</pixie_instructions>\n\n{prompt}"
-    with tempfile.TemporaryDirectory(prefix=f"pixie_{provider}_") as tmp:
-        extra = {"PIXIE_TASK_ID": job.id}
-        if mcp:
-            extra["PIXIE_MCP_TOKEN"] = mcp["token"]
-        if provider == "gemini":
-            gemini_settings = _gemini_settings(tmp, mcp, config)
-            if gemini_settings:
-                extra["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = gemini_settings
-        elif provider == "opencode":
-            content = opencode_config_content(cli, mcp)
-            if content:
-                extra["OPENCODE_CONFIG_CONTENT"] = content
-        cmd = build_command(provider, cli, config, cwd, mcp, add_dirs, resume=resume)
-        env = child_env(provider, config, extra)
-        if getattr(job, "cancel_requested", False):
-            return False, "cancelled by the user"
-        try:
-            proc = popen(cmd, cwd=cwd if cwd and os.path.isdir(cwd) else None, env=env, stdin=subprocess.PIPE,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                         errors="replace", creationflags=CREATE_NO_WINDOW)
-        except OSError as exc:
-            return False, f"Could not start {label}: {exc}"
-        job.proc = proc
-        if getattr(job, "cancel_requested", False):
-            from job_manager import kill_tree
-            kill_tree(proc)
-        model = config.get(f"{provider}_model")
-        claude_agent._event(job, "system", label + (f" · {model}" if model else "") + (" · resumed session" if resume else "")
-                            + (" · Unreal tools connected" if mcp else ""))
-        stderr_tail: list[str] = []
-
-        def pump_stderr():
-            try:
-                for err_line in proc.stderr:
-                    stderr_tail.append(err_line.rstrip())
-                    del stderr_tail[:-30]
-            except (OSError, ValueError):
-                pass
-
-        pump = threading.Thread(target=pump_stderr, daemon=True)
-        pump.start()
-        timed_out = threading.Event()
-        killer = threading.Timer(timeout, lambda: claude_agent._timeout_kill(job, proc, timed_out))
-        killer.daemon = True
-        killer.start()
-        parser = (CodexParser() if provider == "codex"
-                  else OpenCodeParser() if provider == "opencode" else GeminiParser())
-        try:
-            try:
-                proc.stdin.write(body)
-                proc.stdin.close()
-            except (OSError, ValueError):
-                pass
-            for line in proc.stdout:
-                step = parser.feed(line)
-                for kind, text, extra_ev in parser.events:
-                    claude_agent._event(job, kind, text, **extra_ev)
-                parser.events.clear()
-                if step and step not in ("started", "finished"):
-                    job.add_progress(step)
-            proc.wait()
-            if hasattr(parser, "finish"):
-                parser.finish()         # OpenCode: flush the streamed text, the last message is the result
-                for kind, text, extra_ev in parser.events:
-                    claude_agent._event(job, kind, text, **extra_ev)
-                parser.events.clear()
-        finally:
-            killer.cancel()
-            killer.join(2)
-            pump.join(2)
-            for stream in (proc.stdout, proc.stderr):
-                try:
-                    stream.close()
-                except (OSError, ValueError, AttributeError):
-                    pass
-        job.meta.update(session_id=parser.session_id or job.meta.get("session_id", ""), turns=parser.turns)
-        job.meta["timed_out"] = timed_out.is_set()
-        if timed_out.is_set():
-            return False, f"{label} did not finish in {int(timeout // 60)} minutes and was stopped."
-        if job.cancel_requested:
-            return False, "cancelled by the user"
-        tail = " ".join(stderr_tail[-6:])[:500]
-        text = (parser.result or parser.last_text or "").strip()
-        low = (text + " " + parser.error + " " + tail).lower()
-        if any(w in low for w in ("usage limit", "rate limit", "quota", "resource_exhausted", "429")) and \
-                (parser.is_error or proc.returncode != 0):
-            return False, f"{label} subscription limit reached: " + (parser.error or tail or text)[:400]
-        if any(w in low for w in ("not logged in", "login required", "please log in", "unauthorized", "401",
-                                  "authentication")) and (parser.is_error or proc.returncode != 0):
-            forget_status()
-            return False, f"{label} is not signed in: " + (parser.error or tail)[:300]
-        if not text:
-            return False, f"{label} exited (code {proc.returncode}) without a result. {parser.error or tail}".strip()
-        return (not parser.is_error and proc.returncode == 0), text
+    """Use the native bidirectional integration; do not silently fall back to headless auto-approval."""
+    if provider == "codex":
+        import codex_interactive
+        return codex_interactive.run_task(job, cli, prompt, config, cwd, mcp, add_dirs, popen=popen, resume=resume)
+    if provider in ("gemini", "opencode"):
+        import acp_brains
+        return acp_brains.run_task(job, provider, cli, prompt, config, cwd, mcp, add_dirs, popen=popen, resume=resume)
+    return False, f"Unsupported second-brain CLI provider: {provider}"
 
 
 def not_ready_text(status: CliStatus, card_title: str = "Second brain") -> str:

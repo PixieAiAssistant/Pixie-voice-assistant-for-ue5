@@ -248,7 +248,16 @@ class Pill:
             else:
                 pill_files.follow_strip(self)
             for _request in self._brain_requests():
-                self.toggle_console()
+                if _request == "toggle":
+                    self.toggle_console()
+                elif isinstance(_request, tuple) and _request[0] == "approval":
+                    import brain_approvals, brain_console
+                    _, job_id, run_number, request_id = _request
+                    if any((r.id,r.job_id,r.run_number)==(request_id,job_id,run_number)
+                           for r in brain_approvals.pending()):
+                        if self.console is None:
+                            self.console = brain_console.BrainConsole(self.root, _LANG)
+                        self.console.show_permission(job_id)
             self.ticks = getattr(self, "ticks", 0) + 1
             if self.ticks % 10 == 0 and self._brain_file_request():
                 self.show_console()

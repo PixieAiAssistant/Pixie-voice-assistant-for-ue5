@@ -204,7 +204,11 @@ class OpenCodeModelPopup:
 
         def work():
             try:
-                models = cli_brains.opencode_models(cli, cfg, use_cache=not force)
+                import acp_brains
+                # The actual connected ACP session catalog, not the broad CLI provider directory.
+                catalog_cfg=dict(cfg);catalog_cfg["opencode_model"]=""
+                catalog=(None if force else acp_brains.cached(catalog_cfg,cli)) or acp_brains.refresh(catalog_cfg,cli)
+                models=[v for v,_label in catalog.get("models",[]) if v]
             except Exception:
                 models = []
             self._ui(lambda: self._loaded(models))

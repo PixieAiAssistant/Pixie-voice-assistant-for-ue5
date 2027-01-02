@@ -2,6 +2,14 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 2.3.9
+
+* **Interactive second-brain approvals.** Review native permission requests inside Pixie's shared chat with provider-supported choices, including one-time approval, denial and cancellation. Codex, Claude Code, OpenCode, Gemini CLI and OpenRouter now use explicit request handling instead of blanket automatic authorization. Native first-run sandbox setup may still require the provider's own terminal.
+* **Provider-specific model and reasoning choices.** Load actual model catalogs and supported effort levels, account for known Codex plan restrictions, and validate selected settings before starting a turn. Account-dependent availability is not guaranteed by catalog metadata. Legacy personal Gemini CLI access is no longer assumed; Gemini Live is unaffected.
+* **Reliable chat lifecycle.** Preserve chat model selection, correlate tool events and approval requests with the correct run, prevent stale actions from affecting other chats, and report incomplete or failed sessions accurately. OpenRouter checks spending limits before continuing tool execution.
+* **Consistent interface.** Provider settings replace automatic terminal opening. Approval cards, catalog states, and controls use Pixie's visual style, fit compact windows, and are localized across all eight supported languages.
+* Regression and native metadata checks completed; live inference and every provider/account combination were not independently exercised.
+
 ## 2.3.8
 
 * **Reliability and correctness audit.** Hardened Unreal project and map selection, dependency failures in multi-step commands, resource locking, Blueprint graph edits, and verification of Undo/Redo results.

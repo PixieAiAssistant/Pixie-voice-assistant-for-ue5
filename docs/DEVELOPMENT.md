@@ -99,3 +99,19 @@ The plugin and the editor tools are tested inside a real Unreal Editor: a comman
 - [ ] More voice AI providers: OpenAI, Anthropic, local models (Claude Code is already available for background coding tasks)
 - [ ] Sequencer, Niagara and UMG on 5.5 – 5.8 (on 5.9 through the engine's Unreal MCP since 1.9.0)
 - [ ] Gameplay Ability System
+
+
+## Second-brain interactive permissions
+
+Pixie's second-brain UI is a client of native provider protocols, not a terminal screen scraper. Codex uses app-server JSON-RPC, Claude Code uses stream-json native control requests, and Gemini CLI / OpenCode use ACP. OpenRouter is a model API; Pixie explicitly requests approval before its shell commands, deletes, writes outside the workspace, and sensitive desktop/arbitrary-code operations. Provider rules can still allow normal safe operations or deny access; Pixie does not represent every tool call as an approval. Unsupported protocol or permission request forms fail safely instead of launching the former automatic-approval runners.
+
+Permission cards are bound to the exact job, run, and request. The model's text cannot grant approval. A late click, cancellation, timeout, provider cancellation, deletion, or stale session cannot authorize another operation. The user can choose only decisions supported by the provider; OpenRouter uses one-time approvals. Native CLI/Windows sign-in and OS administrator prompts are separate.
+
+The local test suite covers mock provider transports, protocol errors, interleaved commands, denial and cancellation, and the actual Tk approval card. A local initialization handshake was verified with Codex 0.179.0 and OpenCode 2.6.6; this is not a full provider inference or permission round-trip against live accounts. Verify live provider behavior when an account and quota are available.
+
+
+### Model and reasoning capability menus
+
+The home card and second-brain composer use provider catalogs rather than a universal list of reasoning levels. Codex app-server reads `model/list` and the plan type from `account/read` without inference, filters documented Ultra restrictions for personal Plus/Free/Go, and labels Persistent/account-dependent choices honestly. Model capabilities do not prove entitlement or quota. Claude uses native initialization metadata, OpenCode uses isolated ACP session metadata, Gemini CLI uses the structured model list when available, and OpenRouter uses public model `reasoning` metadata. Unknown catalog/model combinations expose only the provider default; unsupported explicit requests are validated before execution. Gemini consumer subscriptions no longer grant CLI access; eligible enterprise or paid API credentials are separate from Pixie's Gemini Live integration.
+
+A running chat displays its own model/effort settings rather than the dashboard's newer selection. Changes are applied only after the current turn finishes; resuming a chat preserves its model and refreshes credentials/limits. OpenRouter preserves native reasoning details in tool round-trips. The catalog checks do not execute model prompts or change account entitlements.

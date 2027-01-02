@@ -206,7 +206,7 @@ class OpencodeCommandTest(unittest.TestCase):
                                        {"opencode_model": "anthropic/claude-sonnet-4-5", "opencode_reasoning": "high"},
                                        "D:/P", None, resume="ses_1")
         self.assertEqual(cmd[1:5], ["run", "--format", "json", "--thinking"])
-        self.assertIn("--auto", cmd)
+        self.assertNotIn("--auto", cmd)
         self.assertEqual(cmd[cmd.index("--model") + 1], "anthropic/claude-sonnet-4-5#high")
         self.assertEqual(cmd[cmd.index("--session") + 1], "ses_1")
         self.assertNotIn("--variant", cmd)
@@ -226,7 +226,7 @@ class OpencodeCommandTest(unittest.TestCase):
         default = cli_brains.build_command("opencode", "C:/v1/opencode.exe", {}, "D:/P", None)
         self.assertNotIn("--model", default)
         self.assertNotIn("--variant", default)
-        self.assertIn("--auto", default)
+        self.assertNotIn("--auto", default)
         safe = cli_brains.build_command("opencode", "C:/v1/opencode.exe", {"claude_allow_shell": False}, "D:/P", None)
         self.assertNotIn("--auto", safe)
 
@@ -355,47 +355,15 @@ class OpencodeRunTaskTest(unittest.TestCase):
     def tearDown(self):
         cli_brains._opencode_major_cache.clear()
 
-    def test_run_task_streams_events_and_passes_mcp(self):
-        seen = {}
-
-        def popen(cmd, **kw):
-            seen.update(cmd=cmd, env=kw["env"])
-            seen["proc"] = FakeProc([
-                '{"type":"text","sessionID":"ses_42","part":{"id":"t1","type":"text","text":"All "}}',
-                '{"type":"text","sessionID":"ses_42","part":{"id":"t1","type":"text","text":"done."}}',
-                '{"type":"tool_use","sessionID":"ses_42","part":{"id":"c1","type":"tool","tool":"bash",'
-                '"state":{"status":"completed","input":{"command":"dir"},"output":"a.txt"}}}',
-                '{"type":"step_finish","sessionID":"ses_42","part":{"id":"p1","type":"step-finish"}}',
-            ])
-            return seen["proc"]
-
-        job = FakeJob()
-        mcp = {"url": "http://127.0.0.1:5/mcp", "token": "tok"}
-        ok, text = cli_brains.run_task(job, "opencode", "C:/v2/opencode.exe", "TASK BODY",
-                                       {"opencode_model": "openai/gpt-6.2-sol"}, "D:/proj", mcp, popen=popen)
-        self.assertTrue(ok, text)
-        self.assertEqual(text, "All done.")
-        self.assertEqual(job.meta["session_id"], "ses_42")
-        self.assertEqual(seen["cmd"][:5], ["C:/v2/opencode.exe", "run", "--format", "json", "--thinking"])
-        config = json.loads(seen["env"]["OPENCODE_CONFIG_CONTENT"])
-        self.assertEqual(config["mcp"]["servers"]["pixie"]["headers"]["Authorization"], "Bearer tok")
-        self.assertIn("<pixie_instructions>", seen["proc"].stdin.kept)
-        self.assertIn("TASK BODY", seen["proc"].stdin.kept)
-        kinds = [kind for kind, _text in job.events]
-        self.assertIn("assistant", kinds)
-        self.assertIn("tool", kinds)
-        self.assertIn("tool_result", kinds)
-        self.assertIn("bash dir", job.progress)
-
-    def test_error_exit_is_reported(self):
-        def popen(cmd, **kw):
-            return FakeProc(['{"type":"error","sessionID":"s","error":{"name":"AuthError",'
-                             '"data":{"message":"401 Unauthorized: not logged in"}}}'], rc=1)
-
-        job = FakeJob()
-        ok, text = cli_brains.run_task(job, "opencode", "C:/v2/opencode.exe", "TASK", {}, "", None, popen=popen)
-        self.assertFalse(ok)
-        self.assertIn("401", text)
+    def test_run_task_dispatches_native_acp_without_unsafe_fallback(self):
+        import acp_brains
+        job=FakeJob(); mcp={"url":"http://127.0.0.1:5/mcp","token":"tok"}; popen=mock.Mock()
+        cfg={"opencode_model":"openai/gpt-6.2-sol"}
+        with mock.patch.object(acp_brains,"run_task",return_value=(False,"native 401")) as run:
+            ok,text=cli_brains.run_task(job,"opencode","C:/v2/opencode.exe","TASK",cfg,"D:/proj",mcp,popen=popen,resume="ses_42")
+        self.assertFalse(ok);self.assertEqual(text,"native 401")
+        run.assert_called_once_with(job,"opencode","C:/v2/opencode.exe","TASK",cfg,"D:/proj",mcp,None,popen=popen,resume="ses_42")
+        popen.assert_not_called()
 
 
 class OpencodeSettingsTest(unittest.TestCase):
@@ -532,11 +500,15 @@ class OpencodeWiringTest(unittest.TestCase):
                                                                  provider="opencode"))
         self.assertEqual(layout[-1][0], "OpenCode settings")
         self.assertEqual(getattr(layout[-1][1], "__name__", ""), "_on_cli_action")
-        dash.data["heavy_provider"] = "codex"
-        dash._cli_states = {}
-        app_shell.Dashboard._show_cli(dash, cli_brains.CliStatus("ready", cli="codex.cmd", provider="codex"))
-        self.assertEqual(getattr(layout[-1][1], "__name__", ""), "_on_cli_open_window",
-                         "Codex keeps its console button")
+        for provider in ("codex", "gemini", "opencode"):
+            dash.data["heavy_provider"] = provider
+            dash._cli_states = {}
+            for code in ("ready", "api_billing", "not_installed", "not_logged_in"):
+                with self.subTest(provider=provider, code=code):
+                    app_shell.Dashboard._show_cli(dash, cli_brains.CliStatus(code, cli=provider+".cmd", provider=provider))
+                    self.assertEqual(getattr(layout[-1][1], "__name__", ""), "_on_cli_action")
+                    if code in ("ready", "api_billing"):
+                        self.assertEqual(layout[-1][0], cli_brains.LABELS[provider]+" settings")
 
     def test_delegation_uses_opencode(self):
         self.assertEqual(claude_tools.provider_for({}, {"heavy_provider": "opencode"}), "opencode")

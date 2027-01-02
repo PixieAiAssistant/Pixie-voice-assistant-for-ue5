@@ -285,10 +285,14 @@ class SecondBrainSystemTest(unittest.TestCase):
         box = orr.Toolbox(str(self.root), config={})
         self.assertEqual(box.call("read_file", {"path": str(self.outside / "notes.txt")}),
                          "outside the project")
+        from job_manager import Job
+        from unittest import mock
+        box.job = Job(7,"openrouter","test",[],state="running")
         target = self.outside / "new" / "plan.txt"
-        self.assertTrue(box.call("write_file", {"path": str(target), "content": "plan"}).startswith("✅"))
-        self.assertEqual(target.read_text(encoding="utf-8"), "plan")
-        self.assertTrue(box.call("delete_path", {"path": str(target)}).startswith("✅"))
+        with mock.patch("brain_approvals.request",return_value="allow"):
+            self.assertTrue(box.call("write_file", {"path": str(target), "content": "plan"}).startswith("✅"))
+            self.assertEqual(target.read_text(encoding="utf-8"), "plan")
+            self.assertTrue(box.call("delete_path", {"path": str(target)}).startswith("✅"))
         self.assertFalse(target.exists())
         protected = box.call("write_file", {"path": r"C:\Windows\pixie_test.txt", "content": "x"})
         self.assertTrue(protected.startswith("❌") and "blocked" in protected, protected)
@@ -307,8 +311,11 @@ class SecondBrainSystemTest(unittest.TestCase):
         self.assertTrue(zone.startswith("❌") and "zone" in zone, zone)
 
     def test_command_runs_without_a_project_folder(self):
-        box = orr.Toolbox("", config={})
-        out = box.call("run_command", {"command": "echo hello-from-anywhere", "cwd": str(self.outside)})
+        from job_manager import Job
+        from unittest import mock
+        box = orr.Toolbox("", config={},job=Job(7,"openrouter","test",[],state="running"))
+        with mock.patch("brain_approvals.request",return_value="allow"):
+            out = box.call("run_command", {"command": "echo hello-from-anywhere", "cwd": str(self.outside)})
         self.assertIn("exit code 0", out)
         self.assertIn("hello-from-anywhere", out)
 
