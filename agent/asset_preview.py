@@ -5,11 +5,18 @@ import hashlib
 import threading
 import time
 import re
+import json
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
 DISPLAY_TIMEOUT = 20.0
 ANSWER_TIMEOUT = 600.0
+
+
+@dataclass(frozen=True)
+class Revision:
+    instruction: str
 
 
 @dataclass
@@ -20,7 +27,10 @@ class Request:
     shown: bool = False
     announced: bool = False
     announced_at: float = 0.0
-    answer: bool | None = None
+    answer: bool | Revision | None = None
+    kind: str = 'object'
+    user_input: str = ''
+    user_at: float = 0.0
     unavailable: bool = False
 
 
@@ -51,6 +61,31 @@ class Broker:
                 req.answer = bool(approved)
                 return True
         return False
+
+    def revise(self, req, instruction):
+        instruction=" ".join(str(instruction or "").split())
+        if not instruction or len(instruction)>1200:
+            return False
+        with self._lock:
+            if self._request is req and req.shown and req.answer is None:
+                req.answer=Revision(instruction)
+                return True
+        return False
+
+    def revise_voice(self, instruction):
+        """A model can phrase the edit, but only a real recent user turn
+        tied to the currently visible image can authorize a revision."""
+        instruction=" ".join(str(instruction or "").split())
+        if not instruction or len(instruction)>1200:
+            return False
+        with self._lock:
+            req=self._request
+            if (not req or not req.shown or req.answer is not None or not req.user_input
+                    or time.monotonic()-req.user_at>60):
+                return False
+            req.answer=Revision(instruction)
+            req.user_input=""
+            return True
 
     def announcement(self):
         with self._lock:
@@ -104,10 +139,12 @@ class Broker:
                 req.answer = False
                 return True
             req.announced_at = 0.0
+            req.user_input = str(text).strip()[:1500]
+            req.user_at = time.monotonic()
             return False
 
-    def wait(self, image, prompt, check, *, display_timeout=DISPLAY_TIMEOUT, answer_timeout=ANSWER_TIMEOUT):
-        req = Request(Path(image), str(prompt), object())
+    def wait(self, image, prompt, check, *, kind="object", display_timeout=DISPLAY_TIMEOUT, answer_timeout=ANSWER_TIMEOUT):
+        req = Request(Path(image), str(prompt), object(), kind=kind)
         with self._lock:
             if self._request is not None:
                 raise ValueError("Another reference is awaiting approval")
@@ -122,11 +159,11 @@ class Broker:
                 if approved is not None:
                     return approved
                 if unavailable or (not shown and time.monotonic() >= deadline):
-                    raise ValueError("Preview could not be displayed; 3D generation not started")
+                    raise ValueError("Preview could not be displayed; generation not started")
                 if shown and answer_deadline is None:
                     answer_deadline = time.monotonic()+answer_timeout
                 if answer_deadline is not None and time.monotonic() >= answer_deadline:
-                    raise ValueError("Reference approval timed out; 3D generation not started")
+                    raise ValueError("Reference approval timed out; generation not started")
                 time.sleep(.15)
         finally:
             with self._lock:
@@ -137,24 +174,149 @@ class Broker:
 BROKER = Broker()
 
 
-def reference_identity(folder):
+def reference_identity(folder, kind="object"):
     folder = Path(folder)
-    cut = folder/"cut.png"
-    image = next((p for p in (folder/"reference-original.png", folder/"reference.png", cut)
-                  if p.is_file()), None)
-    if image is None or not cut.is_file():
+    if kind=="texture":
+        image=folder/"T_Surface_BaseColor.png"
+        companion=folder/"reference.png"
+        key="reference_sha256"
+    else:
+        companion=folder/"cut.png"
+        image=next((p for p in (folder/"reference-original.png", folder/"reference.png", companion)
+                    if p.is_file()), None)
+        key="cut_sha256"
+    if image is None or not image.is_file() or not companion.is_file():
         raise ValueError("Generated preview is missing")
     def digest(p):
         if p.stat().st_size>16*1024*1024 or p.is_symlink() or p.resolve().parent!=folder.resolve():
             raise ValueError("Invalid generated preview")
         return hashlib.sha256(p.read_bytes()).hexdigest()
-    return image, dict(preview=image.name, sha256=digest(image), cut_sha256=digest(cut))
+    return image, dict(preview=image.name, sha256=digest(image), **{key:digest(companion)})
+
+
+def submit_voice_revision(args):
+    from tool_router import current_owner,PIXIE
+    if current_owner.get()!=PIXIE:
+        return "Only Pixie's current user may request a preview correction."
+    if BROKER.revise_voice(args.get("instruction","")):
+        return "Correction accepted. FLUX will update this exact image and show a new preview. Do not start a new job."
+    return "No current preview with a recent user correction. Ask the user to describe the change or use the preview field."
+
+
+def review_loop(folder, canonical, prompt, kind, revise, check, write, progress, *, downstream_started=False):
+    """Review the exact reference repeatedly. Keep immutable revision inputs so
+    a failed edit can resume without corrupting the last displayed image."""
+    folder,canonical=Path(folder),Path(canonical)
+    state_path=folder/"preview-revisions.json"
+    revisions=folder/"preview-revisions"
+    approved_path=folder/"preview-approved.json"
+    names=(("reference.png","T_Surface_BaseColor.png","flux.json") if kind=="texture" else
+           ("reference-original.png","reference.png","cut.png","input.png","flux.json"))
+
+    def copy_images(src,dst):
+        dst.mkdir(parents=True,exist_ok=True)
+        for name in names:
+            source=src/name
+            if source.is_file():
+                if source.is_symlink() or source.resolve().parent!=src.resolve():
+                    raise ValueError("Invalid preview source")
+                target=dst/name
+                temporary=target.with_suffix(target.suffix+".preview-tmp")
+                shutil.copyfile(source,temporary)
+                temporary.replace(target)
+    def version(n):
+        path=revisions/f"{n:04d}"
+        for d in (revisions,path):
+            if d.is_symlink() or getattr(d,"is_junction",lambda:False)():
+                raise ValueError("Redirected preview revision folder")
+        if path.resolve().parent!=revisions.resolve() or revisions.resolve().parent!=folder.resolve():
+            raise ValueError("Invalid preview revision path")
+        return path
+
+    if state_path.exists():
+        state=json.loads(state_path.read_text("utf8"))
+        if (state.get("kind")!=kind or not isinstance(state.get("history"),list)
+                or not all(isinstance(t,str) and 0<len(t)<=1200 for t in state["history"])
+                or (state.get("pending") is not None and
+                    (not isinstance(state["pending"],str) or not 0<len(state["pending"])<=1200))):
+            raise ValueError("Invalid preview revision checkpoint")
+        current=version(len(state["history"]))
+        if not current.is_dir():
+            raise ValueError("Preview revision missing")
+    else:
+        state={"kind":kind,"history":[],"pending":None}
+        current=canonical
+
+    while True:
+        check()
+        if state["pending"] is not None:
+            if downstream_started:
+                raise ValueError("Cannot revise after generation began; start a new request")
+            instruction=state["pending"]
+            next_dir=version(len(state["history"])+1)
+            source,_=reference_identity(current,kind)
+            progress("Revising reference with FLUX")
+            revise(source,next_dir,instruction)
+            check()
+            reference_identity(next_dir,kind)
+            state["history"].append(instruction)
+            state["pending"]=None
+            write(state_path,state)
+            current=next_dir
+        image,identity=reference_identity(current,kind)
+        try:
+            approved=json.loads(approved_path.read_text("utf8"))==identity
+        except (OSError,ValueError,TypeError):
+            approved=False
+        if approved:
+            if current!=canonical:
+                if downstream_started and reference_identity(canonical,kind)[1]!=identity:
+                    raise ValueError("Approved reference changed after generation began")
+                if not downstream_started:
+                    copy_images(current,canonical)
+                    if reference_identity(canonical,kind)[1]!=identity:
+                        raise ValueError("Could not commit reviewed image")
+            return list(state["history"])
+        if approved_path.exists() and downstream_started:
+            raise ValueError("Approved reference changed after 3D work began; start a new generation")
+        progress("Awaiting reference approval")
+        decision=BROKER.wait(image,prompt,check,kind=kind)
+        check()
+        if reference_identity(current,kind)[1]!=identity:
+            raise ValueError("Reference changed while awaiting approval")
+        if decision is True:
+            # Commit the revision to the canonical worker inputs before recording
+            # approval; on interruption copy it again from the immutable revision.
+            if current!=canonical:
+                copy_images(current,canonical)
+                if reference_identity(canonical,kind)[1]!=identity:
+                    raise ValueError("Could not commit reviewed image")
+            write(approved_path,identity)
+            return list(state["history"])
+        if decision is False:
+            raise ValueError("Reference rejected. Generation not started; wait for a new user request.")
+        if not isinstance(decision,Revision) or downstream_started:
+            raise ValueError("Cannot revise after generation began; start a new request")
+        if not state_path.exists():
+            copy_images(current,version(0))
+            if reference_identity(version(0),kind)[1]!=identity:
+                raise ValueError("Could not preserve original reference")
+            current=version(0)
+        state["pending"]=decision.instruction
+        write(state_path,state)
 
 
 def tick(panel, ru):
-    """Called exclusively by the existing Tk panel thread, even if hidden."""
+    """Render the review card on the existing panel Tk thread, with no voice notification."""
     import tkinter as tk
-    from PIL import Image, ImageTk
+    import customtkinter as ctk
+    import ui_theme as theme
+    from config_loader import load_config
+    from PIL import Image, ImageDraw, ImageOps
+
+    def tr(r,e):
+        return r if ru else e
+
     req = BROKER.pending()
     current = getattr(panel, "_asset_preview_req", None)
     if req is current:
@@ -169,48 +331,71 @@ def tick(panel, ru):
         return
     win = None
     try:
-        # Keep the existing UI palette and never block the voice or panel loop.
-        win = tk.Toplevel(panel.root)
+        theme.apply_theme(load_config().get("theme","system"))
+        win = ctk.CTkToplevel(panel.root,fg_color=theme.COLOR_BG)
         panel._asset_preview_win = win
         win.withdraw()
-        win.title("Pixie | " + ("\u041f\u0440\u0435\u0434\u043f\u0440\u043e\u0441\u043c\u043e\u0442\u0440 3D" if ru else "3D preview"))
-        win.configure(bg="#1c1c1f")
+        texture=req.kind=="texture"
+        win.title("Pixie | "+tr("Предпросмотр текстуры" if texture else "Предпросмотр объекта",
+                                "Texture preview" if texture else "Object preview"))
         win.attributes("-topmost", True)
         win.resizable(False, False)
-        scale = max(.8, min(1.7, getattr(panel,"scale",1.0)))
-        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
-        size = min(round(480*scale), max(180,sw-100), max(180,sh-260))
+        scale=max(0.8,min(2.0,getattr(panel,"scale",1.0)))
+        sw,sh=win.winfo_screenwidth(),win.winfo_screenheight()
+        size=min(390,max(180,int(sw/scale)-100),max(180,int(sh/scale)-330))
+        card=theme.card(win)
+        card.pack(fill="both",expand=True,padx=16,pady=16)
+        heading=ctk.CTkFrame(card,fg_color="transparent")
+        heading.pack(fill="x",padx=18,pady=(16,8))
+        badge=ctk.CTkLabel(heading,text="FLUX",font=theme.FONT_CAPS,
+                           fg_color=theme.ACCENT_SOFT,text_color=theme.ACCENT_2,
+                           corner_radius=8,width=56,height=26)
+        badge.pack(side="right",anchor="n")
+        ctk.CTkLabel(heading,text=tr("Предпросмотр текстуры" if texture else "Предпросмотр объекта",
+                                   "Texture preview" if texture else "Object preview"),
+                     font=theme.FONT_TITLE,text_color=theme.COLOR_TEXT,anchor="w").pack(side="left")
         with Image.open(req.image) as original:
             if original.width*original.height>16_000_000:
                 raise ValueError("Preview too large")
             im=original.convert("RGBA")
-            im.thumbnail((size,size),Image.Resampling.LANCZOS)
-        bg=Image.new("RGBA",im.size,"#2b2b30")
-        bg.alpha_composite(im)
-        photo=ImageTk.PhotoImage(bg.convert("RGB"),master=win)
+            im=ImageOps.contain(im,(size*2,size*2),Image.Resampling.LANCZOS)
+        bg=Image.new("RGBA",(size*2,size*2),theme.current_color(theme.COLOR_ENTRY))
+        bg.alpha_composite(im,((bg.width-im.width)//2,(bg.height-im.height)//2))
+        mask=Image.new("L",bg.size,0)
+        ImageDraw.Draw(mask).rounded_rectangle((0,0,bg.width-1,bg.height-1),radius=24,fill=255)
+        bg.putalpha(mask)
+        photo=ctk.CTkImage(light_image=bg,dark_image=bg,size=(size,size))
         win._pixie_photo=photo
-        heading="\u041f\u043e\u0434\u0445\u043e\u0434\u0438\u0442 \u0442\u0430\u043a\u043e\u0439 \u043e\u0431\u044a\u0435\u043a\u0442?" if ru else "Does this object look right?"
-        tk.Label(win,text=heading,font=("Segoe UI",15,"bold"),fg="#eeeeF2",bg="#1c1c1f").pack(padx=18,pady=(15,5))
-        tk.Label(win,image=photo,bg="#1c1c1f").pack(padx=18,pady=8)
-        detail=("3D \u043d\u0430\u0447\u043d\u0451\u0442\u0441\u044f \u0442\u043e\u043b\u044c\u043a\u043e \u043f\u043e\u0441\u043b\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u0438\u044f." if ru else "3D generation starts only after approval.")
-        tk.Label(win,text=detail,fg="#b7b7c1",bg="#1c1c1f",font=("Segoe UI",10)).pack(pady=(0,2))
-        voice_hint = ("Скажите «Подтверждаю генерацию» или нажмите кнопку." if ru else "Say 'confirm generation' or use the button.")
-        tk.Label(win,text=voice_hint,fg="#b7b7c1",bg="#1c1c1f",font=("Segoe UI",10)).pack(pady=(0,8))
-        buttons=tk.Frame(win,bg="#1c1c1f")
-        buttons.pack(fill="x",padx=18,pady=(0,15))
+        ctk.CTkLabel(card,image=photo,text="",fg_color="transparent").pack(padx=18,pady=(4,12))
+        hint=tr("Можете сказать Pixie, что исправить, или написать ниже.",
+                "Tell Pixie what to change, or type your correction below.")
+        ctk.CTkLabel(card,text=hint,font=theme.FONT_SMALL,text_color=theme.COLOR_TEXT_DIM,
+                     anchor="w",wraplength=size,justify="left").pack(fill="x",padx=18,pady=(0,6))
+        row=ctk.CTkFrame(card,fg_color="transparent")
+        row.pack(fill="x",padx=18,pady=(0,12))
+        entry=ctk.CTkEntry(row,placeholder_text=tr("Что изменить?","What should change?"),
+                           height=40,font=theme.FONT_BODY)
+        entry.pack(side="left",expand=True,fill="x",padx=(0,8))
+        def revise():
+            if BROKER.revise(req,entry.get()):
+                win.withdraw()
+        theme.button(row,tr("Исправить","Revise"),kind="secondary",height=40,width=105,command=revise).pack(side="right")
+        entry.bind("<Return>",lambda event:revise())
+        buttons=ctk.CTkFrame(card,fg_color="transparent")
+        buttons.pack(fill="x",padx=18,pady=(0,16))
         def finish(approved):
             if BROKER.answer(req,approved):
                 win.withdraw()
-        tk.Button(buttons,text="\u041e\u0442\u043c\u0435\u043d\u0438\u0442\u044c" if ru else "Cancel",command=lambda:finish(False),
-                  bg="#36363b",fg="white",activebackground="#49494f",activeforeground="white",relief="flat",
-                  font=("Segoe UI",11),padx=12,pady=8).pack(side="left",expand=True,fill="x",padx=(0,5))
-        tk.Button(buttons,text="\u041d\u0430\u0447\u0430\u0442\u044c 3D" if ru else "Generate 3D",command=lambda:finish(True),
-                  bg="#7b67ee",fg="white",activebackground="#957fff",activeforeground="white",relief="flat",
-                  font=("Segoe UI",11,"bold"),padx=12,pady=8).pack(side="right",expand=True,fill="x",padx=(5,0))
+        theme.button(buttons,tr("Отменить","Cancel"),kind="secondary",height=42,command=lambda:finish(False)).pack(
+            side="left",expand=True,fill="x",padx=(0,6))
+        theme.button(buttons,tr("Применить текстуру" if texture else "Начать 3D",
+                                "Apply texture" if texture else "Generate 3D"),kind="primary",height=42,
+                     command=lambda:finish(True)).pack(side="right",expand=True,fill="x",padx=(6,0))
         win.protocol("WM_DELETE_WINDOW",lambda:finish(False))
         win.bind("<Escape>",lambda event:finish(False))
         win.update_idletasks()
         win.geometry(f"+{max(0,(sw-win.winfo_reqwidth())//2)}+{max(0,(sh-win.winfo_reqheight())//2)}")
+        theme.style_frame(win)
         win.deiconify()
         win.lift()
         win.update_idletasks()

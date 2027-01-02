@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "2.3.4"
+APP_VERSION = "2.3.5"
 
 
 # =========================================================================
@@ -2783,29 +2783,20 @@ async def background_notifier(session, stop_event):
                                               _PLAYBACK_STATE.get("user_voice_until",0)+.7))
             if busy:
                 continue
-            import asset_preview
-            preview=asset_preview.BROKER.announcement()
             items = jobs.take_announcements()
-            if not items and preview is None:
+            if not items:
                 continue
-            notes=list(items)
-            if preview is not None:
-                notes.append("A local 3D reference preview is visible. Ask if the user likes it and wants to start 3D generation. "
-                             "They can click Generate 3D or say 'confirm generation' in their language. "
-                             "The existing job waits for their actual confirmation; do not call any generation tool again.")
-            text = ("\n".join(notes) + "\n[System event, not the user speaking: tell the user this result now in one or "
+            text = ("\n".join(items) + "\n[System event, not the user speaking: tell the user this result now in one or "
                     "two short spoken sentences: what changed and what they should do next. Do not call tools for it.]")
             try:
                 PROMISE_WATCH.system_turn()
                 _PLAYBACK_STATE["system_input_at"]=time.monotonic()
                 await session.send_client_content(
                     turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
-                print(f"\n[Background]: {notes[0][:200]}")
+                print(f"\n[Background]: {items[0][:200]}")
                 logger.info("Background announcement sent: %s", text[:500])
             except Exception as exc:
                 jobs.requeue_announcements(items)
-                if preview is not None:
-                    asset_preview.BROKER.requeue(preview)
                 logger.warning("Could not send a background announcement: %s", exc)
                 await asyncio.sleep(2.0)
     except asyncio.CancelledError:
@@ -2841,6 +2832,8 @@ async def typed_chat_sender(session, stop_event):
                     preview=asset_preview.BROKER.voice_request()
                     if asset_preview.BROKER.answer_text(preview,str(text)):
                         note += " [The user answered the on-screen preview. Existing job handled their decision; do not start a duplicate.]"
+                    elif preview is not None:
+                        note += " [A local FLUX preview is on screen. If this user explicitly requests a correction, use revise_asset_preview; do not generate a separate object.]"
                     await session.send_client_content(
                         turns=types.Content(role="user", parts=[types.Part(text=str(text)+note)]), turn_complete=True)
                     logger.info("Typed chat message sent: %s", text[:300])
@@ -3603,6 +3596,8 @@ async def _dispatch_live_tools(session, tool_call, transcript_log, attachments, 
     function_responses_batch = []
     blocked_by = ""
     for call in tool_call.function_calls:
+        if call.name=="revise_asset_preview":
+            transcript_log.finish_preview_voice()
         logger.info("Tool call received: id=%s name=%s args=%s", call.id, call.name,
                     _loggable(call.name, call.args))
         print(f"\n[Tool]: {call.name}")

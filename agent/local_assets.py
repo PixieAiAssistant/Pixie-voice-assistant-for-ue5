@@ -76,7 +76,7 @@ def _cleanup_import_cache(cache, folder, files):
             "UV.glb", "Static.pxh", "Atlas_BaseColor.png",
             "Atlas_NormalGL.png", "Roughness.png", "Metallic.png",
             "reference-original.png", "reference.png", "input.png", "cut.png",
-            "views", "albedo", "original", "surface",
+            "views", "albedo", "original", "surface", "preview-revisions",
         )
         clean = True
         for name in scratch:
@@ -460,13 +460,8 @@ def submit(args):
         class Pressure(ValueError):
             pass
 
-        def stage(label, script, *params):
+        def run_worker(label,script,*params):
             check()
-            previous=next(remaining,None)
-            if previous:
-                if previous!=label:
-                    raise ValueError("Incompatible checkpoint")
-                return
             for attempt in range(2):
                 check()
                 try:
@@ -481,9 +476,48 @@ def submit(args):
                     for _ in range(10):
                         check()
                         time.sleep(.5)
+            check()
+
+        def stage(label, script, *params):
+            check()
+            previous=next(remaining,None)
+            if previous:
+                if previous!=label:
+                    raise ValueError("Incompatible checkpoint")
+                return
+            run_worker(label,script,*params)
             completed.append(label)
             _write_checkpoint(checkpoint,completed,check)
             check()
+
+        reviewed_surface=surface
+        revised_policy=policy
+
+        def review(canonical,kind):
+            import asset_preview
+            def revision(image,destination,change):
+                # The actual last-displayed image is the only edit input.
+                # Preserve everything except the requested change.
+                direction=("Edit the supplied image. Apply only this requested correction: "+change+
+                           ". Preserve all other details, composition and style. ")
+                if kind=="texture":
+                    run_worker("FLUX texture revision","flux_worker.py","--surface",sd,root/"models",
+                               destination,"--edit",image,"--",direction)
+                else:
+                    run_worker("FLUX reference revision","v3_reference.py",sd,root/"models",
+                               destination,"--edit",image,"--",direction)
+            history=asset_preview.review_loop(folder,canonical,prompt,kind,revision,check,
+                       lambda p,value:_write_checkpoint(p,value,check),job.add_progress,
+                       downstream_started=any(label not in
+                           {"FLUX reference","Prepare photo","FLUX edit","FLUX surface"} for label in completed))
+            nonlocal reviewed_surface,revised_policy
+            if history:
+                reviewed_surface=(surface+"; Latest approved corrections override earlier material details. "+
+                                  "Only apply changes relevant to the surface: "+"; ".join(history))[-1500:]
+                # Allow the updated image/material to determine mixed PBR rather
+                # than imposing the original object's stale metallic policy.
+                if kind=="object":
+                    revised_policy="mixed"
 
         def execute_stage(label,script,params,attempt):
             env["PIXIE_PRESSURE_RETRY"]=str(attempt)
@@ -495,7 +529,7 @@ def submit(args):
                 started=time.monotonic()
                 job.add_progress("Pixie: analyzing reference material")
                 answer=BROKER.request(image,check)
-                route=route_from_answer(answer,surface)
+                route=route_from_answer(answer,reviewed_surface)
                 if route is not None:
                     output=folder/"texture-route.json"
                     _write_checkpoint(output,route,check)
@@ -609,6 +643,7 @@ def submit(args):
         if only or reuse:
             stage("FLUX surface","flux_worker.py","--surface",sd,root/"models",folder/"surface","--",surface)
             color = folder/"surface/T_Surface_BaseColor.png"
+            review(folder/"surface","texture")
         if only:
             stage("Marigold IID","marigold_worker.py",root,folder/"surface/reference.png",folder/"surface/iid")
             stage("Surface maps","view_pipeline.py","surface",folder/"surface",policy)
@@ -627,32 +662,12 @@ def submit(args):
                               "--edit",photo_dir/"reference.png","--",brief)
                 else:
                     stage("FLUX reference","v3_reference.py",sd,root/"models",folder,"--",brief)
-                # The human must see the actual reference before classification
-                # or a single heavy 3D stage starts. Approval is bound to the
-                # exact preview and cutout, so resuming never approves a new image.
-                import asset_preview
-                approved_path=folder/"preview-approved.json"
-                image, approval=asset_preview.reference_identity(folder)
-                try:
-                    approved=json.loads(approved_path.read_text("utf8"))==approval
-                except (OSError,ValueError,TypeError):
-                    approved=False
-                if not approved:
-                    if approved_path.exists() and any(label not in
-                            {"FLUX reference","Prepare photo","FLUX edit"} for label in completed):
-                        raise ValueError("Approved reference changed after 3D work began; start a new generation")
-                    job.add_progress("Awaiting reference approval")
-                    if not asset_preview.BROKER.wait(image,prompt,check):
-                        raise ValueError("Reference rejected. 3D generation not started; wait for a new user request.")
-                    check()
-                    if asset_preview.reference_identity(folder)[1]!=approval:
-                        raise ValueError("Reference changed while awaiting approval")
-                    _write_checkpoint(approved_path,approval,check)
+                review(folder,"object")
                 # Route only after seeing the actual FLUX cutout. The
                 # inexpensive deterministic classifier writes a checkpoint;
                 # a resumed job must follow the exact already-made choice.
                 route_path=folder/"texture-route.json"
-                route_args=["assess","--prompt",prompt,"--surface",surface,
+                route_args=["assess","--prompt",prompt,"--surface",reviewed_surface,
                             "--reference",folder/"cut.png","--mode",texture_mode,
                             "--output",route_path]
                 if photo:
@@ -665,13 +680,13 @@ def submit(args):
                 except (OSError,ValueError,TypeError) as exc:
                     raise ValueError("Missing or invalid texture-route checkpoint") from exc
                 tile=(route["route"]=="tile" and texture_mode!="unique" and not photo)
-                chosen_policy=policy
+                chosen_policy=revised_policy
                 if tile:
                     material=str(route.get("material_brief") or "").strip()
                     if not material or len(material)>1500:
                         raise ValueError("Invalid homogeneous material checkpoint")
                     from v3_tile import resolve_tile_policy
-                    chosen_policy=resolve_tile_policy(prompt,material,policy)
+                    chosen_policy=resolve_tile_policy(prompt,material,revised_policy)
                     stage("FLUX surface","flux_worker.py","--surface",sd,root/"models",folder/"surface","--",material)
                 stage("TripoSG","flux_worker.py","--mesh",root/"meshSG")
                 stage("Cleaning hidden shells","v3_mesh.py","preclean",folder)
@@ -691,7 +706,7 @@ def submit(args):
                     stage("Direct3D-V3 Albedo","v3_albedo.py",v3root,folder)
                     stage("Canonical surface views","v3_material.py","render",folder)
                     stage("Marigold material maps","v3_material.py","estimate",folder,root)
-                    stage("PBR atlas and normal bake","v3_material.py","package",folder,policy)
+                    stage("PBR atlas and normal bake","v3_material.py","package",folder,revised_policy)
                 files={"mesh":str(output)}
                 summary=("Static V3 mesh, repeating PBR material" if tile else
                          "Static V3 mesh, unique 2K PBR atlas")+". Geometry ID "+source.name

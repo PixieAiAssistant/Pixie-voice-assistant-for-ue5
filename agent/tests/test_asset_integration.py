@@ -142,6 +142,8 @@ def test_parent_waits_through_import(tmp_path,monkeypatch,import_only,fail_place
         (source.parent/"SG1024.pt").write_bytes(b"scratch")
         (source.parent/"views").mkdir()
         (source.parent/"views"/"render.png").write_bytes(b"scratch")
+        (source.parent/"preview-revisions").mkdir()
+        (source.parent/"preview-revisions"/"reference.png").write_bytes(b"scratch")
         (source.parent/"T_Pixie_NativeNormal.png").write_bytes(b"reimport source")
         return '✅\n{"imported":[{"asset":"/Game/Prop"}]}'
     monkeypatch.setattr(ct,"ue_import",imported)
@@ -167,6 +169,7 @@ def test_parent_waits_through_import(tmp_path,monkeypatch,import_only,fail_place
         assert (folder/"import.json").is_file()
         assert (folder/"SG1024.pt").exists()==fail_placement
         assert (folder/"views").exists()==fail_placement
+        assert (folder/"preview-revisions").exists()==fail_placement
         if fail_placement:
             assert "placement failed" in result["result"], result
         else:

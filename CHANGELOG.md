@@ -2,6 +2,11 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 2.3.5
+
+* **Silent review and revision for local FLUX images.** Review the generated object reference or seamless texture in Pixie's shared interface theme. Approve, cancel, or describe a specific change by voice or in the review field. FLUX edits the exact displayed image and shows the revised result for another decision. No geometry, material processing or Unreal import begins before approval.
+* Revisions are checkpointed independently, preserving the previous reference if an edit fails. Successful imports remove the temporary revision images as part of automatic cache cleanup.
+
 ## 2.3.4
 
 * **Preview before local 3D generation.** Pixie shows the generated reference and waits for your on-screen or spoken approval before choosing the texture workflow and starting geometry. Decline to stop without spending time on the heavy 3D stages. An interrupted approved job can resume using the same reference.

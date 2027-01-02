@@ -1261,9 +1261,11 @@ def _guard(fn: Callable[[dict], str], label: str) -> Callable[[dict], str]:
 
 import local_materials
 import local_assets
+import asset_preview
 
 HANDLERS: dict[str, Callable[[dict], str]] = {
     "local_asset_status": local_assets.status,
+    "revise_asset_preview": _guard(asset_preview.submit_voice_revision, "revise_asset_preview"),
     "generate_asset": _guard(local_assets.submit, "generate_asset"),
     "generate_material": _guard(local_materials.submit, "generate_material"),
     "ue_import": _guard(ue_import, "ue_import"),
@@ -1274,7 +1276,7 @@ HANDLERS: dict[str, Callable[[dict], str]] = {
     "content_status": _guard(content_status, "content_status"),
 }
 # The voice model gets the quick ones; Blender scripts and the status overview are for the second brain.
-VOICE_TOOLS = ("ue_import", "generate_texture", "generate_sound", "generate_image")
+VOICE_TOOLS = ("ue_import", "generate_texture", "generate_sound", "generate_image", "revise_asset_preview")
 
 
 def run_tool(name: str, args: dict | None) -> str:
@@ -1287,6 +1289,12 @@ def _schemas() -> dict[str, tuple[str, dict, list[str]]]:
                                                           "away (e.g. /Game/Pixie/Textures)."}}
     return {
         **local_assets.schemas(),
+        "revise_asset_preview": (
+            "Revise the currently displayed local FLUX reference or texture, only when the actual user explicitly asks for a visual correction. "
+            "Translate the requested change into clear English and preserve all other details. The current job will edit the same image and show it again. "
+            "Never use this for vague feedback, approval, cancellation, or a new object; never call generate_asset to revise the preview.",
+            {"instruction":{"type":"string","description":"The specific user-requested visual correction in English, not a new image description."}},
+            ["instruction"]),
         **({"generate_material": (
             "Queue a local procedural surface with base color, roughness and height-derived normal. "
             "Use directly for supported surfaces, no delegation. Imports by default. Wait for job result.",
@@ -1364,6 +1372,8 @@ def _schemas() -> dict[str, tuple[str, dict, list[str]]]:
 def mcp_tools() -> list[dict]:
     out = []
     for name, (desc, props, req) in _schemas().items():
+        if name=="revise_asset_preview":
+            continue  # only Live, never a delegated model's tool
         schema: dict = {"type": "object", "properties": props}
         if req:
             schema["required"] = req
@@ -1413,9 +1423,12 @@ scripted geometry, OBJ or primitives. Only use primitives when explicitly asked 
 or construction from cubes. Complete every authorized simple assembly step in this turn, check
 each result and continue with remaining parts without waiting for another utterance. Stop on
 interruption, ambiguity or error. For functional/rigged tasks use generate_asset for static parts.
-A new 3D reference opens an on-screen approval window before any geometry work. The existing background job
-waits for the user's click or spoken confirmation; never call generate_asset again to approve it or simulate
-a click/key press. Rejection means stop, not automatic retry. A new picture requires a new user request.
+A new 3D reference or standalone FLUX texture opens a silent on-screen review card before further generation.
+The existing job waits for the user's click or explicit spoken confirmation. Never simulate a confirmation/click.
+When the user asks to change a specific detail of the displayed image, call revise_asset_preview with the correction
+in English. It edits that exact image and shows another preview; do not call generate_asset again. If the user
+just dislikes it without saying what to change, ask what they want changed. Rejection means stop, not automatic retry.
+Do not proactively speak when the image appears; its review card provides the instructions.
 On local failure report the exact stage and ask before any alternative or paid call.
 """
 

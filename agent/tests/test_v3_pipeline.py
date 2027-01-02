@@ -44,7 +44,7 @@ def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live,approve):
         def __enter__(self):return self
         def __exit__(self,*args):pass
 
-    def approve_reference(image,prompt,check):
+    def approve_reference(image,prompt,check,kind='object'):
         assert image.name=="reference-original.png"
         assert len(calls)==1 and any(x.endswith("v3_reference.py") for x in calls[0])
         return approve
@@ -148,3 +148,69 @@ def test_reference_background_preserves_enclosed_white(tmp_path):
     alpha=Image.open(tmp_path/"cutout/cut.png").getchannel("A")
     assert alpha.getpixel((alpha.width//2,alpha.height//2))==255
     assert alpha.getpixel((0,0))==0
+
+@pytest.mark.parametrize("kind",["object","texture"])
+def test_edit_pipeline_reuses_exact_image_before_any_heavy_stage(tmp_path,monkeypatch,kind):
+    import time,sys
+    import local_assets as la
+    import content_tools as ct
+    import asset_preview as ap
+    root=tmp_path/"pack";root.mkdir()
+    (root/".pixie-local-v1").write_text("sg")
+    calls=[]
+    class Proc:
+        returncode=0
+        def __init__(self,cmd,**kwargs):
+            cmd=list(map(str,cmd))
+            script=next(Path(x).name for x in cmd if x.endswith(".py"))
+            calls.append((script,cmd))
+            if script=="v3_reference.py" or (script=="flux_worker.py" and "--surface" in cmd):
+                out=Path(cmd[cmd.index(str(root/"models"))+1])
+                out.mkdir(parents=True,exist_ok=True)
+                if "--edit" in cmd:
+                    image=Path(cmd[cmd.index("--edit")+1])
+                    assert image.read_bytes()==b"first image"
+                    value=b"revised image"
+                else:
+                    value=b"first image"
+                if script=="v3_reference.py":
+                    (out/"reference-original.png").write_bytes(value)
+                    (out/"cut.png").write_bytes(value)
+                else:
+                    (out/"reference.png").write_bytes(value)
+                    (out/"T_Surface_BaseColor.png").write_bytes(value)
+            if "--output" in cmd:
+                Path(cmd[cmd.index("--output")+1]).write_text(json.dumps({"route":"unique","material_brief":None}))
+        def poll(self):return self.returncode
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+    seen=[]
+    def preview(image,prompt,check,**kw):
+        seen.append(image.read_bytes())
+        assert kw["kind"]==kind
+        assert all(script in {"flux_worker.py","v3_reference.py"} for script,_ in calls)
+        return ap.Revision("make it darker") if len(seen)==1 else True
+    monkeypatch.setattr("licensing.is_pro_active",lambda:True)
+    monkeypatch.setattr("local_materials.enabled",lambda:True)
+    monkeypatch.setattr(la,"runtime",lambda:(Path(sys.executable),root,root/"sd"))
+    monkeypatch.setattr(la,"v3_runtime",lambda *a:(root/"v3",Path(sys.executable)))
+    monkeypatch.setattr("blender_runtime.resolve_blender",lambda *a:root/"Blender")
+    monkeypatch.setattr("live_texture_route.BROKER.request",lambda *a:None)
+    monkeypatch.setattr("asset_preview.BROKER.wait",preview)
+    monkeypatch.setattr(ct,"_project_dir",lambda:tmp_path)
+    monkeypatch.setattr("ml_install.gpu_info",lambda:dict(free=10000,available=6000,commit_free=7500))
+    monkeypatch.setattr(la.subprocess,"Popen",Proc)
+    monkeypatch.setattr(la.jobs,"attach_process",lambda *a:True)
+    submit=Mock(return_value=Mock(id=42))
+    monkeypatch.setattr(la.jobs,"submit",submit)
+    la.submit(dict(prompt="fixture",surface="stone",surface_only=kind=="texture",import_to_ue=False))
+    result=submit.call_args.args[2](Mock(cancel_requested=False,created=time.time()))
+    assert result[0],result
+    assert seen==[b"first image",b"revised image"]
+    scripts=[script for script,_ in calls]
+    if kind=="texture":
+        assert scripts[:3]==["flux_worker.py","flux_worker.py","marigold_worker.py"]
+        assert "--surface" in calls[1][1] and "--edit" in calls[1][1]
+    else:
+        assert scripts[:3]==["v3_reference.py","v3_reference.py","v3_tile.py"]
+        assert "make it darker" in " ".join(calls[2][1])

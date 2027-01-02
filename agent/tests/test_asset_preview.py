@@ -92,3 +92,79 @@ def test_identity_binds_both_preview_and_cutout(tmp_path):
     assert ap.reference_identity(tmp_path)[1]!=first
     preview.write_bytes(b"other preview")
     assert ap.reference_identity(tmp_path)[1]["sha256"]!=first["sha256"]
+
+@pytest.mark.parametrize("kind",["object","texture"])
+def test_iterative_review_edits_the_current_image_and_only_commits_approval(tmp_path,monkeypatch,kind):
+    root=tmp_path/"job"
+    target=root if kind=="object" else root/"surface"
+    target.mkdir(parents=True)
+    visible="reference-original.png" if kind=="object" else "T_Surface_BaseColor.png"
+    other="cut.png" if kind=="object" else "reference.png"
+    (target/visible).write_bytes(b"version0")
+    (target/other).write_bytes(b"companion0")
+    decisions=iter([ap.Revision("remove beard"),ap.Revision("make material darker"),True])
+    shown=[]
+    def wait(image,prompt,check,**kw):
+        assert kw["kind"]==kind
+        shown.append(image.read_bytes())
+        assert (target/visible).read_bytes()==b"version0"
+        return next(decisions)
+    monkeypatch.setattr(ap.BROKER,"wait",wait)
+    edits=[]
+    def revise(image,destination,instruction):
+        edits.append((image.read_bytes(),instruction))
+        destination.mkdir(parents=True,exist_ok=True)
+        n=len(edits)
+        (destination/visible).write_bytes(f"version{n}".encode())
+        (destination/other).write_bytes(f"companion{n}".encode())
+    def write(path,data):
+        import json
+        path.write_text(json.dumps(data))
+    result=ap.review_loop(root,target,"fixture",kind,revise,lambda:None,write,lambda _:None)
+    assert shown==[b"version0",b"version1",b"version2"]
+    assert edits==[(b"version0","remove beard"),(b"version1","make material darker")]
+    assert result==["remove beard","make material darker"]
+    assert (target/visible).read_bytes()==b"version2"
+    assert (target/other).read_bytes()==b"companion2"
+    assert ap.review_loop(root,target,"fixture",kind,revise,lambda:None,write,lambda _:None,downstream_started=True)==result
+    assert len(edits)==2 and len(shown)==3
+
+
+def test_failed_revision_resumes_same_input_and_cancel_does_not_commit(tmp_path,monkeypatch):
+    folder=tmp_path/"job";folder.mkdir()
+    (folder/"reference-original.png").write_bytes(b"original")
+    (folder/"cut.png").write_bytes(b"cut")
+    monkeypatch.setattr(ap.BROKER,"wait",lambda *a,**k:ap.Revision("remove beard"))
+    def write(path,data):
+        import json
+        path.write_text(json.dumps(data))
+    def fail(image,destination,instruction):
+        assert image.read_bytes()==b"original"
+        destination.mkdir(parents=True,exist_ok=True)
+        (destination/"reference-original.png").write_bytes(b"partial")
+        raise ValueError("fixture failed")
+    with pytest.raises(ValueError,match="fixture failed"):
+        ap.review_loop(folder,folder,"David","object",fail,lambda:None,write,lambda _:None)
+    assert (folder/"reference-original.png").read_bytes()==b"original"
+    def success(image,destination,instruction):
+        assert image.read_bytes()==b"original" and instruction=="remove beard"
+        (destination/"reference-original.png").write_bytes(b"revised")
+        (destination/"cut.png").write_bytes(b"new-cut")
+    monkeypatch.setattr(ap.BROKER,"wait",lambda *a,**k:False)
+    with pytest.raises(ValueError,match="Reference rejected"):
+        ap.review_loop(folder,folder,"David","object",success,lambda:None,write,lambda _:None)
+    assert (folder/"reference-original.png").read_bytes()==b"original"
+    assert not (folder/"preview-approved.json").exists()
+
+
+def test_voice_revision_requires_actual_input_for_current_visible_preview(tmp_path):
+    broker=ap.Broker()
+    with ThreadPoolExecutor() as pool:
+        future=pool.submit(broker.wait,tmp_path/"preview.png","David",lambda:None,display_timeout=2,answer_timeout=2)
+        req=wait_request(broker)
+        broker.mark_shown(req)
+        assert not broker.revise_voice("remove the beard")
+        assert not broker.answer_text(req,"There is a beard; please remove it")
+        assert broker.revise_voice("Remove the beard, retain the pose.")
+        assert future.result(timeout=3)==ap.Revision("Remove the beard, retain the pose.")
+        assert not broker.revise_voice("change again")

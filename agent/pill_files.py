@@ -147,7 +147,8 @@ def progress(panel):
                "UV and normals":"Развёртка и нормали","Visibility":"Видимость",
                "Importing and checking mesh/material":"Импорт и проверка"}.get(stage,stage)
     if panel.clip_ru:
-        stage={"Awaiting reference approval":"Жду подтверждения",
+        stage={"Revising reference with FLUX":"Исправляю изображение",
+               "Awaiting reference approval":"Жду подтверждения",
                "Cleaning temporary generation files":"Уборка временных файлов"}.get(stage,stage)
     if stage.startswith("GameAsset-Tex "):
         stage=("Текстурирование " if panel.clip_ru else "Texture denoising ")+stage.split(" ",1)[1]
