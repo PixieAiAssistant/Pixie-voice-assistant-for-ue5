@@ -360,16 +360,14 @@ def bsp_brushes_are_built_and_undoable():
 
 
 @test
-def undo_without_plugin_uses_editor_history():
+def undo_without_plugin_refuses_unverified_history():
     spawn("UN_np")
     saved = unreal.PixieBlueprintLibrary
     try:
         delattr(unreal, "PixieBlueprintLibrary")
-        text = ok(ue_undo.ue_undo_tool("undo"))
-        check("PixieBridge" in text, "fallback note missing", text)
-        check(actor("UN_np") is None, "fallback undo did not remove the actor")
-        ok(ue_undo.ue_undo_tool("redo"))
-        check(actor("UN_np") is not None, "fallback redo failed")
+        text = ue_undo.ue_undo_tool("undo")
+        check(text.startswith("\u274c") and "PixieBridge" in text, "safe refusal missing", text)
+        check(actor("UN_np") is not None, "unverified undo changed user work")
     finally:
         unreal.PixieBlueprintLibrary = saved
 

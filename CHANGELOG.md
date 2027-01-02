@@ -2,6 +2,15 @@
 
 Every release with its installer is on the [Releases](https://github.com/PixieAiAssistant/Pixie-voice-assistant-for-ue5/releases) page.
 
+## 2.3.8
+
+* **Reliability and correctness audit.** Hardened Unreal project and map selection, dependency failures in multi-step commands, resource locking, Blueprint graph edits, and verification of Undo/Redo results.
+* **Safer cancellation and recovery.** Background jobs cannot resume cancelled work or release resource locks prematurely. Local generation validates completed checkpoint outputs before reuse and preserves recoverable work on shutdown. Installation and Blender repair handle interrupted downloads and missing files more reliably.
+* **Settings and assistant stability.** Atomic settings updates, safer project and GDD changes, more robust audio recovery, provider error reporting and session lifecycle, and attachment handling.
+* **Preview and interface improvements.** Bind approval to the exact displayed image, improve panel positioning and progress feedback, and localize new messages across all eight supported languages. Gemini Live still chooses the material workflow for both generated and approved attached references, with a timed local fallback.
+* **Updates and distribution.** Installation-specific update backups, safer rollback, stricter tagged release validation, and more reliable website promotion and purchase confirmation flows.
+* Regression suite and live Unreal Engine 5.9 integration checks completed; other supported editor versions, all GPUs, and every provider were not independently tested in this audit.
+
 ## 2.3.7
 
 * **Prepare attached photos automatically.** Pixie isolates objects from simple backgrounds locally and uses FLUX to remove more complex backgrounds. Review only the prepared image, then proceed with the selected 3D workflow.

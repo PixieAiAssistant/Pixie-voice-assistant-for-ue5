@@ -255,7 +255,10 @@ class Facts(unittest.TestCase):
         self.assertTrue(blocked("click_target", "⚠️ NOT PRESSED: 2 controls fit"))
         self.assertFalse(blocked("click_target", "⚠️ Pressed «x», but nothing visible changed"))
         self.assertFalse(blocked("window_control", "❌ no such window"))
-        self.assertFalse(blocked("ue_spawn_actor", "❌ failed"))
+        self.assertTrue(blocked("ue_load_level", "⚠️ Unsaved changes"))
+        self.assertTrue(blocked("ue_delete_asset", "⛔ Not allowed"))
+        self.assertFalse(blocked("ue_find_actors", "❌ no match"))
+        self.assertTrue(blocked("ue_spawn_actor", "❌ failed"))
 
 
 class Icons(unittest.TestCase):

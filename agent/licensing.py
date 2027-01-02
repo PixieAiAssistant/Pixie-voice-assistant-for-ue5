@@ -785,7 +785,13 @@ def _revocation_reason(key: str, allow_network: bool, force: bool = False) -> Op
 
 
 def _save_license_key(key: str, config_path: Optional[Path] = None) -> None:
+    from config_loader import config_transaction
     cfg_path = config_path or (BASE_DIR / "config.json")
+    with config_transaction(cfg_path):
+        _save_license_key_locked(key,cfg_path)
+
+
+def _save_license_key_locked(key: str, cfg_path: Path) -> None:
     data = {}
     if cfg_path.exists():
         # A file that is busy for a moment is not an empty one: every setting and the Gemini key used to be replaced

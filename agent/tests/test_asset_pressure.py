@@ -42,6 +42,8 @@ def _resume(tmp_path,monkeypatch):
         def __init__(self,cmd,**kwargs):
             calls.append(Path(cmd[3]).name)
             self.returncode=0
+            if calls[-1]=="view_pipeline.py" and "combine" in cmd:
+                (kwargs["cwd"]/"Static.glb").write_bytes(b"fixture final mesh")
             if calls[-1]=="gameasset_worker.py" and calls.count(calls[-1])==1:
                 self.returncode=74
                 kwargs["stderr"].write(b"System reserve: pack")
@@ -63,3 +65,53 @@ def _resume(tmp_path,monkeypatch):
     assert calls.count("gameasset_worker.py")==2
     assert calls.count("flux_worker.py")==2
     assert calls.count("prepare_static.py")==1
+
+
+@pytest.mark.parametrize("cause",["user","shutdown","gpu_timeout"])
+def test_cancel_reason_and_gpu_timeout_preserve_checkpoint(tmp_path,monkeypatch,cause):
+    import content_tools as ct
+    import local_assets as la
+    import json,sys,time,subprocess
+    from pathlib import Path
+    from collections import deque
+    from types import SimpleNamespace
+    calls=[]
+    progress=deque()
+    job=SimpleNamespace(cancel_requested=False,cancel_reason="",created=time.time(),
+                        progress=progress,add_progress=progress.append)
+    class Worker:
+        returncode=0
+        def __init__(self,cmd,**kwargs):
+            calls.append(tuple(cmd))
+            if len(calls)==2:
+                job.cancel_requested=True
+                job.cancel_reason=cause
+        def poll(self):return self.returncode
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+    def gpu():
+        if cause=="gpu_timeout" and calls:
+            raise subprocess.TimeoutExpired(["nvidia-smi"],6)
+        return dict(free=10000,available=6000,commit_free=7500)
+    monkeypatch.setattr("licensing.is_pro_active",lambda:True)
+    monkeypatch.setattr("local_materials.enabled",lambda:True)
+    monkeypatch.setattr(ct,"_project_dir",lambda:tmp_path)
+    monkeypatch.setattr(la,"runtime",lambda:(Path(sys.executable),tmp_path,tmp_path))
+    monkeypatch.setattr("ml_install.gpu_info",gpu)
+    monkeypatch.setattr(la.subprocess,"Popen",Worker)
+    monkeypatch.setattr(la.jobs,"attach_process",lambda *a:True)
+    submit=Mock(return_value=Mock(id=42))
+    monkeypatch.setattr(la.jobs,"submit",submit)
+    la.submit(dict(prompt="test",surface="oak",import_to_ue=False))
+    ok,summary=submit.call_args.args[2](job)
+    assert not ok
+    cache=tmp_path/"Saved/PixieGenerated/LocalAssets"
+    if cause=="user":
+        assert summary=="Cancelled by user"
+        assert not list(cache.iterdir())
+    else:
+        folder=next(cache.iterdir())
+        assert "Resume ID "+folder.name in summary
+        assert json.loads((folder/"completed.json").read_text())==["FLUX reference"]
+        assert la._cache_state(folder)["state"]=="failed"
+        assert ("Interrupted" in summary)==(cause=="shutdown")

@@ -145,7 +145,7 @@ class Journal:
         self._turn = 1
         self._listeners: list[Callable[[], None]] = []
         self._notes: list[str] = []
-        self._redo: list[Entry] = []
+        self._redo: list[list[Entry]] = []
         self._undo_busy = False
         self._activity: str | None = None
         self._version = 0
@@ -233,7 +233,6 @@ class Journal:
                 entry.deleted_assets = _asset_names(args)
             if kind == "undoable":
                 entry.title = f"Pixie #{entry_id}: {entry.model_label}"[:120]
-                self._redo = []  # a new edit makes "redo" impossible, just like in the editor
             self._entries.append(entry)
         self._notify()
         return entry
@@ -246,6 +245,8 @@ class Journal:
                 entry.state = "done" if ok else "failed"
                 entry.finished = time.time()
                 entry.detail = _short(result)
+                if ok and entry.title:
+                    self._redo.clear()  # a successful new undoable edit invalidates redo
         self._notify()
 
     def end_turn(self) -> None:
@@ -301,20 +302,29 @@ class Journal:
         with self._lock:
             for entry in entries:
                 entry.state = "undone"
-            self._redo = list(reversed(entries))  # return them oldest to newest
+            if entries:
+                self._redo.append(list(reversed(entries)))  # each group, oldest to newest; LIFO across commands
         _ledger_undone(entries, True)
         self._notify()
 
     def redo_group(self) -> list[Entry]:
         if not self.check_project():return []
         with self._lock:
-            return [e for e in self._redo if e.state == "undone"]
+            while self._redo:
+                group = [e for e in self._redo[-1] if e.state == "undone"]
+                if group:
+                    return group
+                self._redo.pop()
+            return []
 
     def mark_redone(self, entries: list[Entry]) -> None:
         with self._lock:
             for entry in entries:
                 entry.state = "done"
-            self._redo = []
+            completed = {e.id for e in entries}
+            self._redo = [[e for e in group if e.id not in completed and e.state == "undone"]
+                          for group in self._redo]
+            self._redo = [group for group in self._redo if group]
         _ledger_undone(entries, False)
         self._notify()
 

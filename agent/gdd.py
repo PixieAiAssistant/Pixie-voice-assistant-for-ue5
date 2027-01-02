@@ -50,6 +50,11 @@ def load(candidates: list[str]) -> str:
             _CHUNKS = _split(_TEXT)
             _CACHE.update(path=os.path.abspath(name), mtime_ns=stat.st_mtime_ns, size=stat.st_size)
             return _TEXT
+    # Missing/unreadable selected document must not leave the old project's
+    # text reachable through search or the next session prompt.
+    _TEXT=""
+    _CHUNKS=[]
+    _CACHE.update(path="",mtime_ns=0,size=0)
     return ""
 
 

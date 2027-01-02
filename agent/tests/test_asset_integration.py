@@ -133,7 +133,11 @@ def test_parent_waits_through_import(tmp_path,monkeypatch,import_only,fail_place
     worker=MagicMock()
     worker.__enter__.return_value=worker
     worker.poll.return_value=worker.returncode=0
-    monkeypatch.setattr(la.subprocess,"Popen",Mock(return_value=worker))
+    def start_worker(cmd,**kwargs):
+        if "combine" in cmd:
+            (kwargs["cwd"]/"Static.glb").write_bytes(b"fixture final GLB")
+        return worker
+    monkeypatch.setattr(la.subprocess,"Popen",start_worker)
     def imported(*a,**kw):
         assert jobs.locks.covers("local_asset:2",["ue:editor"])
         assert jobs.locks.acquire("claude:7",["ue:editor"])

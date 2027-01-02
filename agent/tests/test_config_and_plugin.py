@@ -94,6 +94,18 @@ class ConfigTest(unittest.TestCase):
         self.assertNotIn("gemini_api_key_dpapi", cl.load_config(), "the encrypted field is internal")
 
     @unittest.skipUnless(os.name == "nt", "DPAPI is Windows-only")
+    def test_encryption_failure_never_writes_plaintext_or_overwrites_existing_key(self):
+        old="old-test-key"
+        new="new-test-key"
+        cl.save_config({**cl.DEFAULTS,"gemini_api_key":old})
+        before=self.path.read_bytes()
+        with mock.patch.object(cl,"protect_secret",return_value=None):
+            cl.update_config(gemini_api_key=new)
+        self.assertEqual(self.path.read_bytes(),before)
+        self.assertEqual(cl.load_config()["gemini_api_key"],old)
+        self.assertNotIn(new,self.path.read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(os.name == "nt", "DPAPI is Windows-only")
     def test_legacy_plain_key_reencrypted(self):
         self.write({"gemini_api_key": "AIzaLEGACY_key\nsecond line", "config_version": 2})
         cfg = cl.load_config()

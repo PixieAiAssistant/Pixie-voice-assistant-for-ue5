@@ -581,6 +581,8 @@ def extract_completion(data: Any) -> dict:
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise OpenRouterError("bad_response", "OpenRouter returned an empty response")
     choice = choices[0]
+    if choice.get("error"):
+        raise OpenRouterError("bad_response", "The model returned an error inside its completion")
     message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
     calls: list[dict] = []
     for raw in message.get("tool_calls") or []:
@@ -1291,8 +1293,8 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
     """
     cfg = dict(config or {})
     model = str(model or cfg.get("openrouter_model") or "").strip()
-    key = api_key_from(cfg)
-    if not key:
+    api_key = api_key_from(cfg)
+    if not api_key:
         return False, _spoken_error(OpenRouterError("auth"), model or "?")
     if not model:
         return False, "OpenRouter has no model chosen yet. Pick one on the Pixie home screen second-brain card."
@@ -1360,6 +1362,29 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
     prompt_tokens = completion_tokens = 0
     turns = 0
 
+    def close_pending_calls(items: list[dict]) -> None:
+        """Maintain an OpenAI-compatible history even after an interrupted tool batch."""
+        i=0
+        while i<len(items):
+            entry=items[i]
+            i+=1
+            if entry.get("role")!="assistant" or not entry.get("tool_calls"):
+                continue
+            calls=entry["tool_calls"]
+            j=i
+            answered=set()
+            while j<len(items) and items[j].get("role")=="tool":
+                answered.add(items[j].get("tool_call_id"))
+                j+=1
+            missing=[{"role":"tool","tool_call_id":call["id"],"name":call.get("function",{}).get("name",""),
+                      "content":"Not executed because the previous tool batch stopped."}
+                     for call in calls if call.get("id") and call["id"] not in answered]
+            items[j:j]=missing
+            i=j+len(missing)
+
+    # Legacy resumes can contain unfinished calls left by an earlier release.
+    close_pending_calls(messages)
+
     def save_meta() -> None:
         try:
             meta["_messages"] = messages
@@ -1372,6 +1397,7 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
             pass
 
     def stop(ok: bool, text: str) -> tuple[bool, str]:
+        close_pending_calls(messages)
         save_meta()
         return ok, text
 
@@ -1392,7 +1418,7 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
         compact_history(messages)
         turns += 1
         try:
-            data = chat_completion(model, messages, tools, key, timeout=min(remaining, REQUEST_TIMEOUT),
+            data = chat_completion(model, messages, tools, api_key, timeout=min(remaining, REQUEST_TIMEOUT),
                                    cancel=cancel, reasoning=reasoning)
             if cancel():
                 return stop(False, "cancelled by the user")
@@ -1416,14 +1442,18 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
 
         calls, content = result["tool_calls"], result["content"]
         if not calls:
+            reason=result["finish_reason"].lower()
+            if reason in {"error","content_filter","length"} or not content.strip():
+                final = content.strip() or "OpenRouter returned no complete answer."
+                final += f" (Incomplete result: {reason or 'empty response'}.)"
+                messages.append({"role":"assistant", "content":content or final})
+                return stop(False, final)
             if getattr(job, "inbox", None):
                 # The user typed something while the model was writing its final answer: keep going.
                 messages.append({"role": "assistant", "content": content or ""})
                 _event(job, "assistant", content)
                 continue
-            final = content.strip() or "OpenRouter finished without a summary."
-            if result["finish_reason"] == "length":
-                final += " (The answer hit the model's length limit.)"
+            final = content.strip()
             if mcp_failed:
                 final += " (The Unreal tools were not available to OpenRouter in this task.)"
             messages.append({"role": "assistant", "content": content or final})
@@ -1459,9 +1489,9 @@ def run_task(job, model: str, prompt: str, config: dict, cwd: str, mcp: dict | N
                 return stop(False,f"Stopped a repeated tool loop at {name}. Partial result only. "
                             f"Recent replies: {', '.join(completed[-8:])}. Completion unverified.")
             if text.lstrip().startswith(("❌","⛔","Error:")) or arg_error:
-                key=(name,call["function"]["arguments"])
-                failures[key]=failures.get(key,0)+1
-                if name.endswith("generate_asset") or failures[key]>=2:
+                failure_key=(name,call["function"]["arguments"])
+                failures[failure_key]=failures.get(failure_key,0)+1
+                if name.endswith("generate_asset") or failures[failure_key]>=2:
                     return stop(False,f"Stopped at {name}: {text[:250]}. Prior tool replies: {', '.join(completed[-8:]) or 'none'}. Completion unverified.")
             else:
                 completed.append(name)

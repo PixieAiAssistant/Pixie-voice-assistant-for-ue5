@@ -46,6 +46,10 @@ class Job:
     meta: dict = field(default_factory=dict)
     proc: subprocess.Popen | None = None
     cancel_requested: bool = False
+    cancel_reason: str = ""  # user or shutdown; only explicit cancellation may discard recovery data
+    run_number: int = 1
+    accepting_input: bool = True
+    _inbox_lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     # The live transcript shown in the heavy-model console (brain_console.py): what the model said, which
     # tools it called and what came back, plus the user's own messages. Appends are atomic in CPython,
     # so the console thread reads it without a lock; `version` changes on every append.
@@ -58,7 +62,8 @@ class Job:
 
     @property
     def owner(self) -> str:
-        return f"{self.kind}:{self.id}"
+        base = f"{self.kind}:{self.id}"
+        return base if self.run_number == 1 else f"{base}@{self.run_number}"
 
     @property
     def active(self) -> bool:
@@ -81,21 +86,35 @@ class Job:
             del self.events[:len(self.events) - self.MAX_EVENTS]
         self.version += 1
 
-    def push_message(self, text: str) -> None:
-        """A message typed by the user in the console: the runner reads it at its next step."""
+    def push_message(self, text: str) -> bool:
+        """Accept only while this run can still receive input."""
         text = str(text or "").strip()
-        if text:
+        with self._inbox_lock:
+            if not text or self.cancel_requested or not self.active or not self.accepting_input:
+                return False
             self.inbox.append(text)
             self.add_event("user", text)
+            return True
 
     def take_messages(self) -> list[str]:
-        out: list[str] = []
-        while self.inbox:
-            try:
-                out.append(self.inbox.popleft())
-            except IndexError:
-                break
-        return out
+        with self._inbox_lock:
+            out = list(self.inbox)
+            self.inbox.clear()
+            return out
+
+    def requeue_messages(self, messages: list[str], run_number: int) -> None:
+        """Restore accepted but unsent messages; never cross into a resumed run."""
+        with self._inbox_lock:
+            if self.run_number == run_number and self.active:
+                self.inbox.extendleft(reversed(messages))
+
+    def final_messages(self, can_continue: bool) -> list[str]:
+        """Atomically close the input gate if no follow-up can be started."""
+        with self._inbox_lock:
+            out = self.take_messages()
+            if not out or not can_continue or self.cancel_requested:
+                self.accepting_input = False
+            return out
 
     def elapsed(self) -> float:
         if not self.started:
@@ -110,6 +129,14 @@ class Job:
         if self.state in FINAL_STATES and self.result:
             data["result"] = self.result[:600]
         return data
+
+
+class _JobReport(str):
+    """String-compatible report retaining origin while waiting for delivery."""
+    def __new__(cls, text, job_id):
+        value = super().__new__(cls, text)
+        value.job_id = job_id
+        return value
 
 
 class JobManager:
@@ -127,6 +154,8 @@ class JobManager:
         self._announcements: list[str] = []
         self._notes: list[str] = []
         self._listeners: list[Callable[[Job], None]] = []
+        self._deleted_ids: set[int] = set()
+        self._closing = False
 
     # ------------------------------------------------------------------ events
     def subscribe(self, callback: Callable[[Job], None]) -> None:
@@ -145,9 +174,14 @@ class JobManager:
             out, self._announcements = self._announcements, []
         return out
 
+    def filter_reports(self, items: list[str]) -> list[str]:
+        """Reject reports for sessions deleted after the queue was drained."""
+        with self._lock:
+            return [item for item in items if getattr(item, "job_id", None) not in self._deleted_ids]
+
     def requeue_announcements(self, items: list[str]) -> None:
         with self._lock:
-            self._announcements = list(items) + self._announcements
+            self._announcements = [item for item in items if getattr(item, "job_id", None) not in self._deleted_ids] + self._announcements
 
     def take_notes(self) -> list[str]:
         """Silent notes (finished shell jobs) that ride along with the next tool result."""
@@ -196,7 +230,8 @@ class JobManager:
 
     def _sync_snapshot(self) -> None:
         """Call under `_lock`: publishes an immutable, id-ordered job list for lock-free UI reads."""
-        self._snapshot = tuple(sorted(self._jobs.values(), key=lambda j: j.id))
+        self._snapshot = tuple(sorted((j for j in self._jobs.values() if not j.meta.get("_deleted")),
+                                      key=lambda j: j.id))
 
     def _prune(self, keep: int = 100) -> None:
         """Forgets the oldest finished jobs so a long session does not grow without limit."""
@@ -213,23 +248,22 @@ class JobManager:
             kill_tree(proc)
         return not cancelled
 
-    def is_active_owner(self, owner: str) -> bool:
-        """True while the job behind a lock owner ("claude:3") is queued or running."""
+    def _owner_job(self, owner: str) -> Job | None:
         kind, _, raw = str(owner or "").partition(":")
         try:
-            job = self._jobs.get(int(raw))
+            job = self._jobs.get(int(raw.split("@", 1)[0]))
         except ValueError:
-            return False
-        return job is not None and job.kind == kind and job.active
+            return None
+        return job if job is not None and job.owner == owner else None
+
+    def is_active_owner(self, owner: str) -> bool:
+        job = self._owner_job(owner)
+        return job is not None and job.active
 
     def is_cancelled_owner(self, owner: str) -> bool:
-        """True when the user stopped the background task behind a lock owner ("openrouter:3")."""
-        kind, _, raw = str(owner or "").partition(":")
-        try:
-            job = self._jobs.get(int(raw))
-        except ValueError:
-            return False
-        return job is not None and job.kind == kind and bool(job.cancel_requested)
+        job = self._owner_job(owner)
+        # A previous run is never allowed to regain permission on resume.
+        return job is not None and bool(job.cancel_requested)
 
     def _running(self, kind: str) -> int:
         return sum(1 for j in self._jobs.values() if j.kind == kind and j.state == "running")
@@ -237,6 +271,8 @@ class JobManager:
     def _schedule(self) -> None:
         started: list[Job] = []
         with self._lock:
+            if self._closing:
+                return
             for job in sorted(self._jobs.values(), key=lambda j: j.id):
                 if job.state != "queued":
                     continue
@@ -262,22 +298,38 @@ class JobManager:
             ok, text = False, f"internal error: {exc}"
         with self._lock:
             if job.cancel_requested:
-                job.state = "cancelled"
-                text = text or "cancelled by the user"
+                job.state = "failed" if job.cancel_reason == "shutdown" else "cancelled"
+                if job.cancel_reason == "shutdown" and str(text).strip().lower() in {"", "cancelled by the user", "cancelled by user"}:
+                    text = "interrupted by application shutdown"
+                else:
+                    text = text or "cancelled by the user"
             else:
                 job.state = "done" if ok else "failed"
+            with job._inbox_lock:
+                job.accepting_input = False
+                left = job.take_messages()
+                if left:
+                    job.add_event("system", "Some queued messages were not delivered; send them again in a new run.")
             job.result = str(text or "").strip()
             job.finished = time.time()
             job.proc = None
+            job.runner = None  # completed history must not retain credential-bearing closures
             job.add_event("result", job.result, state=job.state)
             self.locks.release(job.owner)
-            if not job.meta.get("_deleted"):
+            deleted=bool(job.meta.get("_deleted"))
+            if not deleted:
                 self._queue_report(job)
+            else:
+                self._jobs.pop(job.id,None)
+                self._sync_snapshot()
             self._cond.notify_all()
-        self._emit(job)
+        if not deleted:
+            self._emit(job)
         self._schedule()
 
     def _queue_report(self, job: Job) -> None:
+        if job.meta.get("direct"):
+            return  # console-only conversations do not feed unrelated Live requests
         verdict = {"done": "finished", "failed": "FAILED", "cancelled": "was cancelled"}[job.state]
         body = job.result[:1500] if job.result else "(no output)"
         label = HEAVY_JOB_LABELS.get(job.kind)
@@ -286,13 +338,14 @@ class JobManager:
                     f"{int(job.elapsed())} s. Result: {body}]")
         else:
             text = f"[Background command #{job.id} \"{job.title[:80]}\" {verdict}. Output: {body[:600]}]"
+        report = _JobReport(text, job.id)
         if job.announce and job.state != "cancelled":
-            self._announcements.append(text)
+            self._announcements.append(report)
         else:
-            self._notes.append(text)
+            self._notes.append(report)
 
     # ------------------------------------------------------------------ control / queries
-    def cancel(self, job_id: int) -> str:
+    def cancel(self, job_id: int, *, reason: str = "user") -> str:
         try:
             job_id = int(str(job_id).strip().lstrip("#"))
         except (TypeError, ValueError):
@@ -303,11 +356,14 @@ class JobManager:
                 return f"❌ No background task #{job_id}."
             if job.state in FINAL_STATES:
                 return f"Task #{job.id} has already {job.state}."
+            if not job.cancel_requested:
+                job.cancel_reason = reason
             job.cancel_requested = True
             if job.state == "queued":
-                job.state = "cancelled"
+                job.state = "failed" if job.cancel_reason == "shutdown" else "cancelled"
                 job.finished = time.time()
-                job.result = "cancelled before it started"
+                job.runner = None
+                job.result = "interrupted before start" if job.cancel_reason == "shutdown" else "cancelled before it started"
                 self._cond.notify_all()
                 proc = None
             else:
@@ -318,7 +374,7 @@ class JobManager:
         self._schedule()
         return f"✅ Task #{job.id} cancelled."
 
-    def resume(self, job_id, runner: Callable[[Job], tuple[bool, str]], announce: bool | None = None) -> Job | str:
+    def resume(self, job_id, runner: Callable[[Job], tuple[bool, str]], announce: bool | None = None, *, direct: bool | None = None) -> Job | str:
         """Runs a FINISHED job again with a new runner: a follow-up from the console continues the same
         conversation (same id, same transcript, same zone). Returns the job or an error text."""
         with self._lock:
@@ -329,22 +385,28 @@ class JobManager:
                 return f"❌ Task #{job.id} is still {job.state}."
             job.runner = runner
             job.state = "queued"
+            job.run_number += 1
             job.cancel_requested = False
+            job.cancel_reason = ""
+            job.accepting_input = True
+            job.inbox.clear()
+            job.meta.pop("timed_out", None)
             job.result = ""
             job.finished = 0.0
             job.started = 0.0
             if announce is not None:
                 job.announce = announce
+            if direct is not None:
+                job.meta["direct"] = direct
             job.version += 1
         self._emit(job)
         self._schedule()
         return job
 
     def delete(self, job_id) -> str:
-        """Deletes a job from the list (a running one is stopped first, its locks are released).
-
-        Used by the second-brain window to tidy up its sessions. The result of a deleted job is never
-        announced: the user asked for it to disappear.
+        """Hide a session immediately, but retain running resource ownership
+        until its worker actually exits. An in-flight API/editor call may not
+        respond instantly to cancellation.
         """
         try:
             jid = int(str(job_id).strip().lstrip("#"))
@@ -352,30 +414,34 @@ class JobManager:
             return f"❌ No background task #{job_id}."
         with self._lock:
             job = self._jobs.get(jid)
-            if job is None:
-                return f"❌ No background task #{jid}."
-            was_active = job.active
-        if was_active:
-            self.cancel(jid)
-        with self._lock:
-            job = self._jobs.pop(jid, None)
-            if job is None:
+            if job is None or job.meta.get("_deleted"):
                 return f"❌ No background task #{jid}."
             job.meta["_deleted"] = True
+            self._deleted_ids.add(jid)
+            self._announcements = [item for item in self._announcements if getattr(item, "job_id", None) != jid]
+            self._notes = [item for item in self._notes if getattr(item, "job_id", None) != jid]
+            job.cancel_reason = "user"
             job.cancel_requested = True
-            if job.state in ACTIVE_STATES:
-                job.state = "cancelled"
-                job.finished = job.finished or time.time()
-            self.locks.release(job.owner)
+            proc = job.proc if job.state == "running" else None
+            if job.state != "running":
+                if job.state == "queued":
+                    job.state = "cancelled"
+                    job.finished = time.time()
+                self._jobs.pop(jid,None)
+                self.locks.release(job.owner)
+            # Running jobs remain in _jobs for scheduling/owner checks, but
+            # never in the UI snapshot. _run releases ownership at completion.
             self._sync_snapshot()
             self._cond.notify_all()
-        self._emit(job)
+        if proc is not None:
+            kill_tree(proc)
         self._schedule()
         return f"✅ Session #{jid} deleted."
 
     def get(self, job_id) -> Job | None:
         try:
-            return self._jobs.get(int(job_id))
+            job=self._jobs.get(int(job_id))
+            return job if job is not None and not job.meta.get("_deleted") else None
         except (TypeError, ValueError):
             return None
 
@@ -398,9 +464,15 @@ class JobManager:
                 self._cond.wait(left)
             return job
 
-    def shutdown(self) -> None:
-        for job in self.active():
-            self.cancel(job.id)
+    def shutdown(self, timeout: float = 15.0) -> None:
+        with self._lock:
+            self._closing = True
+            active = [job for job in self._jobs.values() if job.active]
+        for job in active:
+            self.cancel(job.id, reason="shutdown")
+        deadline = time.monotonic() + timeout
+        for job in active:
+            self.wait(job.id, timeout=max(0.0, deadline - time.monotonic()))
 
 
 def kill_tree(proc: subprocess.Popen) -> None:

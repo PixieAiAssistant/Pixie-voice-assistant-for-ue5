@@ -60,6 +60,13 @@ class RouterTest(unittest.TestCase):
         self.assertIn("claude_delegate", run(self.r.dispatch("nope", {})))
         self.assertEqual(run(self.r.dispatch("nope", {}, owner="claude:1")), "Unknown tool: nope")
 
+    def test_cancelled_owner_cannot_start_late_tools(self):
+        self.jobs.is_cancelled_owner=lambda owner: owner=="claude:7"
+        result=run(self.r.dispatch("ue_spawn_actor",{"x":1},owner="claude:7"))
+        self.assertIn("cancelled",result)
+        self.assertEqual(self.calls,[])
+        self.assertFalse(self.locks.any_held())
+
     def test_runs_and_journals(self):
         res = run(self.r.dispatch("ue_spawn_actor", {"x": 1}))
         self.assertEqual(res, "✅ spawned")
@@ -141,11 +148,11 @@ class RouterTest(unittest.TestCase):
         self.assertTrue(res.startswith("❌ ue_add_brush: Pixie internal error"))
         self.assertFalse(self.locks.any_held())
 
-    def test_notes_prepended(self):
+    def test_notes_follow_result_status(self):
         self.journal.notes.append("[note from panel]")
         self.jobs._notes.append("[shell done]")
         res = run(self.r.dispatch("open_app", {"name": "z"}))
-        self.assertEqual(res.splitlines(), ["[note from panel]", "[shell done]", "✅ opened"])
+        self.assertEqual(res.splitlines(), ["✅ opened", "[note from panel]", "[shell done]"])
 
     def test_async_handler(self):
         async def h(args):
@@ -200,6 +207,66 @@ class RouterTest(unittest.TestCase):
         self.assertEqual(state_during, "queued")
         self.jobs.wait(job.id, 5)
         self.assertEqual(job.state, "done")
+
+    def test_cancelled_background_await_keeps_inflight_worker_resource(self):
+        started=threading.Event()
+        gate=threading.Event()
+        def slow(args):
+            started.set()
+            gate.wait(5)
+            return "finished"
+        self.r.register("ue_set_property",slow)
+        async def scenario():
+            self.locks.acquire("claude:7",["ue:level"],"original")
+            task=asyncio.create_task(self.r.dispatch("ue_set_property",{},owner="claude:7"))
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait,2))
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.locks.release("claude:7") # the provider task has stopped waiting
+                result=await self.r.dispatch("ue_spawn_actor",{})
+                self.assertIn("BLOCKED",result)
+                self.assertEqual(self.calls,[])
+            finally:
+                gate.set()
+            for _ in range(100):
+                if not self.locks.any_held():
+                    break
+                await asyncio.sleep(.01)
+            self.assertFalse(self.locks.any_held())
+        run(scenario())
+
+    def test_provider_timeout_does_not_run_identical_tool_twice(self):
+        started=threading.Event()
+        gate=threading.Event()
+        calls=[]
+        def slow(args):
+            calls.append(args)
+            started.set()
+            gate.wait(5)
+            return "finished"
+        self.r.register("ue_set_property",slow)
+        loop=asyncio.new_event_loop()
+        thread=threading.Thread(target=loop.run_forever,daemon=True)
+        thread.start()
+        release=None
+        try:
+            first=self.r.call_from_thread(loop,"ue_set_property",{"x":1},"claude:7",timeout=.1)
+            self.assertIn("no reply",first)
+            self.assertTrue(started.is_set())
+            release=threading.Timer(.2,gate.set)
+            release.start()
+            second=self.r.call_from_thread(loop,"ue_set_property",{"x":1},"claude:7",timeout=3)
+            self.assertIn("DUPLICATE MERGED",second)
+            self.assertEqual(len(calls),1)
+        finally:
+            gate.set()
+            if release:
+                release.join(2)
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(5)
+            loop.close()
 
     def test_call_from_thread(self):
         loop = asyncio.new_event_loop()

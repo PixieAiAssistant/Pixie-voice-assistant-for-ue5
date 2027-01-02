@@ -198,3 +198,21 @@ def test_localized_explicit_preview_voice_decisions(tmp_path,language,decision):
         key="asset_preview_voice_confirm" if decision else "asset_preview_voice_cancel"
         assert broker.answer_text(req,_(key,language))
         assert future.result(timeout=3) is decision
+
+
+def test_stale_preview_text_cannot_approve_revised_image(tmp_path):
+    broker=ap.Broker()
+    with ThreadPoolExecutor() as pool:
+        first=pool.submit(broker.wait,tmp_path/"a.png","chair",lambda:None,
+                          display_timeout=2,answer_timeout=2)
+        a=wait_request(broker);broker.mark_shown(a)
+        assert broker.revise(a,"make the legs shorter")
+        assert first.result(timeout=3)==ap.Revision("make the legs shorter")
+        second=pool.submit(broker.wait,tmp_path/"b.png","chair",lambda:None,
+                           display_timeout=2,answer_timeout=2)
+        b=wait_request(broker);broker.mark_shown(b)
+        assert b is not a
+        assert not broker.answer_text(a,"confirm generation")
+        assert not second.done()
+        assert broker.answer_text(b,"confirm generation")
+        assert second.result(timeout=3) is True

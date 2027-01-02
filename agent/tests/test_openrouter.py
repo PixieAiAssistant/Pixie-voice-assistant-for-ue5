@@ -654,3 +654,41 @@ class LocalizationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOpenRouterSetupCallbacks(unittest.TestCase):
+    def test_api_key_failure_callback_outlives_exception_handler(self):
+        import openrouter_setup as setup
+        from types import SimpleNamespace
+        for error, code, detail in (
+                (orr.OpenRouterError("auth","Invalid key"),"auth","Invalid key"),
+                (RuntimeError("Connection failed"),"default","Connection failed")):
+            with self.subTest(code=code):
+                queued=[]
+                page=SimpleNamespace(_checking=False,_key_value="test-key",
+                    _key_error="",_key_detail="",_config={},_render=mock.Mock(),
+                    _ui=queued.append,_key_check_failed=mock.Mock())
+                def launch(*args,**kwargs):
+                    return SimpleNamespace(start=kwargs["target"])
+                with mock.patch.object(setup.threading,"Thread",side_effect=launch), \
+                     mock.patch.object(orr,"validate_key",side_effect=error):
+                    setup.OpenRouterSetupPage._start_check_key(page)
+                self.assertEqual(len(queued),1)
+                queued[0]()  # Tk executes after the exception variable is cleared
+                page._key_check_failed.assert_called_once_with(code,detail)
+
+
+    def test_api_key_not_reported_saved_when_config_write_fails(self):
+        import openrouter_setup as setup
+        from types import SimpleNamespace
+        page=SimpleNamespace(_checking=True,_config={},_key_form_open=True,
+                             _key_check_failed=mock.Mock(),_apply_status=mock.Mock())
+        with mock.patch.object(setup,"update_config",return_value={"openrouter_api_key":"new-key"}), \
+             mock.patch.object(setup,"load_config",return_value={"openrouter_api_key":"old-key"}), \
+             mock.patch.object(orr,"forget_status") as forget:
+            setup.OpenRouterSetupPage._key_check_done(page,"new-key",{}, {})
+        page._key_check_failed.assert_called_once_with("default")
+        page._apply_status.assert_not_called()
+        forget.assert_not_called()
+        self.assertNotIn("openrouter_api_key",page._config)
+        self.assertTrue(page._key_form_open)

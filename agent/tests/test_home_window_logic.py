@@ -90,6 +90,17 @@ class HomeWindowTest(unittest.TestCase):
         self.assertEqual(old.poll.call_count, 2)
         home._start_agent.assert_called_once()
 
+    def test_stop_retains_owned_handle_until_child_exits(self):
+        home=_home(False)
+        proc=home._agent_proc
+        proc.poll.return_value=None
+        home._stopping_agent=None
+        with mock.patch.object(app_shell.threading,"Thread") as thread:
+            app_shell.Dashboard._stop_agent(home)
+            app_shell.Dashboard._stop_agent(home)
+        self.assertIs(home._agent_proc,proc)
+        thread.assert_called_once()
+
     def test_opening_settings_does_not_stop_pixie(self):
         home = _home(True)
         home._setup_page = None
@@ -124,6 +135,56 @@ class SettingsSaveTest(unittest.TestCase):
         onboarding.QuickSettingsPage._save(page)
         saved = config_loader.load_config()
         self.assertEqual((saved["pixie_volume"], saved["assistant_name"]), (15, "Zoya"))
+
+    def test_manual_project_selection_persists_both_keys(self):
+        page=self._page()
+        page._collect.side_effect=lambda:{**page.data,"ue_project_path":"E:/Selected","ue_project_manual":True}
+        onboarding.QuickSettingsPage._save(page)
+        saved=config_loader.load_config()
+        self.assertEqual(saved["ue_project_path"],"E:/Selected")
+        self.assertTrue(saved["ue_project_manual"])
+
+    def test_failed_config_write_does_not_close_or_report_saved(self):
+        page=self._page()
+        with mock.patch.object(config_loader,"save_config",return_value=False):
+            onboarding.QuickSettingsPage._save(page)
+        self.assertFalse(page.saved)
+        page._on_saved_cb.assert_not_called()
+        self.assertNotEqual(config_loader.load_config()["assistant_name"],"Zoya")
+
+    def test_gdd_copy_is_committed_only_on_success_and_preserves_old_copy(self):
+        from pathlib import Path
+        root=_boot.tmpdir("gdd-save")
+        old=root/"gdd.pdf"
+        old.write_bytes(b"OLD")
+        source=root/"new.pdf"
+        source.write_bytes(b"NEW")
+        config_loader.update_config(gdd_path="./gdd.pdf")
+        with mock.patch.object(onboarding,"BASE_DIR",root):
+            with mock.patch.object(config_loader,"save_config",return_value=False):
+                ok,_=onboarding._save_settings_delta({"gdd_path":str(source)})
+            self.assertFalse(ok)
+            self.assertEqual(list(root.glob("gdd.*")),[old])
+            ok,data=onboarding._save_settings_delta({"gdd_path":str(source)})
+        self.assertTrue(ok)
+        self.assertEqual(old.read_bytes(),b"OLD")
+        self.assertEqual((root/data["gdd_path"]).read_bytes(),b"NEW")
+        self.assertEqual(config_loader.load_config()["gdd_path"],data["gdd_path"])
+        self.assertEqual(config_loader.load_config()["gdd_display_name"],"new.pdf")
+
+    def test_gdd_browse_does_not_modify_active_file(self):
+        root=_boot.tmpdir("gdd-browse")
+        old=root/"gdd.pdf"
+        old.write_bytes(b"OLD")
+        source=root/"new.pdf"
+        source.write_bytes(b"NEW")
+        page=self._page()
+        page._gdd_path_value="./gdd.pdf"
+        with mock.patch.object(onboarding,"BASE_DIR",root), mock.patch.object(onboarding.filedialog,"askopenfilename",return_value=str(source)):
+            onboarding.QuickSettingsPage._browse_gdd(page)
+        self.assertEqual(page._gdd_path_value,str(source.resolve()))
+        self.assertEqual(old.read_bytes(),b"OLD")
+        self.assertEqual(list(root.glob("gdd.*")),[old])
 
     def test_typed_key_is_activated_by_save(self):
         page = self._page(typed="abc.def")

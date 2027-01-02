@@ -10,7 +10,7 @@ import win_display
 import vision_stream
 
 # App version
-APP_VERSION = "2.3.7"
+APP_VERSION = "2.3.8"
 
 
 # =========================================================================
@@ -2725,7 +2725,7 @@ def _build_router() -> ToolRouter:
     def _blocked(owner, conflict):
         if owner == "pixie":
             label = HEAVY_JOB_LABELS.get(conflict.owner.split(":", 1)[0], "Claude")
-            journal.show_flash("error", f"⛔ {resource_locks._pretty(conflict.held)}: {label} #{conflict.owner.split(':')[-1]}")
+            journal.show_flash("error", f"⛔ {resource_locks._pretty(conflict.held)}: {label} #{conflict.owner.split(':')[1].split('@')[0] if ':' in conflict.owner else conflict.owner}")
     r.on_blocked = _blocked
     return r
 
@@ -2783,7 +2783,7 @@ async def background_notifier(session, stop_event):
                                               _PLAYBACK_STATE.get("user_voice_until",0)+.7))
             if busy:
                 continue
-            items = jobs.take_announcements()
+            items = jobs.filter_reports(jobs.take_announcements())
             if not items:
                 continue
             text = ("\n".join(items) + "\n[System event, not the user speaking: tell the user this result now in one or "
@@ -2829,11 +2829,13 @@ async def typed_chat_sender(session, stop_event):
                     pixie_files.begin(text)
                     note = f" [Local attachments: {len(text.files)}. Use reference=attached for a photo.]" if getattr(text,"files",()) else ""
                     import asset_preview
-                    preview=asset_preview.BROKER.voice_request()
-                    if asset_preview.BROKER.answer_text(preview,str(text)):
-                        note += " [The user answered the on-screen preview. Existing job handled their decision; do not start a duplicate.]"
-                    elif preview is not None:
+                    preview=getattr(text,"preview_request",None)
+                    if getattr(text,"preview_answered",False):
+                        note += " [The user answered the exact on-screen preview when typing. Existing job handled their decision; do not start a duplicate.]"
+                    elif preview is not None and preview is asset_preview.BROKER.voice_request():
                         note += " [A local FLUX preview is on screen. If this user explicitly requests a correction, use revise_asset_preview; do not generate a separate object.]"
+                    elif preview is not None:
+                        note += " [This refers to a previous preview that is no longer active. Do not apply it to a new preview; ask for a new explicit decision.]"
                     await session.send_client_content(
                         turns=types.Content(role="user", parts=[types.Part(text=str(text)+note)]), turn_complete=True)
                     logger.info("Typed chat message sent: %s", text[:300])
@@ -3507,55 +3509,81 @@ def pixie_audio_tool(action: str, value=None) -> str:
             f"voice input mode {mode}, mute hotkey {hotkey}{extra}.")
 
 
+def _drain_audio_queue(queue):
+    while not queue.empty():
+        try:
+            queue.get_nowait()
+            queue.task_done()
+        except asyncio.QueueEmpty:
+            break
+
+
+def _enqueue_audio(queue,data):
+    if queue.full():
+        # Never stall Live's tool receiver or allow unlimited PCM to build up
+        # on a slow device. Keep the newest bounded window.
+        try:
+            queue.get_nowait()
+            queue.task_done()
+        except asyncio.QueueEmpty:
+            pass
+    queue.put_nowait(data)
+
+
 async def audio_playback_worker(queue, output_stream, stop_event):
     try:
         while not stop_event.is_set():
             try:
-                data = await asyncio.wait_for(queue.get(), timeout=0.5)
-                epoch = int(_PLAYBACK_STATE.get("epoch", 0))
+                data=await asyncio.wait_for(queue.get(),timeout=.5)
+            except asyncio.TimeoutError:
+                continue
+            try:
+                epoch=int(_PLAYBACK_STATE.get("epoch",0))
                 if not _PLAYBACK_STATE.get("turn_playing"):
-                    # Local hold: the user's phrase may not be finished yet (the microphone still hears a
-                    # voice), so wait a little before Pixie starts talking. Bounded by VOICE_HOLD_MAX_SECONDS.
-                    started = time.monotonic()
-                    while not stop_event.is_set() and int(_PLAYBACK_STATE.get("epoch", 0)) == epoch:
-                        now = time.monotonic()
-                        wait = voice_flow.hold_wait(now, _PLAYBACK_STATE.get("user_voice_until", 0.0),
-                                                    VOICE_HOLD_SECONDS, started, VOICE_HOLD_MAX_SECONDS)
-                        if wait <= 0:
+                    started=time.monotonic()
+                    while not stop_event.is_set() and int(_PLAYBACK_STATE.get("epoch",0))==epoch:
+                        now=time.monotonic()
+                        wait=voice_flow.hold_wait(now,_PLAYBACK_STATE.get("user_voice_until",0.0),
+                                                  VOICE_HOLD_SECONDS,started,VOICE_HOLD_MAX_SECONDS)
+                        if wait<=0:
                             break
-                        await asyncio.sleep(min(0.03, max(0.01, wait)))
-                if int(_PLAYBACK_STATE.get("epoch", 0)) != epoch:
-                    queue.task_done()        # the reply was interrupted while this chunk waited
+                        await asyncio.sleep(min(.03,max(.01,wait)))
+                if stop_event.is_set() or int(_PLAYBACK_STATE.get("epoch",0))!=epoch:
                     continue
                 if _PLAYBACK_STATE["flush"]:
-                    _PLAYBACK_STATE["flush"] = False
-                    while not queue.empty():
-                        try:
-                            queue.get_nowait()
-                            queue.task_done()
-                        except asyncio.QueueEmpty:
-                            break
-                    queue.task_done()
+                    _PLAYBACK_STATE["flush"]=False
+                    _drain_audio_queue(queue)
                     continue
                 if _PLAYBACK_STATE["suppress"]:
-                    # The user said "stop": do not play the tail of the interrupted reply.
-                    queue.task_done()
                     continue
-                _PLAYBACK_STATE["turn_playing"] = True
-                # Pixie's volume (panel slider / voice) is applied to the sound itself, bypassing the Windows mixer.
-                data = audio_control.apply_volume(data)
-                upsampled_data = b''.join([data[i:i+2] * 2 for i in range(0, len(data), 2)])
-                # Record until when the voice is playing from the speakers (for ECHO_GUARD).
-                chunk_seconds = len(data) / 2 / MODEL_AUDIO_RATE
-                now = time.monotonic()
-                _PLAYBACK_STATE["speaking_until"] = (
-                    max(_PLAYBACK_STATE["speaking_until"], now) + chunk_seconds
-                )
+                _PLAYBACK_STATE["turn_playing"]=True
+                data=audio_control.apply_volume(data)
+                upsampled_data=b''.join(data[i:i+2]*2 for i in range(0,len(data),2))
+                chunk_seconds=len(data)/2/MODEL_AUDIO_RATE
+                _PLAYBACK_STATE["speaking_until"]=max(_PLAYBACK_STATE["speaking_until"],time.monotonic())+chunk_seconds
                 audio_control.report_speaking(_PLAYBACK_STATE["speaking_until"])
-                await asyncio.to_thread(output_stream.write, upsampled_data)
+                writing=asyncio.create_task(asyncio.to_thread(output_stream.write,upsampled_data))
+                try:
+                    await asyncio.shield(writing)
+                except asyncio.CancelledError:
+                    # Cancellation of the asyncio wait is not cancellation of
+                    # the device thread. Finish that write before closing it.
+                    try:
+                        await writing
+                    except Exception:
+                        pass
+                    raise
+            finally:
                 queue.task_done()
-            except asyncio.TimeoutError: continue
-    except asyncio.CancelledError: pass
+    except asyncio.CancelledError:
+        pass
+    except Exception as exc:
+        logger.warning("Audio output failed, will retry the device: %s",exc)
+    finally:
+        _drain_audio_queue(queue)
+        _PLAYBACK_STATE.update(speaking_until=time.monotonic(),turn_playing=False)
+        audio_control.report_speaking(_PLAYBACK_STATE["speaking_until"])
+
 
 def _answer_tools(session, tool_call, transcript_log):
     # Capture once before scheduling, even if a later transcript interrupts this turn.
@@ -3601,7 +3629,7 @@ async def _dispatch_live_tools(session, tool_call, transcript_log, attachments, 
         logger.info("Tool call received: id=%s name=%s args=%s", call.id, call.name,
                     _loggable(call.name, call.args))
         print(f"\n[Tool]: {call.name}")
-        if request_id!=PROMISE_WATCH.request_id or (blocked_by and blocked_by.startswith("ue_") and call.name.startswith("ue_")):
+        if request_id!=PROMISE_WATCH.request_id or (blocked_by and turn_state.is_ue_step(blocked_by) and turn_state.is_ue_step(call.name)):
             function_responses_batch.append(types.FunctionResponse(id=call.id,name=call.name,
                 response={"output":"⛔ NOT STARTED: request interrupted or assembly step failed."}))
             continue
@@ -3624,7 +3652,10 @@ async def _dispatch_live_tools(session, tool_call, transcript_log, attachments, 
             journal.end_turn()
         try:
             with pixie_files.live_request(attachments):
-                if PROMISE_WATCH.blocked(call.name):
+                context_blocker=REPLY.editor_context_blocker(call.name)
+                if context_blocker:
+                    result=turn_state.NOT_STARTED.format(name=context_blocker)
+                elif PROMISE_WATCH.blocked(call.name):
                     result = "⛔ Local generation selected. Ask the user before switching methods."
                 else:
                     result = await ROUTER.dispatch(call.name, dict(call.args or {}))
@@ -3635,8 +3666,6 @@ async def _dispatch_live_tools(session, tool_call, transcript_log, attachments, 
         if request_id!=PROMISE_WATCH.request_id:
             function_responses_batch.append(types.FunctionResponse(id=call.id,name=call.name,response={"output":str(result)}))
             continue
-        if call.name=="ue_spawn_actor" and str(result).lstrip().startswith(("❌","⛔")):
-            blocked_by=call.name
         REPLY.tool_finished(call.name, str(result))
         if REPLY.step_blocked(call.name, str(result)):
             blocked_by = call.name
@@ -3710,44 +3739,49 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
     FIX (SteelSeries Sonar): explicitly iterate over output devices,
     starting with the selected index, then default, then all output devices.
     """
-    output_stream = None
-    candidates = []
-    if isinstance(device_index, int):
-        candidates.append(device_index)
-    candidates.append(None)  # default
-    try:
-        for i in range(p_audio.get_device_count()):
-            try:
-                info = p_audio.get_device_info_by_index(i)
-                if info.get("maxOutputChannels", 0) > 0 and i not in candidates:
-                    candidates.append(i)
-            except Exception:
-                pass
-    except Exception:
-        pass
-
-    _open_error_msgs = []
-    for _idx in candidates:
+    def open_stream():
+        output_stream = None
+        candidates = []
+        if isinstance(device_index, int):
+            candidates.append(device_index)
+        candidates.append(None)  # default
         try:
-            if _idx is None:
-                output_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=OUTPUT_RATE, output=True, frames_per_buffer=OUTPUT_CHUNK)
-            else:
-                output_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=OUTPUT_RATE, output=True, frames_per_buffer=OUTPUT_CHUNK, output_device_index=_idx)
-            logger.info("Audio output opened: device_index=%s", _idx)
-            print(f"[Audio]: Output opened: device_index={_idx}")
-            break
-        except Exception as _open_err:
-            _open_error_msgs.append(f"index={_idx}: {_open_err}")
-            _write_debug_log(type(_open_err), _open_err, _open_err.__traceback__, f"audio_output_loop: p_audio.open(output) index={_idx}")
+            for i in range(p_audio.get_device_count()):
+                try:
+                    info = p_audio.get_device_info_by_index(i)
+                    if info.get("maxOutputChannels", 0) > 0 and i not in candidates:
+                        candidates.append(i)
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
-    if output_stream is None:
-        for _msg in _open_error_msgs:
-            print(f"[Audio]: Could not open the output: {_msg}")
-        logger.warning("Could not open any output device. Reasons: %s", _open_error_msgs)
-        # Continue without sound: tools, text replies and the microphone work,
-        # the model's audio replies are just not played (playback_task is not started,
-        # audio chunks are dropped below so the queue does not grow forever).
-        print("[Audio]: No output device found: running without sound (text replies go to the log).")
+        _open_error_msgs = []
+        for _idx in candidates:
+            try:
+                if _idx is None:
+                    output_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=OUTPUT_RATE, output=True, frames_per_buffer=OUTPUT_CHUNK)
+                else:
+                    output_stream = p_audio.open(format=FORMAT, channels=CHANNELS, rate=OUTPUT_RATE, output=True, frames_per_buffer=OUTPUT_CHUNK, output_device_index=_idx)
+                logger.info("Audio output opened: device_index=%s", _idx)
+                print(f"[Audio]: Output opened: device_index={_idx}")
+                break
+            except Exception as _open_err:
+                _open_error_msgs.append(f"index={_idx}: {_open_err}")
+                _write_debug_log(type(_open_err), _open_err, _open_err.__traceback__, f"audio_output_loop: p_audio.open(output) index={_idx}")
+
+        if output_stream is None:
+            for _msg in _open_error_msgs:
+                print(f"[Audio]: Could not open the output: {_msg}")
+            logger.warning("Could not open any output device. Reasons: %s", _open_error_msgs)
+            # Continue without sound: tools, text replies and the microphone work,
+            # the model's audio replies are just not played (playback_task is not started,
+            # audio chunks are dropped below so the queue does not grow forever).
+            print("[Audio]: No output device found: running without sound (text replies go to the log).")
+        return output_stream
+
+    output_stream=open_stream()
+    next_audio_retry=time.monotonic()+3.0
 
     # New session (including after a reconnect): reset the playback state.
     _PLAYBACK_STATE.update(speaking_until=0.0, suppress=False, generating=False, flush=False,
@@ -3826,12 +3860,21 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
                         for part in response.server_content.model_turn.parts:
                             if hasattr(part, 'text') and part.text:
                                 print(f"\n[Pixie]: {part.text}")
-                            if part.inline_data and part.inline_data.data and playback_task is not None:
-                                if audio_queue.empty():
-                                    # Nothing old is left to drop: a flush from an interruption that found an empty
-                                    # queue would swallow the beginning of this new reply.
-                                    _PLAYBACK_STATE["flush"] = False
-                                audio_queue.put_nowait(part.inline_data.data)
+                            if part.inline_data and part.inline_data.data:
+                                if playback_task is None or playback_task.done():
+                                    if time.monotonic()>=next_audio_retry:
+                                        _drain_audio_queue(audio_queue)
+                                        if output_stream is not None:
+                                            try: output_stream.close()
+                                            except Exception: pass
+                                        output_stream=open_stream()
+                                        next_audio_retry=time.monotonic()+3.0
+                                        playback_task=(asyncio.create_task(audio_playback_worker(audio_queue,output_stream,stop_event))
+                                                       if output_stream is not None else None)
+                                if playback_task is not None and not playback_task.done():
+                                    if audio_queue.empty():
+                                        _PLAYBACK_STATE["flush"]=False
+                                    _enqueue_audio(audio_queue,part.inline_data.data)
                     
                     if response.tool_call:
                         # A chain of cursor steps takes several seconds: this loop must keep listening meanwhile, so that
@@ -3861,6 +3904,8 @@ async def audio_output_and_logic_loop(session, p_audio, audio_queue, stop_event,
         stop_event.set()
         if playback_task is not None:
             playback_task.cancel()
+            await asyncio.gather(playback_task,return_exceptions=True)
+        _drain_audio_queue(audio_queue)
         if output_stream is not None:
             try:
                 output_stream.close()
@@ -4028,7 +4073,8 @@ async def main():
     print(f"[System]: Gemini Live model: {model_id}")
 
     # GDD: a short one goes into the prompt whole (as before), a long one as a table of contents + the gdd_search tool.
-    gdd_text_content = gdd.load([APP_CONFIG.get("gdd_path", "./gdd.pdf"), "Document (1).pdf", "gdd.pdf", "gdd.txt", "gdd.md"])
+    gdd_path=APP_CONFIG.get("gdd_path","./gdd.pdf")
+    gdd_text_content=gdd.load([str(CONFIG_BASE_DIR/str(gdd_path))] if gdd_path else [])
     if gdd_text_content and gdd.is_large():
         tools_list[0].function_declarations.append(_gdd_declaration())
         print(f"[System]: The GDD is large ({len(gdd_text_content)} characters): the prompt gets the outline, the rest via search.")
@@ -4226,7 +4272,7 @@ async def main():
             try:
                 async with client.aio.live.connect(model=model_id, config=live_config) as session:
                     stop_event = asyncio.Event()
-                    audio_queue = asyncio.Queue()
+                    audio_queue = asyncio.Queue(maxsize=256)
                     vision_stream.SERVICE.reset_session()
                     audio_control.set_connected(True)
                     connected_at = time.monotonic()

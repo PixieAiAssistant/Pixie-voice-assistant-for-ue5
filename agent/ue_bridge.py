@@ -148,7 +148,11 @@ def _pick_node(nodes: list[dict[str, Any]]) -> dict[str, Any]:
     cfg=load_config()
     up=ue_versions.find_uproject(cfg.get("ue_project_path"))
     matches=[n for n in nodes if up and _norm_path(n.get("project_root"))==_norm_path(up.parent)]
-    if len(nodes)==1 and not (up and cfg.get("ue_project_manual") and not matches):
+    if cfg.get("ue_project_manual"):
+        if up is None or len(matches) != 1:
+            raise RuntimeError("The manually selected Unreal project is unavailable or not the only matching editor. No changes were made.")
+        return matches[0]
+    if len(nodes)==1:
         return nodes[0]
     if len(matches)==1:
         return matches[0]
@@ -166,7 +170,7 @@ def follow_editor(data):
     up=up.resolve()
     cfg=load_config()
     current=ue_versions.find_uproject(cfg.get("ue_project_path"))
-    if current and cfg.get("ue_project_manual") and current.resolve()!=up:
+    if cfg.get("ue_project_manual") and (current is None or current.resolve()!=up):
         raise ValueError("Active Unreal project differs from manual selection")
     changes={}
     if not current or current.resolve()!=up:
@@ -310,9 +314,25 @@ class UEBridge:
     def run(self, script_body: str, exec_mode: str | None = None, transact: bool | None = None) -> dict[str, Any]:
         """transact: None wraps in a transaction if the action has an undo title and the script
         does not load/save a map; True wraps whenever there is a title; False never wraps."""
-        wrapped = build_remote_script(script_body, transact)
         with self._lock:
             remote, _ = self._ensure_connected()
+            # Discovery identifies a project directory, not necessarily its exact .uproject.
+            # A folder may contain several projects, or a stale node may have been reused.
+            from config_loader import load_config
+            cfg = load_config()
+            if cfg.get("ue_project_manual"):
+                expected = ue_versions.find_uproject(cfg.get("ue_project_path"))
+                if expected is None:
+                    raise RuntimeError("The manually selected Unreal project is unavailable. No changes were made.")
+                script_body = (
+                    "import os as _pixie_path_os\n"
+                    "_pixie_active_file = unreal.Paths.convert_relative_path_to_full(unreal.Paths.get_project_file_path())\n"
+                    f"if _pixie_path_os.path.normcase(_pixie_path_os.path.realpath(_pixie_active_file)) != _pixie_path_os.path.normcase(_pixie_path_os.path.realpath({str(expected.resolve())!r})):\n"
+                    "    _output({'error': 'Active Unreal project differs from manual selection. No changes were made.'})\n"
+                    "else:\n"
+                    f"    exec(compile({script_body!r}, '<pixie-manual-project>', 'exec'), globals())\n"
+                )
+            wrapped = build_remote_script(script_body, transact)
             mode = exec_mode or remote_execution.MODE_EXEC_FILE
             try:
                 data = remote.run_command(wrapped, unattended=True, exec_mode=mode)

@@ -104,12 +104,17 @@ class DelegateTest(unittest.TestCase):
                 job.thread.join(5) if getattr(job, "thread", None) else None
         return res, jobs, seen
 
-    def test_another_connected_brain_steps_in(self):
-        res, jobs, _ = self.run_with({"codex": "ready"}, {"provider": "claude"})
+    def test_another_connected_brain_steps_in_when_auto_selected(self):
+        res, jobs, _ = self.run_with({"codex": "ready"}, {"provider": "auto"})
         self.assertTrue(res.startswith("✅"), res)
         self.assertIn("Codex", res)
         self.assertIn("Claude is not connected", res)
         self.assertEqual(jobs.list()[0].kind, "codex")
+
+    def test_explicit_provider_is_not_substituted_even_if_selected_on_home(self):
+        res,jobs,_=self.run_with({"codex":"ready"},{"provider":"claude"})
+        self.assertIn("Claude is not connected",res)
+        self.assertEqual(jobs.list(),[])
 
     def test_never_a_paid_one(self):
         res, jobs, _ = self.run_with({"codex": "api_billing"})

@@ -87,7 +87,11 @@ class V3InstallerTests(unittest.TestCase):
             critical=("runtime/python.exe","runtime/python313.zip","runtime/python313._pth",
                       "runtime/Lib/site-packages/torch/__init__.py","sd/sd-cli.exe","meshSG/weights/vae/config.json")
             for name in critical:
-                path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.touch()
+                path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"fixture")
+            with zipfile.ZipFile(root/"runtime/python313.zip","w") as archive:
+                for name in ("encodings/__init__.pyc","codecs.pyc","os.pyc"):
+                    archive.writestr(name,b"fixture")
+            (root/"runtime/python313._pth").write_text("\n".join(v3.PRIMARY_PATHS)+"\n")
             spec=dict(url="https://example.invalid/x.zip",files={"packages/x.zip":[1,"0"*64]})
             (root/"packages").mkdir();(root/"packages/x.zip").write_bytes(b"x")
             (root/"installed.json").write_text(json.dumps({"profile":"sg","versions":{"base":spec}}))
@@ -96,6 +100,40 @@ class V3InstallerTests(unittest.TestCase):
                 self.assertFalse(ml_install.models_ready(root))
                 (root/"runtime/python313.zip").unlink()
                 self.assertFalse(ml_install.primary_ready(root,"sg"))
+
+    def test_both_runtimes_require_zip_and_paths(self):
+        import json
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            spec=dict(url="https://example.invalid/x.zip",files={"packages/x.zip":[1,"0"*64]})
+            (root/"packages").mkdir(); (root/"packages/x.zip").write_bytes(b"x")
+            (root/".pixie-local-v1").write_text("sg")
+            (root/"installed.json").write_text(json.dumps({"profile":"sg","versions":{"base":spec}}))
+            for name in ("runtime/python.exe","runtime/Lib/site-packages/torch/__init__.py","sd/sd-cli.exe",
+                         "meshSG/weights/vae/config.json"):
+                path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"fixture")
+            vroot=root/"v3"
+            for name in ("runtime/python.exe","code/direct3d/pipeline.py","code/LICENSE","libs/torch/__init__.py",
+                         "libs/torch/version.py","libs/torchvision/__init__.py","libs/transformers/__init__.py",
+                         "libs/huggingface_hub/__init__.py","libs/tokenizers/__init__.py","libs/cudavoxelize.cp313-win_amd64.pyd",
+                         "libs/fillhole_cpp.cp313-win_amd64.pyd","encoder/LICENSE"):
+                path=vroot/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"fixture")
+            (vroot/"runtime-installed.json").write_text(json.dumps({"code":v3.CODE_REV,"torch":"2.11.0+cu128"}))
+            for runtime,paths in ((root/"runtime",v3.PRIMARY_PATHS),(vroot/"runtime",v3.V3_PATHS)):
+                (runtime/"python313._pth").write_text("\n".join(paths)+"\n")
+                with zipfile.ZipFile(runtime/"python313.zip","w") as archive:
+                    for name in ("encodings/__init__.pyc","codecs.pyc","os.pyc"):
+                        archive.writestr(name,b"fixture")
+            with patch.dict(ml_install.MANIFEST,{"base":spec}),patch("ml_install.plan",return_value=["base"]):
+                self.assertTrue(v3.ready(root))
+                self.assertTrue(ml_install.models_ready(root))
+                primary=root/"runtime/python313.zip"; data=primary.read_bytes();primary.unlink()
+                self.assertFalse(ml_install.models_ready(root))
+                primary.write_bytes(data)
+                (vroot/"runtime/python313.zip").write_bytes(b"corrupt")
+                self.assertFalse(v3.ready(root))
+                self.assertFalse(ml_install.models_ready(root))
 
     def test_ready_missing(self):
         with tempfile.TemporaryDirectory() as folder:

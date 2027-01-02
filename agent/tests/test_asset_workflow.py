@@ -87,6 +87,8 @@ class Routing(unittest.TestCase):
             def __init__(self,cmd,**kwargs):
                 calls.append(Path(cmd[3]).name)
                 self.returncode=1 if len(calls)==2 else 0
+                if calls[-1]=="view_pipeline.py" and "combine" in cmd:
+                    (kwargs["cwd"]/"Static.glb").write_bytes(b"fixture final mesh")
                 if self.returncode:
                     kwargs["stderr"].write(b"x"*5000+b"ValueError: fixture")
             def poll(self):return self.returncode

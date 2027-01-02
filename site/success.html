@@ -134,7 +134,34 @@
 <script>
   const LICENSE_API_BASE = "https://api.pixie-ai.pro";
   const POLL_INTERVAL_MS = 4000;
-  const MAX_ROUNDS = 20; // ~80 s waiting for the payment provider's webhook
+  const MAX_ROUNDS = 20;
+  const REQUEST_TIMEOUT_MS = 8000;
+  const MAX_WAIT_MS = 80000;
+  let keyFound = false;
+
+  // Timeout covers headers and response body. Promise.race also bounds fetch
+  // implementations/proxies that fail to settle even after abort.
+  async function boundedRequest(url, options = {}, timeout = REQUEST_TIMEOUT_MS, readJson = false) {
+    const controller = new AbortController();
+    let timer;
+    try {
+      return await Promise.race([
+        (async () => {
+          const resp = await fetch(url, { ...options, signal: controller.signal });
+          const data = readJson && resp.ok ? await resp.json() : null;
+          return { resp, data };
+        })(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error("Request timed out"));
+            controller.abort();
+          }, timeout);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   const $ = (id) => document.getElementById(id);
   const leadText = $("leadText"), keyBox = $("keyBox"), status = $("status"), actions = $("actions");
@@ -155,6 +182,8 @@
   function setStatus(el, text, color) { el.textContent = text; el.style.color = color || ""; }
 
   function showKey(data) {
+    if (keyFound) return;
+    keyFound = true;
     leadText.textContent = "Your Pixie Pro license key:";
     keyBox.textContent = data.license_key;
     $("pixieLink").href = data.pixie_uri;
@@ -164,46 +193,59 @@
   }
 
   function showFallback(message) {
+    if (keyFound) return;
     $("fallback").style.display = "block";
     if (message) setStatus(status, message, "#fbbf24");
   }
 
   // Returns true when the key was found.
-  async function fetchByOrder(orderId) {
+  async function fetchByOrder(orderId, timeout = REQUEST_TIMEOUT_MS) {
     try {
-      const resp = await fetch(`${LICENSE_API_BASE}/license/by-order?order_id=${encodeURIComponent(orderId)}`);
+      if (keyFound) return true;
+      const { resp, data } = await boundedRequest(
+        `${LICENSE_API_BASE}/license/by-order?order_id=${encodeURIComponent(orderId)}`, {}, timeout, true
+      );
       if (resp.status === 429) return "rate";
       if (!resp.ok) return false;
-      const data = await resp.json();
       if (data && data.ready) { showKey(data); return true; }
     } catch (e) { /* network error: retry next round */ }
     return false;
   }
 
   async function pollForKey(ids) {
-    for (let round = 0; round < MAX_ROUNDS; round++) {
+    const deadline = Date.now() + MAX_WAIT_MS;
+    for (let round = 0; round < MAX_ROUNDS && Date.now() < deadline; round++) {
       for (const id of ids) {
-        const r = await fetchByOrder(id);
+        if (keyFound) return true;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return keyFound;
+        const r = await fetchByOrder(id, Math.min(REQUEST_TIMEOUT_MS, remaining));
         if (r === true) return true;
-        if (r === "rate") { round = MAX_ROUNDS; break; }
+        if (r === "rate") return keyFound;
       }
-      if (round === 0) setStatus(status, "Waiting for payment confirmation...", "");
-      if (round < MAX_ROUNDS - 1) await new Promise((res) => setTimeout(res, POLL_INTERVAL_MS));
+      if (keyFound) return true;
+      if (round < MAX_ROUNDS - 1) {
+        const wait = Math.min(POLL_INTERVAL_MS, deadline - Date.now());
+        if (wait <= 0) break;
+        await new Promise((res) => setTimeout(res, wait));
+      }
     }
-    return false;
+    return keyFound;
   }
 
   async function start() {
     const ids = getOrderIds();
     if (!ids.length) {
-      leadText.textContent = "Payment received — let's get your key.";
+      leadText.textContent = "Payment received - let's get your key.";
       keyBox.textContent = "The order ID was not passed to this page.";
       showFallback("Your key is on its way to your email. You can also request it below.");
       return;
     }
+    // Alternate recovery is available immediately, independent of fetch.
+    showFallback("Waiting for payment confirmation. You can also use email or the order ID below.");
     const found = await pollForKey(ids);
-    if (!found) {
-      keyBox.textContent = "⏳ Taking longer than usual";
+    if (!found && !keyFound) {
+      keyBox.textContent = "Taking longer than usual";
       showFallback("Your payment may still be processing. The key will also arrive by email; " +
                    "you can request it below or refresh this page in a minute.");
     }
@@ -215,7 +257,7 @@
     if (!email || !email.includes("@")) { setStatus(st, "Please enter a valid email.", "#f87171"); return; }
     setStatus(st, "Sending...", "");
     try {
-      const resp = await fetch(`${LICENSE_API_BASE}/license/lost`, {
+      const { resp } = await boundedRequest(`${LICENSE_API_BASE}/license/lost`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }),
       });
       if (resp.ok) setStatus(st, "✅ If a license exists for this email, the key has been sent. Check inbox and spam. " +

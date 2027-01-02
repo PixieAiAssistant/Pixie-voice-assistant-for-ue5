@@ -5,6 +5,22 @@ from unittest.mock import Mock,patch
 import pytest
 
 
+def _fake_result(cmd,cwd):
+    """Simulated workers write final artifacts, as production workers must."""
+    script=next(Path(x).name for x in map(str,cmd) if x.endswith(".py"))
+    cmd=list(map(str,cmd))
+    cwd=Path(cwd)
+    if script=="v3_tile.py" and "--output" not in cmd:
+        (cwd/"Static.glb").write_bytes(b"fixture final mesh")
+    elif script=="v3_material.py" and "package" in cmd:
+        (cwd/"Static.glb").write_bytes(b"fixture final mesh")
+    elif script=="view_pipeline.py" and "surface" in cmd:
+        for role in ("Roughness","Metallic"):
+            (cwd/"surface"/("T_Surface_"+role+".png")).write_bytes(b"fixture map")
+    elif script=="view_pipeline.py" and "combine" in cmd:
+        (cwd/"Static.glb").write_bytes(b"fixture final mesh")
+
+
 def test_v3_runtime_requires_managed_install(tmp_path):
     import local_assets as la
     with patch("v3_install.ready",return_value=False):
@@ -33,6 +49,7 @@ def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live,approve):
         returncode=0
         def __init__(self,cmd,**kwargs):
             calls.append(tuple(map(str,cmd)))
+            _fake_result(cmd,kwargs["cwd"])
             if any(str(x).endswith("v3_reference.py") for x in cmd):
                 (Path(kwargs["cwd"])/"reference-original.png").write_bytes(b"fixture preview")
                 (Path(kwargs["cwd"])/"cut.png").write_bytes(b"fixture cutout")
@@ -107,6 +124,30 @@ def test_v3_pipeline_routes_no_legacy_workers(tmp_path,tile,use_live,approve):
         ok,summary=resumed(job)
         assert ok,summary
         assert preview.call_count==1 and len(calls)==prior_calls
+        if not tile and not use_live:
+            # Populate the exact completed stage artifacts then remove the
+            # final mesh. The resume must run only the final package stage.
+            names=["raw.npz","raw-clean.glb","master.glb","moderate.npz","high-clean.npz",
+                  "low.npz","high.npz","uv-input.npz","uv-packed.npz","uv-packed.json","UV.glb",
+                  "alignment.json","albedo/Atlas2K.png"]
+            names += [f"views/{role}_{i}.png" for role in ("color","normal") for i in range(6)]
+            names += [f"views/iid_{i}/T_Surface_{role}.png" for role in ("Roughness","Metallic") for i in range(6)]
+            for name in names:
+                path=request.parent/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"cached")
+            (request.parent/"Static.glb").unlink()
+            la.submit(dict(prompt="test",surface="stone",import_to_ue=False,resume=request.parent.name))
+            ok,summary=submit.call_args.args[2](job)
+            assert ok,summary
+            assert len(calls)==prior_calls+1 and any(x.endswith("v3_material.py") for x in calls[-1]) and "package" in calls[-1]
+            assert (request.parent/"Static.glb").is_file()
+            # Same-size edits are detected by the recorded content digest.
+            asset=request.parent/"Static.glb"
+            asset.write_bytes(b"x"*asset.stat().st_size)
+            la.submit(dict(prompt="test",surface="stone",import_to_ue=False,resume=request.parent.name))
+            ok,summary=submit.call_args.args[2](job)
+            assert ok,summary
+            assert len(calls)==prior_calls+2
+            assert preview.call_count==1
         (request.parent/"cut.png").write_bytes(b"changed")
         la.submit(dict(prompt="test",surface="stone",import_to_ue=False,resume=request.parent.name))
         ok,summary=submit.call_args.args[2](job)
@@ -174,6 +215,7 @@ def test_edit_pipeline_reuses_exact_image_before_any_heavy_stage(tmp_path,monkey
             cmd=list(map(str,cmd))
             script=next(Path(x).name for x in cmd if x.endswith(".py"))
             calls.append((script,cmd))
+            _fake_result(cmd,kwargs["cwd"])
             if script=="v3_reference.py" or (script=="flux_worker.py" and "--surface" in cmd):
                 out=Path(cmd[cmd.index(str(root/"models"))+1])
                 out.mkdir(parents=True,exist_ok=True)
@@ -199,7 +241,7 @@ def test_edit_pipeline_reuses_exact_image_before_any_heavy_stage(tmp_path,monkey
         seen.append(image.read_bytes())
         assert kw["kind"]==kind
         assert all(script in {"flux_worker.py","v3_reference.py"} for script,_ in calls)
-        return ap.Revision("make it darker") if len(seen)==1 else True
+        return ap.Revision("replace metal with matte plastic" if kind=="texture" else "make it darker") if len(seen)==1 else True
     monkeypatch.setattr("licensing.is_pro_active",lambda:True)
     monkeypatch.setattr("local_materials.enabled",lambda:True)
     monkeypatch.setattr(la,"runtime",lambda:(Path(sys.executable),root,root/"sd"))
@@ -213,7 +255,7 @@ def test_edit_pipeline_reuses_exact_image_before_any_heavy_stage(tmp_path,monkey
     monkeypatch.setattr(la.jobs,"attach_process",lambda *a:True)
     submit=Mock(return_value=Mock(id=42))
     monkeypatch.setattr(la.jobs,"submit",submit)
-    la.submit(dict(prompt="fixture",surface="stone",surface_only=kind=="texture",import_to_ue=False))
+    la.submit(dict(prompt="fixture",surface="bare steel" if kind=="texture" else "stone",bare_metal=kind=="texture",surface_only=kind=="texture",import_to_ue=False))
     result=submit.call_args.args[2](Mock(cancel_requested=False,created=time.time()))
     assert result[0],result
     assert seen==[b"first image",b"revised image"]
@@ -221,6 +263,7 @@ def test_edit_pipeline_reuses_exact_image_before_any_heavy_stage(tmp_path,monkey
     if kind=="texture":
         assert scripts[:3]==["flux_worker.py","flux_worker.py","marigold_worker.py"]
         assert "--surface" in calls[1][1] and "--edit" in calls[1][1]
+        assert calls[-1][1][-1]=="dielectric"
     else:
         assert scripts[:3]==["v3_reference.py","v3_reference.py","v3_tile.py"]
         assert "make it darker" in " ".join(calls[2][1])
@@ -244,6 +287,7 @@ def test_attached_photo_approved_then_classified_before_mesh(tmp_path,monkeypatc
             cmd=list(map(str,cmd))
             script=next(Path(x).name for x in cmd if x.endswith(".py"))
             calls.append((script,cmd))
+            _fake_result(cmd,kwargs["cwd"])
             if "--prepare-photo" in cmd:
                 path=Path(cmd[cmd.index("--prepare-photo")+2])
                 path.mkdir(parents=True,exist_ok=True)
@@ -303,6 +347,7 @@ def test_attached_photo_approved_then_classified_before_mesh(tmp_path,monkeypatc
     assert result[0],result
     classifier.assert_called_once()
     scripts=[script for script,_ in calls]
+    assert any(script=="v3_tile.py" and "assess" in cmd for script,cmd in calls) == (answer is None)
     assert scripts.count("v3_reference.py")==int(flux) # only edits or complex-background fallback
     tile_calls=[(i,cmd) for i,(script,cmd) in enumerate(calls) if script=="flux_worker.py" and "--surface" in cmd]
     if route=="tile":
@@ -331,6 +376,7 @@ def test_attached_texture_preserved_unless_explicit_edit(tmp_path,monkeypatch,ed
             cmd=list(map(str,cmd))
             script=next(Path(x).name for x in cmd if x.endswith(".py"))
             calls.append((script,cmd))
+            _fake_result(cmd,kwargs["cwd"])
             if "--texture-photo" in cmd:
                 path=Path(cmd[cmd.index("--texture-photo")+2])
                 assert Path(cmd[cmd.index("--texture-photo")+1])==source

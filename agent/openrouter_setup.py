@@ -25,7 +25,7 @@ import customtkinter as ctk
 
 import openrouter_agent
 import ui_theme as theme
-from config_loader import update_config
+from config_loader import load_config, update_config
 from localization import _ as _loc
 
 STEP_PENDING = "pending"
@@ -341,10 +341,10 @@ class OpenRouterSetupPage(ctk.CTkFrame):
                 info = openrouter_agent.validate_key(key)
             except openrouter_agent.OpenRouterError as exc:
                 code = exc.code if exc.code in ("auth", "network", "timeout") else "default"
-                self._ui(lambda: self._key_check_failed(code, exc.message))
+                self._ui(lambda code=code, detail=exc.message: self._key_check_failed(code, detail))
                 return
             except Exception as exc:
-                self._ui(lambda: self._key_check_failed("default", str(exc)[:200]))
+                self._ui(lambda detail=str(exc)[:200]: self._key_check_failed("default", detail))
                 return
             self._ui(lambda: self._key_check_done(key, info, cfg))
 
@@ -354,8 +354,14 @@ class OpenRouterSetupPage(ctk.CTkFrame):
         self._checking = False
         try:
             update_config(openrouter_api_key=key)
+            # Config writes can fail without raising (e.g. a locked or
+            # unreadable settings file). Do not report a saved key then.
+            saved = load_config().get("openrouter_api_key") == key
         except Exception:
-            pass
+            saved = False
+        if not saved:
+            self._key_check_failed("default")
+            return
         self._config["openrouter_api_key"] = key
         self._key_form_open = False
         self._key_form_forced = False
@@ -363,8 +369,15 @@ class OpenRouterSetupPage(ctk.CTkFrame):
         self._key_error = ""
         self._key_detail = ""
         openrouter_agent.forget_status()
+        # A saved key and the effective key can differ (environment has precedence).
+        # Never cache the successful validation of one under the identity of another.
+        if openrouter_agent.api_key_from(self._config) != key:
+            self._status = None
+            self._render()
+            self._refresh_status()
+            return
         status = openrouter_agent.check_status(dict(self._config), use_cache=False,
-                                                validate=lambda _k: dict(info or {}))
+                                                validate=lambda actual: dict(info or {}) if actual == key else openrouter_agent.validate_key(actual))
         self._apply_status(status)
 
     def _key_check_failed(self, code: str, detail: str = ""):

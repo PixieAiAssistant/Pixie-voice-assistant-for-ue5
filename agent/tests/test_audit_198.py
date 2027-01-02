@@ -93,6 +93,60 @@ class ConfigTest(unittest.TestCase):
         with mock.patch.object(Path, "read_text", side_effect=PermissionError):
             self.assertEqual(config_loader.load_config()["assistant_name"], "Zoya", "the last good copy")
 
+    def test_unreadable_config_with_cached_copy_is_not_overwritten(self):
+        config_loader.save_config({**config_loader.DEFAULTS,"assistant_name":"Old"})
+        config_loader.load_config()
+        self.path.write_text(json.dumps({**config_loader.DEFAULTS,"assistant_name":"New"}),encoding="utf-8")
+        before=self.path.read_bytes()
+        with mock.patch.object(Path,"read_text",side_effect=PermissionError), \
+             mock.patch.object(Path,"read_bytes",side_effect=PermissionError):
+            config_loader.update_config(pixie_volume=5)
+        self.assertEqual(self.path.read_bytes(),before)
+
+    @unittest.skipUnless(os.name=="nt","Windows cross-process config mutex")
+    def test_two_processes_preserve_independent_settings(self):
+        import subprocess,sys,time
+        config_loader.save_config({**config_loader.DEFAULTS,"assistant_name":"Before","pixie_volume":50})
+        script = """
+import sys,time
+from pathlib import Path
+import config_loader as c
+c.CONFIG_PATH=Path(sys.argv[1])
+flag=c.CONFIG_PATH.with_suffix(".first")
+second=c.CONFIG_PATH.with_suffix(".second")
+if sys.argv[2]=="first":
+    original=c.save_config
+    def delayed(data):
+        flag.touch()
+        deadline=time.monotonic()+5
+        while not second.exists() and time.monotonic()<deadline: time.sleep(.01)
+        time.sleep(.7)
+        original(data)
+    c.save_config=delayed
+    c.update_config(assistant_name="First")
+else:
+    second.touch()
+    c.update_config(pixie_volume=17)
+"""
+        proc=subprocess.Popen([sys.executable,"-B","-c",script,str(self.path),"first"],cwd=AGENT)
+        try:
+            # config_loader.time.sleep is mocked by setUp, use a real wait here.
+            import threading
+            deadline=time.monotonic()+5
+            while not self.path.with_suffix(".first").exists() and time.monotonic()<deadline:
+                threading.Event().wait(.01)
+            self.assertTrue(self.path.with_suffix(".first").exists())
+            result=subprocess.run([sys.executable,"-B","-c",script,str(self.path),"second"],cwd=AGENT,timeout=10)
+            self.assertEqual(result.returncode,0)
+            self.assertEqual(proc.wait(10),0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        cfg=config_loader.load_config()
+        self.assertEqual(cfg["assistant_name"],"First")
+        self.assertEqual(cfg["pixie_volume"],17)
+
     def test_damaged_file_is_kept(self):
         self.path.write_text('{"assistant_name": "Zo', encoding="utf-8")
         config_loader.load_config()

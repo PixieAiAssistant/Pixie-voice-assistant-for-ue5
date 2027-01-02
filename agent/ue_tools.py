@@ -7,7 +7,7 @@ import re
 
 from ue_bridge import get_bridge, pie_guarded
 import licensing
-from resource_locks import truthy
+from resource_locks import truthy, split_asset_paths
 
 
 GET_PROJECT_CONTEXT_SCRIPT = """
@@ -1076,14 +1076,15 @@ except Exception:
 # material instance its parent had NO referencers, and the parent was deleted (1.8.3 live scenario). Finish pending
 # scans and rescan the target folders synchronously (where related assets usually are) before asking.
 _ar = unreal.AssetRegistryHelpers.get_asset_registry()
+_registry_ready = True
 try:
     _ar.wait_for_completion()
 except Exception:
-    pass
+    _registry_ready = False
 try:
     _ar.scan_paths_synchronous(sorted(set(_pkg(p).rsplit("/", 1)[0] for p in _paths if _pkg(p).startswith("/Game/"))), True)
 except Exception:
-    pass
+    _registry_ready = False
 # The USERS of an asset usually live in other folders: the template character in /Game/ThirdPerson/Blueprints used
 # the Input Action /Game/Input/Actions/IA_Run that Pixie had just added to its graph (and saved), the registry still
 # had the old dependency list, IA_Run was deleted and the character stopped compiling ("EnhancedInputAction None"),
@@ -1091,13 +1092,13 @@ except Exception:
 try:
     _ar.scan_paths_synchronous(["/Game"], True)
 except Exception:
-    pass
+    _registry_ready = False
 # Unsaved assets are invisible to the registry: their references cannot be checked at all.
 _dirty = []
 try:
     _dirty = [str(p.get_name()) for p in (unreal.EditorLoadingAndSavingUtils.get_dirty_content_packages() or [])]
 except Exception:
-    _dirty = []
+    _dirty = None
 
 
 def _level_users(pkg):
@@ -1160,9 +1161,12 @@ for raw in _paths:
     try:
         refs = [str(r) for r in (_eal.find_package_referencers_for_asset(pkg, False) or []) if str(r) != pkg]
     except Exception:
-        refs = []
+        refs = None
+    if not _force and (refs is None or _dirty is None or not _registry_ready):
+        _blocked.append({"path": pkg, "reason": "Unreal failed to check asset references or unsaved content; no deletion was performed. Save the project and retry."})
+        continue
     users = _level_users(pkg)
-    unsaved = [d for d in _dirty if d != pkg and not d.startswith("/Temp") and d not in _paths]
+    unsaved = [d for d in (_dirty or []) if d != pkg and not d.startswith("/Temp") and d not in _paths]
     if (refs or users) and not _force:
         _blocked.append({"path": pkg, "reason": "other assets or actors of the level use it; deleting would break "
                          "them (a Blueprint would stop compiling). If YOU added those uses in this conversation (a "
@@ -1516,26 +1520,29 @@ def ue_inspect_properties(target: str, properties: str, component_name: str = ""
 LOAD_LEVEL_SCRIPT = """
 import gc as _gc
 import __main__ as _main
-# Python references to actors of the current world make the editor abort the map change ("World Memory Leaks"):
-# drop the ones left in the shared __main__ by older scripts or the user's own console, then collect.
-for _k, _v in list(vars(_main).items()):
-    if not _k.startswith("__") and isinstance(_v, unreal.Object) and not isinstance(_v, (unreal.Class, unreal.Package)):
-        try:
-            delattr(_main, _k)
-        except Exception:
-            pass
-_gc.collect()
+# Never delete Python globals belonging to the user's console. A world-owned
+# reference can prevent Unreal from unloading a map, so detect direct references
+# and ask the user to release them themselves. Isolated Pixie scripts do not leak globals.
+def _world_ref_names():
+    types = tuple(t for name in ("Actor", "ActorComponent", "World", "Level")
+                  if isinstance((t := getattr(unreal, name, None)), type))
+    return [str(k) for k, v in vars(_main).items() if not k.startswith("__")
+            and types and isinstance(v, types)]
 level_path = _normalize_game_path(level_path)
 _dirty = []
 try:
     _dirty = [str(p.get_name()) for p in (unreal.EditorLoadingAndSavingUtils.get_dirty_map_packages() or [])]
 except Exception:
-    _dirty = []
+    _dirty = None
 _mode = str(if_unsaved or "stop").lower()
 if not level_path:
     _output({"error": "level_path is empty"})
 elif _pixie_in_pie():
     _output({"error": PIXIE_PIE_ERROR})
+elif _dirty is None:
+    _output({"error": "Unreal could not check unsaved maps; the level was NOT switched. Save changes and retry."})
+elif _world_ref_names():
+    _output({"error": "Python console holds world references that can prevent map unloading. Release them yourself before changing maps; Pixie did not delete your variables.", "console_references": _world_ref_names()[:10]})
 elif _dirty and _mode not in ("save", "discard"):
     _output({"error": "The open level has UNSAVED changes (" + ", ".join(_dirty[:5]) + "). Opening another level now "
                       "would throw them away, so nothing was done. Ask the user: save them first (call ue_load_level "
@@ -1543,6 +1550,7 @@ elif _dirty and _mode not in ("save", "discard"):
 elif _dirty and _mode == "save" and not _les().save_all_dirty_levels():
     _output({"error": "Could not save the unsaved levels, so the level was NOT switched.", "unsaved": _dirty[:10]})
 else:
+    _gc.collect()
     les = _les()
     if not les:
         _output({"error": "LevelEditorSubsystem not found"})
@@ -1788,9 +1796,8 @@ def ue_duplicate_actor(identifier: str, offset: str = "", label: str = "", count
 @licensing.requires_pro("UE asset tools")
 def ue_delete_asset(paths: str, force=False) -> str:
     """Deletes project assets (/Game/...) in the editor, refusing ones other assets use unless force."""
-    if isinstance(paths, (list, tuple)):
-        paths = ",".join(str(p) for p in paths)
-    if not str(paths or "").strip():
+    paths = ",".join(split_asset_paths(paths))
+    if not paths:
         return "❌ Give paths: one or more /Game/... asset paths (comma-separated)."
     return _run(pie_guarded(DELETE_ASSET_SCRIPT), paths=str(paths).strip(), force=truthy(force))
 

@@ -116,6 +116,8 @@ class McpServer:
         if not header or not header.lower().startswith("bearer "):
             return None
         given = header[7:].strip()
+        if not given.isascii():
+            return None
         with self._lock:
             for token, owner in self._tokens.items():
                 if hmac.compare_digest(token, given):
@@ -128,9 +130,13 @@ class McpServer:
             return _error(None, -32600, "Invalid Request")
         mid = message.get("id")
         method = message.get("method")
-        params = message.get("params") or {}
+        params = message.get("params", {})
         if mid is None:
             return None  # a notification (notifications/initialized, cancelled…): nothing to answer
+        if not isinstance(method,str):
+            return _error(mid,-32600,"Invalid method")
+        if not isinstance(params,dict):
+            return _error(mid,-32602,"Params must be an object")
         if method == "initialize":
             asked = str(params.get("protocolVersion") or "")
             version = asked if asked in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[0]
@@ -145,8 +151,10 @@ class McpServer:
         if method == "tools/list":
             return _result(mid, {"tools": self._tools()})
         if method == "tools/call":
-            name = str(params.get("name") or "")
-            args = params.get("arguments") or {}
+            name = params.get("name")
+            args = params.get("arguments", {})
+            if not isinstance(name,str) or not isinstance(args,dict):
+                return _error(mid,-32602,"Tool name and arguments must be a string and object")
             if name not in {t["name"] for t in self._tools()}:
                 return _result(mid, {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True})
             try:
@@ -187,7 +195,10 @@ class _Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if not origin:
             return True
-        host = (urlparse(origin).hostname or "").lower()
+        try:
+            host = (urlparse(origin).hostname or "").lower()
+        except ValueError:
+            return False
         return host in ("127.0.0.1", "localhost", "::1")
 
     def do_GET(self) -> None:  # no server-initiated SSE stream

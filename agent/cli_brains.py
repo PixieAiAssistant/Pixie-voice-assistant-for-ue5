@@ -1901,7 +1901,8 @@ def run_task(job, provider: str, cli: str, prompt: str, config: dict, cwd: str, 
 
         pump = threading.Thread(target=pump_stderr, daemon=True)
         pump.start()
-        killer = threading.Timer(timeout, lambda: claude_agent._timeout_kill(job, proc))
+        timed_out = threading.Event()
+        killer = threading.Timer(timeout, lambda: claude_agent._timeout_kill(job, proc, timed_out))
         killer.daemon = True
         killer.start()
         parser = (CodexParser() if provider == "codex"
@@ -1927,6 +1928,7 @@ def run_task(job, provider: str, cli: str, prompt: str, config: dict, cwd: str, 
                 parser.events.clear()
         finally:
             killer.cancel()
+            killer.join(2)
             pump.join(2)
             for stream in (proc.stdout, proc.stderr):
                 try:
@@ -1934,7 +1936,8 @@ def run_task(job, provider: str, cli: str, prompt: str, config: dict, cwd: str, 
                 except (OSError, ValueError, AttributeError):
                     pass
         job.meta.update(session_id=parser.session_id or job.meta.get("session_id", ""), turns=parser.turns)
-        if job.meta.get("timed_out"):
+        job.meta["timed_out"] = timed_out.is_set()
+        if timed_out.is_set():
             return False, f"{label} did not finish in {int(timeout // 60)} minutes and was stopped."
         if job.cancel_requested:
             return False, "cancelled by the user"

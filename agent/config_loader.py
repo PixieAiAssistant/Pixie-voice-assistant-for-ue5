@@ -7,6 +7,8 @@ and Nuitka --onefile/--standalone.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
+import hashlib
 import json
 import os
 import sys
@@ -131,6 +133,7 @@ DEFAULTS: dict[str, Any] = {
     "ue_version": "",
 
     "gdd_path": "./gdd.pdf",
+    "gdd_display_name": "",
     # Pixie's memory (pixie_memory.py): long-term history is recorded in the background and searched on demand;
     # short notes live only for the current session. No model calls are spent on recording.
     "memory_enabled": True,
@@ -310,6 +313,50 @@ def _migrate(data: dict[str, Any]) -> bool:
     return changed
 
 
+# The dashboard and the voice agent are separate Windows processes. Atomic
+# replacement alone does not serialize read-modify-write transactions.
+_UPDATE_LOCK = threading.RLock()
+
+
+@contextmanager
+def config_transaction(path=None):
+    """Serialize config operations across threads and Windows processes.
+
+    A named OS mutex is released automatically if its process exits and
+    doesn't leave persistent lock files. It is reentrant on the same thread.
+    """
+    with _UPDATE_LOCK:
+        if os.name!="nt":
+            yield
+            return
+        import ctypes
+        from ctypes import wintypes
+        k=ctypes.WinDLL("kernel32",use_last_error=True)
+        k.CreateMutexW.argtypes=[ctypes.c_void_p,wintypes.BOOL,wintypes.LPCWSTR]
+        k.CreateMutexW.restype=wintypes.HANDLE
+        k.WaitForSingleObject.argtypes=[wintypes.HANDLE,wintypes.DWORD]
+        k.WaitForSingleObject.restype=wintypes.DWORD
+        k.ReleaseMutex.argtypes=[wintypes.HANDLE]
+        k.ReleaseMutex.restype=wintypes.BOOL
+        k.CloseHandle.argtypes=[wintypes.HANDLE]
+        name=os.path.normcase(str(Path(path or CONFIG_PATH).resolve()))
+        digest=hashlib.sha256(name.encode("utf8")).hexdigest()
+        handle=k.CreateMutexW(None,False,"Local\\PixieConfig-"+digest)
+        if not handle:
+            raise OSError("Could not open settings lock")
+        acquired=False
+        try:
+            result=k.WaitForSingleObject(handle,5000)
+            acquired=result in (0,0x80)  # normal or abandoned mutex
+            if not acquired:
+                raise OSError("Settings are busy")
+            yield
+        finally:
+            if acquired:
+                k.ReleaseMutex(handle)
+            k.CloseHandle(handle)
+
+
 # The last configuration read successfully: {path: data}. Used while another program holds the file.
 _LAST_GOOD: dict[str, dict[str, Any]] = {}
 
@@ -318,7 +365,17 @@ def _while_locked() -> dict[str, Any]:
     return dict(_LAST_GOOD.get(str(CONFIG_PATH)) or DEFAULTS)
 
 
-def load_config() -> dict[str, Any]:
+def load_config(*, strict: bool = False) -> dict[str, Any]:
+    try:
+        with config_transaction():
+            return _load_config(strict=strict)
+    except OSError:
+        if strict:
+            raise
+        return _while_locked()
+
+
+def _load_config(*, strict: bool = False) -> dict[str, Any]:
     """Loads config.json, filling in missing fields with defaults.
 
     If the file does not exist, creates it with defaults (handy for the first run).
@@ -334,12 +391,16 @@ def load_config() -> dict[str, Any]:
             try:
                 data = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
             except (OSError, ValueError):
+                if strict:
+                    raise
                 return _while_locked()
         except ValueError:
             # A damaged file: the defaults replace it, but the user's settings and key stay in a copy.
             try:
                 os.replace(CONFIG_PATH, CONFIG_PATH.with_name(CONFIG_PATH.name + ".broken"))
             except OSError:
+                if strict:
+                    raise
                 return _while_locked()
             data, existed = {"config_version": CONFIG_VERSION}, False
     else:
@@ -374,7 +435,7 @@ def _readable() -> bool:
             return True
         except OSError:
             time.sleep(0.05)
-    return str(CONFIG_PATH) in _LAST_GOOD
+    return False
 
 
 def api_key(config: dict[str, Any] | None = None) -> str:
@@ -385,7 +446,18 @@ def api_key(config: dict[str, Any] | None = None) -> str:
     return _clean_key((config if config is not None else load_config()).get(_KEY_FIELD))
 
 
-def save_config(data: dict[str, Any]) -> None:
+def save_config(data: dict[str, Any]) -> bool:
+    try:
+        with config_transaction():
+            saved = _save_config(data)
+            if saved:
+                _LAST_GOOD[str(CONFIG_PATH)] = dict(data)
+            return saved
+    except (OSError,ValueError):
+        return False
+
+
+def _save_config(data: dict[str, Any]) -> bool:
     out = dict(data)
     for field, enc_field in _KEY_FIELDS.items():
         key = _clean_key(out.pop(field, ""))
@@ -394,36 +466,52 @@ def save_config(data: dict[str, Any]) -> None:
             token = protect_secret(key)
             if token:
                 out[enc_field] = token
+            elif os.name=="nt":
+                # A failed DPAPI call must not downgrade the security of an
+                # existing config or persist a new key in plaintext.
+                raise OSError("Windows could not encrypt the API key")
             else:
-                out[field] = key              # no DPAPI (not Windows): keep the old behaviour
+                out[field] = key              # non-Windows development only
         # No key in `out`: an existing encrypted field (another Windows user's token) is left untouched.
+    # A name of its own per process and thread. Always clean a failed staging
+    # write, even if it is not the common Windows sharing violation.
+    tmp = CONFIG_PATH.with_name(f"{CONFIG_PATH.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     try:
-        # A name of its own per process and thread: the home window and the running Pixie save at the same time.
-        tmp = CONFIG_PATH.with_name(f"{CONFIG_PATH.name}.{os.getpid()}-{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
         for attempt in range(10):
             try:
-                os.replace(tmp, CONFIG_PATH)  # atomic: the dashboard and the agent never read half a file
-                return
-            except PermissionError:           # the other process is reading the file at this very moment
+                os.replace(tmp, CONFIG_PATH)
+                return True
+            except PermissionError:
                 time.sleep(0.02)
-        tmp.unlink(missing_ok=True)
+        return False
     except OSError:
-        pass
+        return False
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
-_UPDATE_LOCK = threading.RLock()
+def update_config_checked(**kwargs: Any) -> tuple[bool,dict[str,Any]]:
+    """One read/merge/write transaction; return actual saved state or prior data."""
+    try:
+        with config_transaction():
+            if not _readable():
+                return False,_while_locked()
+            prior=load_config(strict=True)
+            data={**prior,**kwargs}
+            if save_config(data):
+                return True,data
+            return False,prior
+    except (OSError,ValueError):
+        return False,_while_locked()
 
 
 def update_config(**kwargs: Any) -> dict[str, Any]:
-    """Partial update of config.json (for example, from the settings window)."""
-    with _UPDATE_LOCK:                        # the panel, the hotkeys and the voice tools are different threads
-        writable = _readable()
-        data = load_config()
-        data.update(kwargs)
-        if writable:
-            save_config(data)
-        return data
+    """Partial update; never report unpersisted settings as the saved state."""
+    return update_config_checked(**kwargs)[1]
 
 
 def resolve_path(relative_or_absolute: str) -> Path:

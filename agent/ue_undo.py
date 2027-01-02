@@ -17,54 +17,63 @@ from ue_selection_titles import SELECTION_TITLES
 _UNDO_SCRIPT = r'''
 lib = getattr(unreal, "PixieBlueprintLibrary", None)
 if lib is None:
-    # Without the plugin the edit history cannot be read, but a step can still be undone: the editor console command
-    # TRANSACTION UNDO/REDO, the same as Ctrl+Z / Ctrl+Y. Every Pixie action is exactly one step.
-    world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
-    for _ in range(int(steps)):
-        unreal.SystemLibrary.execute_console_command(world, "TRANSACTION REDO" if mode == "redo" else "TRANSACTION UNDO")
-    _output({"fallback": True, "done": int(steps)})
+    # The unverified TRANSACTION UNDO fallback could undo the user's manual edits.
+    _output({"error": "no_plugin"})
 else:
     def _cmd(req):
         return json.loads(lib.execute(json.dumps(req)))
-    hist = _cmd({"cmd": "history", "limit": 60})
-    if not hist.get("ok"):
-        _output({"error": hist.get("error", "history unavailable")})
-    else:
-        stack = hist["redo"] if mode == "redo" else hist["undo"]
-        wanted = set(titles)
-        # Steps that only changed the selection (the user clicked an actor: "Clicking on Elements" /
-        # "Щелчок по элементам") are stepped over when one of Pixie's steps lies right under them: undoing them
-        # only restores the previous selection. Any other edit still stops the undo (the user's own work).
-        skippable = set(globals().get("selection_titles") or [])
-        done = []
-        stepped = []
+    def _stack():
+        hist = _cmd({"cmd": "history", "limit": 100})
+        if not hist.get("ok"):
+            raise RuntimeError(hist.get("error", "history unavailable"))
+        return hist["redo" if mode == "redo" else "undo"]
+    wanted = set(titles)
+    skippable = set(globals().get("selection_titles") or [])
+    done, stepped, partial = [], [], []
+    blocker, top = "", ""
+    try:
+        stack = _stack()
         top = stack[0] if stack else ""
-
-        def _wanted_below(rest):
-            for t in rest:
-                if t in wanted and t not in done:
-                    return True
-                if t not in skippable:
-                    return False
-            return False
-
-        for i, title in enumerate(stack):
-            if title in wanted:
-                r = _cmd({"cmd": mode, "expect_title": title, "all": True})
-                if not r.get("ok"):
+        # Re-read the stack after each command, so repeated selection titles and
+        # all=true's multi-transaction results cannot desynchronise iteration.
+        for _ in range(500):
+            if not stack or wanted.issubset(done):
+                break
+            title = stack[0]
+            if title in wanted and title not in done:
+                target = done
+            elif mode == "undo" and title in skippable:
+                # Selection/failed Pixie actions may be stepped over only if an
+                # unhandled requested transaction lies directly underneath them.
+                below = next((t for t in stack[1:] if t not in skippable), "")
+                if below not in wanted or below in done:
+                    blocker = below or title
                     break
-                done.extend(r.get("undone") or r.get("redone") or [title])
+                target = stepped
+            else:
+                blocker = title
+                break
+            r = _cmd({"cmd": mode, "expect_title": title, "all": True})
+            actual = r.get("redone" if mode == "redo" else "undone") or []
+            if not r.get("ok") or not actual or any(t != title for t in actual):
+                blocker = title
+                break
+            if title not in partial:
+                partial.append(title)
+            stack = _stack()
+            # The plugin limits the number of matching transactions per call.
+            # Only mark a journal action complete after its entire title run is gone.
+            if (title in wanted and title in stack) or (stack and stack[0] == title):
                 continue
-            if mode == "undo" and title in skippable and _wanted_below(stack[i + 1:]):
-                r = _cmd({"cmd": mode, "expect_title": title, "all": True})
-                if not r.get("ok"):
-                    break
-                stepped.append(title)
-                continue
-            break
-        # The step that really blocks the undo: the first one that is neither Pixie's nor a selection click.
-        blocker = next((t for t in stack if t not in wanted and t not in skippable), "")
-        _output({"done": done, "top": top, "blocker": blocker, "stepped_over_selection": stepped})
+            partial.remove(title)
+            if title not in target:
+                target.append(title)
+        if not blocker and stack and not wanted.issubset(done):
+            blocker = stack[0]
+        _output({"done": done, "top": top, "blocker": blocker, "stepped_over_selection": stepped, "partial": partial})
+    except Exception as exc:
+        _output({"done": done, "top": top, "blocker": blocker, "partial": partial,
+                 "history_error": str(exc), "stepped_over_selection": stepped})
 '''
 
 _HISTORY_SCRIPT = r'''
@@ -75,8 +84,8 @@ else:
     _output(json.loads(lib.execute(json.dumps({"cmd": "history", "limit": 10}))))
 '''
 
-NO_PLUGIN = ("Undo by voice and by button works through the PixieBridge plugin, and it is not installed in this project. "
-             "Press Ctrl+Z in the Unreal editor: each Pixie action is one undo step.")
+NO_PLUGIN = ("PixieBridge is required to verify the Unreal edit history before undo/redo. Nothing was changed. "
+             "Review Edit > Undo History in Unreal and use Ctrl+Z/Ctrl+Y manually if appropriate.")
 
 
 def _run(script: str, **bindings) -> dict:
@@ -127,21 +136,19 @@ def undo_last(redo: bool = False) -> str:
     skippable = sorted(set(SELECTION_TITLES) | set(journal.failed_titles()))
     data = _run(_UNDO_SCRIPT, mode="redo" if redo else "undo", titles=titles, steps=len(titles),
                 selection_titles=skippable)
-    if data.get("fallback"):
-        if redo:
-            journal.mark_redone(group)
-        else:
-            journal.mark_undone(group)
-        labels = ", ".join(e.model_label for e in group)
-        verb = "Redid" if redo else "Undid"
-        return (f"✅ {verb}: {labels} ({len(titles)} edit history step(s)). The PixieBridge plugin is not installed, so "
-                "I cannot check whether the user changed something after me. Tell them: if too much was rolled back, "
-                "Ctrl+Y in the editor brings it back. With the plugin (button on Pixie's main screen) undo checks the history itself.")
+    if data.get("fallback") or data.get("error") == "no_plugin":
+        return "\u274c " + NO_PLUGIN
     if data.get("error"):
-        return f"❌ Did not work: {data['error']}"
+        return f"\u274c Did not work: {data['error']}"
+    if data.get("history_error") and not data.get("done") and not data.get("partial"):
+        return f"\u274c Could not verify edit history: {data['history_error']}. Nothing was changed."
     done = set(data.get("done") or [])
-    labels = ", ".join(_result_label(e, redo) for e in group)
-    if not done:
+    completed = [e for e in group if e.title in done]
+    labels = ", ".join(_result_label(e, redo) for e in completed)
+    if not completed and (data.get("partial") or data.get("history_error") or done):
+        return "\u26a0\ufe0f Undo/redo was interrupted or not fully verified. Check Unreal history; journal entries were preserved."
+    if not completed:
+        labels = ", ".join(_result_label(e, redo) for e in group)
         top = data.get("top") or ""
         blocker = data.get("blocker") or top
         own = journal.title_ids()
@@ -175,11 +182,16 @@ def undo_last(redo: bool = False) -> str:
         return (f"✅ Nothing to {'redo' if redo else 'undo'} in the editor: the last command ({labels}) left no step "
                 "in the edit history (it changed nothing). Say so plainly; do not claim anything was rolled back.")
     if redo:
-        journal.mark_redone(group)
+        journal.mark_redone(completed)
     else:
-        journal.mark_undone(group)
+        journal.mark_undone(completed)
     verb = "Redid" if redo else "Undid"
-    text = f"✅ {verb} the last command. Result now: {labels} ({len(group)} action(s))"
+    if len(completed) != len(group) or data.get("partial") or data.get("history_error"):
+        return (f"\u26a0\ufe0f Partial {'redo' if redo else 'undo'}: {len(completed)} of {len(group)} actions verified. "
+                f"{labels}. Remaining actions were not marked complete. Blocked by: "
+                f"{data.get('blocker') or data.get('history_error') or 'unverified history'}. "
+                "Do not repeat automatically; review Unreal edit history.")
+    text = f"\u2705 {verb} the last command. Result now: {labels} ({len(completed)} action(s))"
     if deleted:
         text += (f". The asset(s) {', '.join(deleted)} deleted by that command are NOT restored (undo cannot bring "
                  "deleted assets back): say so — what referenced them now shows a default/empty slot.")

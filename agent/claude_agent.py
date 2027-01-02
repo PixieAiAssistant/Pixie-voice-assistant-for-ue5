@@ -1067,12 +1067,18 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
                     except (OSError, ValueError):
                         pass
 
+        run_number = getattr(job, "run_number", 0)
+
         def feeder():
             """Writes console messages into the running session; closes the stream when Claude is idle."""
             while proc.poll() is None and not state["closed"]:
                 take = getattr(job, "take_messages", None)
-                for text in (take() if callable(take) else []):
+                queued = take() if callable(take) else []
+                for index, text in enumerate(queued):
                     if not send("Message from the user (typed in the Pixie console): " + text):
+                        restore = getattr(job, "requeue_messages", None)
+                        if callable(restore):
+                            restore(queued[index:], run_number)
                         return
                     state["awaiting"] = False
                 if state["awaiting"] and time.monotonic() - state["last_out"] > STREAM_IDLE_CLOSE:
@@ -1082,15 +1088,18 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
 
         pump = threading.Thread(target=pump_stderr, daemon=True)
         pump.start()
-        killer = threading.Timer(timeout, lambda: _timeout_kill(job, proc))
+        timed_out = threading.Event()
+        killer = threading.Timer(timeout, lambda: _timeout_kill(job, proc, timed_out))
         killer.daemon = True
         killer.start()
+        feeder_thread = None
         try:
             send(prompt)
             if not stream_input:
                 close_input()
             else:
-                threading.Thread(target=feeder, daemon=True).start()
+                feeder_thread = threading.Thread(target=feeder, daemon=True)
+                feeder_thread.start()
             parser = StreamParser()
             for line in proc.stdout:
                 state["last_out"] = time.monotonic()
@@ -1110,7 +1119,10 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
             proc.wait()
         finally:
             killer.cancel()
+            killer.join(2)
             close_input()
+            if feeder_thread is not None:
+                feeder_thread.join(2)
             pump.join(2)
             for stream in (proc.stdout, proc.stderr):
                 try:
@@ -1122,7 +1134,8 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
             spent = float(job.meta["cost_usd"]) + float(spent)
         job.meta.update(session_id=parser.session_id or job.meta.get("session_id", ""), cost_usd=spent,
                         turns=parser.turns)
-        if job.meta.get("timed_out"):
+        job.meta["timed_out"] = timed_out.is_set()
+        if timed_out.is_set():
             return False, f"Claude did not finish in {int(timeout // 60)} minutes and was stopped. Last step: " \
                           f"{job.progress[-1] if job.progress else 'none'}."
         if job.cancel_requested:
@@ -1144,7 +1157,12 @@ def run_task(job, cli: str, prompt: str, config: dict, cwd: str, mcp: dict | Non
         return (not parser.is_error and proc.returncode == 0), text
 
 
-def _timeout_kill(job, proc) -> None:
-    job.meta["timed_out"] = True
+def _timeout_kill(job, proc, timed_out=None) -> None:
+    if getattr(job, "proc", None) is not proc or proc.poll() is not None:
+        return
+    if timed_out is not None:
+        timed_out.set()
+    else:
+        job.meta["timed_out"] = True
     from job_manager import kill_tree
     kill_tree(proc)

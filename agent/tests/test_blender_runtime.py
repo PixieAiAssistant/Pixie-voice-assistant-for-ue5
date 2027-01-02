@@ -89,6 +89,23 @@ def test_cancelled_install_is_not_ready_and_can_resume(tmp_path):
         assert b._managed(tmp_path)==result
 
 
+def test_repair_owned_portable_blender_without_touching_unknown_folder(tmp_path):
+    archive=fixture_archive(tmp_path)
+    target=tmp_path/"blender"/b.STEM
+    target.mkdir(parents=True)
+    (target/"user-file.txt").write_text("keep")
+    with patch.object(b,"_version",return_value=b.VERSION):
+        with pytest.raises(ValueError,match="unmanaged"):
+            b._extract(tmp_path,archive,Event(),lambda _:None)
+        assert (target/"user-file.txt").read_text()=="keep"
+        (target/b.MARKER).write_text(json.dumps({"sha256":b.SHA256}))
+        result=b._extract(tmp_path,archive,Event(),lambda _:None)
+        assert result==target/"blender.exe" and result.read_bytes()==b"executable"
+        backup=next(target.parent.glob(b.STEM+".pixie-corrupt-*"))
+        assert (backup/"user-file.txt").read_text()=="keep"
+        assert b._managed(tmp_path)==result
+
+
 def test_missing_blender_adds_disk_and_download_cost(tmp_path):
     with patch.object(ml,"resolve_blender",return_value=tmp_path/"existing.exe"):
         present=ml.sizes("sg",tmp_path)
@@ -190,14 +207,14 @@ def test_old_enabled_pack_offers_update_without_silent_config_change(tmp_path,fa
         assert shell.data["local_materials"] is True
         assert not shell._local_install["busy"]
         if fail:
-            assert ctk.StringVar.return_value.set.call_args_list[-1].args[0]=="fixture failure"
+            assert ctk.StringVar.return_value.set.call_args_list[-1].args[0]=="Setup failed. Switch on again to retry."
             assert theme.button.call_args_list[-1].args[1]=="Update"
 
 
 def test_eco_mode_vram_warning():
     import local_assets_ui as ui
-    assert "8 GB" in ui._vram_notice("eco",False)
-    assert "out-of-memory" in ui._vram_notice("eco",False)
-    assert "12 GB" in ui._vram_notice("eco",False)
-    assert "Out of Memory" in ui._vram_notice("eco",True)
-    assert ui._vram_notice("sg",False) == ""
+    assert "8 GB" in ui._vram_notice("eco","en")
+    assert "out-of-memory" in ui._vram_notice("eco","en")
+    assert "12 GB" in ui._vram_notice("eco","en")
+    assert "VRAM" in ui._vram_notice("eco","ru")
+    assert ui._vram_notice("sg","en") == ""

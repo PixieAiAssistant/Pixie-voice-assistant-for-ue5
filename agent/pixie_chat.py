@@ -105,7 +105,13 @@ def submit(text: str) -> bool:
             msg["open"] = False
         _messages.append({"who": "user", "text": text, "open": False, "typed": True})
         from pixie_files import Message
-        _outgoing.append(Message(text))
+        from asset_preview import BROKER
+        message = Message(text)
+        # Bind to the exact preview visible at submission; queued or retried
+        # messages cannot approve a different image.
+        message.preview_request = BROKER.voice_request()
+        message.preview_answered = BROKER.answer_text(message.preview_request, str(message))
+        _outgoing.append(message)
         _bump()
     return True
 
@@ -218,6 +224,7 @@ class ChatPanel:
         self.root = pill.root
         self.scale = pill.scale
         self.w, self.h = int(round(CW * self.scale)), int(round(CH * self.scale))
+        self.desired_w,self.desired_h=self.w,self.h
         self.open = False               # wanted state (the animation may still be running)
         self.shown = False              # the window is mapped
         self.above = True               # opened above the panel (panel in the lower half of the screen)
@@ -437,22 +444,19 @@ class ChatPanel:
 
     # ------------------------------------------------------------------ placement
     def _target(self):
-        """Where the window rests: centred on the panel, right above it (or below when the panel is high)."""
-        root = self.root
-        px_, py_ = root.winfo_x(), root.winfo_y()
-        pw, ph = self.pill.w, self.pill.h
-        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        try:
-            vx, vy, vw, vh = self.pill._virtual_screen()
-        except Exception:
-            vx, vy, vw, vh = 0, 0, sw, sh
-        gap = self.px(GAP)
-        self.above = py_ + ph / 2 > sh / 2          # the same rule as the island (control_pill.Island._position)
-        x = px_ + (pw - self.w) // 2
-        x = max(vx, min(x, vx + vw - self.w))
-        y = py_ - self.h - gap if self.above else py_ + ph + gap
-        y = max(vy, min(y, vy + vh - self.h))
-        return x, y
+        """Use the same monitor-aware geometry as the island and progress strip."""
+        from pill_files import layout,work_area
+        box=layout(self.pill,island_size=(0,0),include_strip=False,chat_size=(self.desired_w,self.desired_h)).get("chat")
+        if box is None:
+            # Extremely small work area: fit the window inside it.
+            left,top,right,bottom=work_area(self.pill)
+            self.w=min(self.desired_w,right-left)
+            self.h=min(self.desired_h,bottom-top)
+            self.above=False
+            return left,top
+        x,y,self.w,self.h=box
+        self.above=y<self.root.winfo_rooty()
+        return x,y
 
     def occupied(self) -> int:
         """How far the island must step aside (px), 0 when the chat is closed."""
@@ -462,7 +466,7 @@ class ChatPanel:
         """Called by the panel's tick: keep next to the panel (it may have been dragged)."""
         if self.shown and self._anim is None:
             x, y = self._target()
-            if (x, y) != (self.win.winfo_x(), self.win.winfo_y()):
+            if (x, y, self.w, self.h) != (self.win.winfo_x(), self.win.winfo_y(), self.win.winfo_width(), self.win.winfo_height()):
                 self.win.geometry(f"{self.w}x{self.h}+{x}+{y}")
         if self.shown:
             self.refresh()
@@ -487,7 +491,7 @@ class ChatPanel:
         except Exception:
             self._previous_fg = 0
         x, y = self._target()
-        off = self.px(SLIDE) * (1 if self.above else -1)
+        off = min(self.px(SLIDE),self.px(GAP)//2) * (1 if self.above else -1)
         self.win.geometry(f"{self.w}x{self.h}+{x}+{y + off}")
         if not self.shown:
             self.win.attributes("-alpha", 0.0)
@@ -546,7 +550,7 @@ class ChatPanel:
         k = _ease_out(t)
         level = k if direction > 0 else 1 - k
         x, y = self._target()
-        off = self.px(SLIDE) * (1 if self.above else -1)
+        off = min(self.px(SLIDE),self.px(GAP)//2) * (1 if self.above else -1)
         try:
             self.win.attributes("-alpha", round(ALPHA * level, 3))
             self.win.geometry(f"{self.w}x{self.h}+{x}+{int(round(y + off * (1 - level)))}")

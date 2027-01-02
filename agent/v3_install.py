@@ -97,6 +97,29 @@ def _extract_wheel(wheel, dest, root, stop):
                 _copy(src, dest / path, root)
 
 
+def embedded_python_ready(runtime, expected_paths):
+    """Fast, local check used both by installation and the task entry point."""
+    runtime=Path(runtime)
+    try:
+        exe=runtime/"python.exe"
+        archive=runtime/"python313.zip"
+        config=runtime/"python313._pth"
+        if not exe.is_file() or exe.stat().st_size==0 or not archive.is_file():
+            return False
+        if config.read_text("ascii").splitlines()!=list(expected_paths):
+            return False
+        with zipfile.ZipFile(archive) as z:
+            # The embedded runtime cannot even start without these stdlib modules.
+            return all(z.getinfo(name).file_size>0 for name in
+                       ("encodings/__init__.pyc","codecs.pyc","os.pyc"))
+    except (OSError,ValueError,TypeError,KeyError,zipfile.BadZipFile):
+        return False
+
+
+PRIMARY_PATHS=("python313.zip",".","Lib/site-packages","workers")
+V3_PATHS=("python313.zip",".","../code","../libs","../../runtime/Lib/site-packages","../../runtime/workers")
+
+
 def ready(root):
     v = Path(root) / 'v3'
     try:
@@ -109,7 +132,7 @@ def ready(root):
                  'libs/huggingface_hub/__init__.py', 'libs/tokenizers/__init__.py',
                  'libs/cudavoxelize.cp313-win_amd64.pyd', 'libs/fillhole_cpp.cp313-win_amd64.pyd',
                  'encoder/LICENSE']
-        return all((v / x).is_file() for x in files)
+        return embedded_python_ready(v/'runtime', V3_PATHS) and all((v / x).is_file() for x in files)
     except (OSError, ValueError, TypeError):
         return False
 

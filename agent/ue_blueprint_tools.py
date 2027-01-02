@@ -562,7 +562,7 @@ else:
 # ---------------------------------------------------------------------------
 
 
-def _run(script: str, _transact: bool = True, **kwargs: Any) -> str:
+def _run(script: str, _transact: bool = True, _max_output: int | None = _OUTPUT_LIMIT, **kwargs: Any) -> str:
     """Runs a script in UE and formats the reply (with a higher limit than the general tools).
 
     _transact=False is for plugin calls: the plugin opens its own undoable transaction
@@ -597,8 +597,8 @@ def _run(script: str, _transact: bool = True, **kwargs: Any) -> str:
         if payload_warning:
             prefix = ("⚠️ UE5: the Blueprint action ran, but read this warning and tell the user what is not as "
                       f"expected: {payload_warning[:400]}\n")
-    if len(text) > _OUTPUT_LIMIT:
-        text = text[:_OUTPUT_LIMIT] + "\n… (output truncated: use offset/limit or node)"
+    if _max_output is not None and len(text) > _max_output:
+        text = text[:_max_output] + "\n… (output truncated: use offset/limit or node)"
     return prefix + text
 
 
@@ -691,7 +691,7 @@ def set_component_default(blueprint_path: str, component_name: str, property_nam
 # Exec outputs of nodes that already exist in the graph (reused events) keep their old wire:
 # a K2 exec output holds ONE link, and connecting a new one silently cuts the user's logic.
 _EXEC_ALIASES = {"then", "out", "execout", "next"}
-_REUSED_KINDS = {"event", "componentevent"}
+_REUSED_KINDS = {"event", "componentevent", "enhancedinput", "enhancedinputaction", "inputaction"}
 
 
 def _norm(text: Any) -> str:
@@ -699,16 +699,50 @@ def _norm(text: Any) -> str:
 
 
 def _graph_nodes(blueprint: str, graph: str) -> list[dict] | None:
-    text = _run(PLUGIN_CALL_SCRIPT, _transact=False, save_after=False, request_json=json.dumps(
-        {"cmd": "read_graph", "blueprint": blueprint, "graph": graph, "limit": 150}, ensure_ascii=False))
-    if text.lstrip().startswith("❌"):
-        return None
-    start = text.find("{")
-    try:
-        data = json.loads(text[start:text.rfind("}") + 1]) if start != -1 else {}
-    except json.JSONDecodeError:
-        return None
-    return [n for n in data.get("nodes") or [] if isinstance(n, dict)]
+    """Complete machine-readable graph for either link protection or template verification."""
+    nodes: list[dict] = []
+    seen: set[str] = set()
+    offset = 0
+    expected_total = None
+    # The plugin limits each page to 150 nodes. Machine consumers must not use the
+    # UI/model output cap; otherwise large JSON is silently truncated.
+    for _ in range(200):
+        text = _run(PLUGIN_CALL_SCRIPT, _transact=False, _max_output=None, save_after=False,
+                    request_json=json.dumps({"cmd": "read_graph", "blueprint": blueprint,
+                     "graph": graph, "limit": 150, "offset": offset}, ensure_ascii=False))
+        if text.lstrip().startswith("\u274c"):
+            return None
+        data = None
+        for line in reversed(text.splitlines()):
+            if line.strip().startswith("{"):
+                try:
+                    data = json.loads(line)
+                    break
+                except (ValueError, TypeError):
+                    continue
+        if not isinstance(data, dict) or data.get("ok") is False:
+            return None
+        page = data.get("nodes")
+        total = data.get("total_nodes")
+        if (not isinstance(page, list) or not isinstance(total, int) or total < 0
+                or (expected_total is not None and total != expected_total)):
+            return None
+        expected_total = total
+        for node in page:
+            if not isinstance(node, dict) or not isinstance(node.get("pins"), list):
+                return None
+            nid = str(node.get("id") or "").lower()
+            if not nid or nid in seen:
+                return None
+            seen.add(nid)
+            nodes.append(node)
+        nxt = data.get("next_offset")
+        if nxt is None:
+            return nodes if len(nodes) == total else None
+        if not page or nxt != offset + len(page) or nxt >= total:
+            return None
+        offset = nxt
+    return None
 
 
 def _event_matches(node: dict, op: dict) -> bool:
@@ -763,6 +797,8 @@ def protect_existing_links(ops: list[dict], nodes_loader) -> tuple[list[dict], l
     if not candidates:
         return ops, []
     nodes = nodes_loader()
+    if nodes is None:
+        raise ValueError("could not read the complete graph; existing connections cannot be verified")
     if not nodes:
         return ops, []
     by_id = {str(n.get("id", "")).lower(): n for n in nodes}
@@ -771,8 +807,31 @@ def protect_existing_links(ops: list[dict], nodes_loader) -> tuple[list[dict], l
     # Group the connects by the wired exec output they start from: one output may feed several new nodes.
     groups: dict[tuple[str, str], dict] = {}
     for index, node_part, pin_part, added in candidates:
-        node = by_id.get(node_part.lower()) if added is None else next(
-            (n for n in nodes if _event_matches(n, added)), None)
+        if added is None:
+            exact = by_id.get(node_part.lower())
+            matches = ([exact] if exact else [n for nid, n in by_id.items()
+                        if len(node_part) >= 4 and nid.startswith(node_part.lower())])
+            if len(matches) != 1:
+                raise ValueError(f"source node {node_part} not found or ambiguous; read the graph and use its exact id")
+            node = matches[0]
+        elif _norm(added.get("kind")) in ("enhancedinput", "enhancedinputaction", "inputaction"):
+            action = str(added.get("action") or "").split(".")[0].lower()
+            enhanced = [n for n in nodes if _norm(n.get("kind")) in ("enhancedinput", "enhancedinputaction", "inputaction")]
+            # Current bundled plugins do not serialize the InputAction asset path.
+            # If a potentially reused output is wired, never guess from its localized title.
+            # Connecting from an explicitly identified node ID remains supported.
+            ambiguous = [n for n in enhanced if not n.get("action") and _exec_out_links(n, pin_part)]
+            if ambiguous:
+                raise ValueError("an existing Enhanced Input output is wired and its action path cannot be verified; use ue_bp_graph_read and connect from the exact existing node ID")
+            matches = [n for n in enhanced if n.get("action") and str(n["action"]).split(".")[0].lower() == action]
+            if len(matches) > 1:
+                raise ValueError("more than one Enhanced Input node matched the action")
+            node = matches[0] if matches else None
+        else:
+            matches = [n for n in nodes if _event_matches(n, added)]
+            if len(matches) > 1:
+                raise ValueError("existing event identity is ambiguous; use its exact graph node ID")
+            node = matches[0] if matches else None
         if node is None:
             continue
         wired = _exec_out_links(node, pin_part)
@@ -781,6 +840,8 @@ def protect_existing_links(ops: list[dict], nodes_loader) -> tuple[list[dict], l
             wired = (wired[0], kept) if kept else None
         if not wired:
             continue
+        if len(wired[1]) != 1:
+            raise ValueError("existing execution output has multiple links; explicitly read its wiring before editing")
         key = (str(node.get("id")), _norm(pin_part))
         group = groups.setdefault(key, {"node": node, "node_part": node_part, "wired": wired, "indexes": []})
         group["indexes"].append(index)
@@ -1222,14 +1283,14 @@ def ue_bp_graph_edit(args: dict) -> str:
     if _flag(args, "keep_existing_links") is not False:
         try:
             ops, notes = protect_existing_links(ops, lambda: _graph_nodes(blueprint, graph))
-        except Exception:
-            notes = []  # protection is best effort: never block the edit itself
+        except Exception as exc:
+            return f"\u274c Blueprint graph edit was NOT STARTED: {exc}. Existing links were not changed."
     req = {
         "cmd": "edit_graph",
         "blueprint": blueprint,
         "graph": graph,
         "ops": ops,
-        "atomic": _flag(args, "atomic") is not False,
+        "atomic": bool(notes) or _flag(args, "atomic") is not False,
         "compile": _flag(args, "compile") is not False,
     }
     result = _plugin(req, save_after=True)

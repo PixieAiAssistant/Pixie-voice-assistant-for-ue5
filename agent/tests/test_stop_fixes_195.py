@@ -281,9 +281,11 @@ class KillAndUninstallTest(unittest.TestCase):
 
     def test_dashboard_stop_is_bounded_and_off_the_tk_thread(self):
         src = (AGENT / "app_shell.py").read_text(encoding="utf-8")
-        body = src[src.index("def _kill_agent_tree"):src.index("def _kill_all_pixie_agents")]
+        body = src[src.index("def _kill_agent_tree"):src.index("class Dashboard")]
         self.assertIn("timeout=10", body)
-        self.assertIn("os.kill", body)
+        self.assertIn("proc.kill()", body)
+        self.assertNotIn("os.kill(", body)
+        self.assertNotIn("def _kill_all_pixie_agents", src)
         stop = src[src.index("def _stop_agent"):src.index("def _poll_agent")]
         self.assertIn("threading.Thread(target=_kill_agent_tree", stop)
 

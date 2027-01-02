@@ -504,6 +504,59 @@ def _tune_meaning(name: str, values: dict) -> str:
     return ""
 
 
+def _rotator_is_installed(tools: Any, bp: str, graph: str) -> bool:
+    """A variable name by itself does not establish that the rotator template exists."""
+    loader = getattr(tools, "_graph_nodes", None)
+    if not callable(loader):
+        return False
+    try:
+        nodes = loader(bp, graph)
+    except Exception:
+        return False
+    if not nodes:
+        return False
+
+    def norm(s):
+        return "".join(c for c in str(s or "").lower() if c not in " _-")
+
+    def linked(src, dst, source_pin=None, target_pin=None):
+        target = str(dst.get("id", "")).lower()
+        for p in src.get("pins") or []:
+            if p.get("d") != "out" or (source_pin and norm(p.get("n")) != norm(source_pin)):
+                continue
+            for connection in p.get("to") or []:
+                nid, _, pin = str(connection).partition(".")
+                if nid.lower() == target and (not target_pin or norm(pin) == norm(target_pin)):
+                    return True
+        return False
+
+    def functions(name):
+        return [n for n in nodes if norm(str(n.get("function") or "").rsplit(".", 1)[-1]) == norm(name)]
+
+    ticks = [n for n in nodes if norm(n.get("event")) in ("tick", "receivetick")]
+    speeds = [n for n in nodes if norm(n.get("variable")) == "rotationspeed" and norm(n.get("kind")) == "variableget"]
+    muls, makers, rotates = (functions(f) for f in ("Multiply_DoubleDouble", "MakeRotator", "K2_AddActorLocalRotation"))
+    # The Tick may have been attached to a protective Sequence because the user
+    # already had logic. Traverse only Sequence nodes, not arbitrary event logic.
+    seqs = [n for n in nodes if norm(n.get("kind")) in ("executionsequence", "sequence")]
+    def reaches(tick, rotate):
+        queue, visited = [tick], set()
+        while queue:
+            n = queue.pop()
+            nid = n.get("id")
+            if nid in visited:
+                continue
+            visited.add(nid)
+            if linked(n, rotate, target_pin="execute"):
+                return True
+            queue.extend(seq for seq in seqs if linked(n, seq, target_pin="execute"))
+        return False
+    return any(linked(tick, mul, "DeltaSeconds", "A") and linked(speed, mul, target_pin="B")
+               and any(linked(mul, maker, "ReturnValue", axis) for axis in ("Yaw", "Pitch", "Roll"))
+               and linked(maker, rotate, "ReturnValue", "DeltaRotation") and reaches(tick, rotate)
+               for tick in ticks for speed in speeds for mul in muls for maker in makers for rotate in rotates)
+
+
 @licensing.requires_pro("UE Blueprint tools")
 def ue_bp_template(args: dict, tools: Any = None) -> str:
     """tools: the module with ue_bp_* functions (ue_blueprint_tools); injectable for tests."""
@@ -546,6 +599,9 @@ def ue_bp_template(args: dict, tools: Any = None) -> str:
     existing_comps = [str(c.get("name", "")) for c in info.get("components") or [] if isinstance(c, dict)]
 
     if plan.signature and plan.signature.lower() in existing_vars:
+        if name == "rotator" and not _rotator_is_installed(tools, bp, plan.graph):
+            return ("\u274c RotationSpeed already exists, but Pixie could not verify the rotator template's connected graph. "
+                    "This may be the user's own variable; nothing was changed. Inspect the graph before adding or editing rotation logic.")
         return _update_applied(name, bp, plan, clean_params, existing_vars, renamed, tools)
 
     ops = plan.ops

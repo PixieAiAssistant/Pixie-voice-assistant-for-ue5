@@ -170,22 +170,31 @@ class DeleteSessionTest(unittest.TestCase):
         self.assertEqual(self.jm.list(), [])
         self.assertIn("❌", self.jm.delete(job.id))
 
-    def test_delete_running_job_cancels_and_releases_locks(self):
+    def test_delete_running_job_hides_session_but_keeps_lock_until_worker_exits(self):
         gate = threading.Event()
-        job = self.jm.submit("claude", "busy", lambda j: (gate.wait(5), "x")[0:2], resources=["ue:editor"])
-        time.sleep(0.15)
-        self.assertEqual(job.state, "running")
-        self.assertTrue(self.jm.locks.held_by(job.owner))
-        self.assertIn("deleted", self.jm.delete(job.id))
-        self.assertIsNone(self.jm.get(job.id))
-        self.assertTrue(job.cancel_requested)
-        self.assertEqual(job.state, "cancelled")
-        self.assertFalse(self.jm.locks.held_by(job.owner), "the zone is free again")
+        job = self.jm.submit("claude", "busy", lambda j: (gate.wait(5), "x"), resources=["ue:editor"])
+        try:
+            self.assertEqual(job.state, "running")
+            self.assertTrue(self.jm.locks.held_by(job.owner))
+            self.assertIn("deleted", self.jm.delete(job.id))
+            self.assertIsNone(self.jm.get(job.id))
+            self.assertNotIn(job,self.jm.list())
+            self.assertTrue(job.cancel_requested)
+            # A network/tool call that was already started can still mutate
+            # the editor. Do not start a different task on that same resource.
+            self.assertTrue(self.jm.locks.held_by(job.owner))
+            self.assertTrue(self.jm.is_cancelled_owner(job.owner))
+            next_job=self.jm.submit("openrouter","next",lambda j:(True,"ok"),resources=["ue:editor"])
+            self.assertEqual(next_job.state,"queued")
+        finally:
+            gate.set()
+        self.jm.wait(next_job.id,5)
+        self.assertEqual(next_job.state,"done")
+        self.assertEqual(job.state,"cancelled")
+        self.assertFalse(self.jm.locks.held_by(job.owner))
         self.assertFalse(self.jm.is_active_owner(job.owner))
-        gate.set()
-        time.sleep(0.2)
-        self.assertFalse(any("busy" in text for text in self.jm.take_notes()),
-                         "a deleted session is never announced or noted")
+        self.assertFalse(any("busy" in text for text in self.jm.take_notes()))
+        self.assertFalse(any("busy" in text for text in self.jm.take_announcements()))
 
     def test_console_delete_and_clear_finished(self):
         ct.configure_console(config=lambda: {}, jobs=self.jm, context=lambda: {}, mcp=lambda: None)

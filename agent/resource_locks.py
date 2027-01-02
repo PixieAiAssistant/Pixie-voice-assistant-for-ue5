@@ -279,6 +279,13 @@ _BUILD_RE = re.compile(r"(unrealbuildtool|\bubt\b|build\.bat|runuat|msbuild|\bde
                        re.IGNORECASE)
 
 
+def split_asset_paths(paths) -> list[str]:
+    """The deletion tool accepts commas, semicolons and a list of path strings."""
+    if isinstance(paths, (tuple, list)):
+        paths = ",".join(str(p) for p in paths)
+    return [p.strip() for p in str(paths or "").replace(";", ",").split(",") if p.strip()]
+
+
 def tool_resources(name: str, args: dict | None) -> list[str]:
     """Resources a tool call WRITES to ([] = read-only or not tracked)."""
     args = dict(args or {})
@@ -311,6 +318,8 @@ def tool_resources(name: str, args: dict | None) -> list[str]:
         if target.startswith("/"):
             res.append(asset_key(target))
         return res
+    if name == "ue_delete_asset":
+        return list(dict.fromkeys(asset_key(p) for p in split_asset_paths(args.get("paths")))) or [EDITOR]
     if name in _ASSET_TOOLS:
         res = [asset_key(str(args.get(k))) for k in _ASSET_TOOLS[name] if str(args.get(k) or "").strip()]
         return res or [EDITOR]

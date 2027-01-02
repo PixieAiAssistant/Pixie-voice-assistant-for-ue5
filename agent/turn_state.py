@@ -42,7 +42,7 @@ READ_ONLY_TOOLS = frozenset({
     "ue_bp_describe", "ue_bp_graph_read", "ue_bp_find_nodes", "ue_material_read", "ue_material_find_nodes",
     "ue_api_lookup", "ue_library_search", "ue_library_load_snippet", "ue_library_reindex", "current_time",
     "gdd_search", "background_tasks", "ue_compile_blueprint", "focus_window", "see_screen", "read_screen_text",
-    "ue_output_log", "ue_project_files", "ue_viewport",
+    "ue_output_log", "ue_project_files", "ue_viewport", "local_asset_status",
     "memory_search", "memory_recent", "memory_recall", "memory_remember", "memory_forget",
 })
 # Steps on the screen: each one counts on what the one before it has done.
@@ -54,6 +54,11 @@ NOT_STARTED = ("⏸ NOT STARTED, nothing was changed: the step before it in this
 _NOT_A_FAILURE = re.compile(r"^\s*(?:⚠️|☑️)\s*DUPLICATE (SKIPPED|MERGED)")
 
 
+def is_ue_step(name: str) -> bool:
+    return name.startswith("ue_") or name in {"execute_unreal_python","unreal_mcp","generate_asset",
+                                             "generate_material","local_asset_status"}
+
+
 def _is_failure(result: str) -> bool:
     text = str(result or "").lstrip()
     # Notes from outside the dialog ([Note: …]) may come before the result itself.
@@ -61,7 +66,7 @@ def _is_failure(result: str) -> bool:
         text = text.split("\n", 1)[1].lstrip()
     if _NOT_A_FAILURE.match(text):
         return False
-    return text.startswith("❌") or text.startswith("⚠️")
+    return text.startswith(("❌","⚠️","⛔","⏸ NOT STARTED"))
 
 
 def _short(result: str, limit: int = 160) -> str:
@@ -181,8 +186,22 @@ class ReplyTracker:
         """After this result the later screen steps of the same batch must not run: they were planned for a screen that is
         not there (a message was not sent, but the browser was minimised and Notepad opened three times, 2.2.0)."""
         text = str(result or "").lstrip()
+        if is_ue_step(name) and (name not in READ_ONLY_TOOLS or name=="ue_compile_blueprint"):
+            return _is_failure(text)
         return name in SCREEN_STEPS and name != "window_control" and (
             text.startswith(("❌", "⛔")) or (text.startswith("⚠️") and "NOT PRESSED" in text) or "⚠️ PAUSED" in text)
+
+    def editor_context_blocker(self, name: str) -> str:
+        # A failed map switch remains a safety barrier across separate Live
+        # tool batches of the same request. Read-only inspection and retrying
+        # the failed switch are still permitted; a fresh user request resets it.
+        if not is_ue_step(name) or name in READ_ONLY_TOOLS:
+            return ""
+        with self._lock:
+            for step in ("ue_load_level","ue_create_level"):
+                if step!=name and step in self.failures:
+                    return step
+        return ""
 
     # ------------------------------------------------------------------ undo guard
     def undo_blocked(self, now: float | None = None) -> bool:

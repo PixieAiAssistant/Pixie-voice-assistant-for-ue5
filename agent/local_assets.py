@@ -1,5 +1,7 @@
 """Local generation and import through Pixie background jobs."""
 import json
+import hashlib
+from collections import deque
 import os
 from pathlib import Path
 import re
@@ -12,6 +14,110 @@ import licensing
 from job_manager import jobs, kill_tree
 from resource_locks import truthy
 import local_materials
+
+
+
+def _explicit_cancel(job):
+    reason=getattr(job,"cancel_reason",None)
+    return bool(job.cancel_requested and (not isinstance(reason,str) or reason in ("user","")))
+
+
+def _result_receipt(files):
+    """Fingerprint final files without loading an entire mesh into memory."""
+    result={}
+    for role,value in files.items():
+        path=Path(value)
+        if not path.is_file() or path.is_symlink() or not path.stat().st_size:
+            raise ValueError("Missing or empty generated output: "+path.name)
+        digest=hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda:stream.read(1024*1024),b""):
+                digest.update(chunk)
+        result[role]={"bytes":path.stat().st_size,"sha256":digest.hexdigest()}
+    return result
+
+
+def _result_valid(files,receipt):
+    try:
+        actual=_result_receipt(files)
+        return not receipt.is_file() or json.loads(receipt.read_text("utf8"))==actual
+    except (OSError,ValueError,TypeError):
+        return False
+
+
+def _recovery_prefix(folder,completed,final_label,files,receipt,*,v3,only):
+    """Truncate the journal at the earliest missing prerequisite, not all work."""
+    if final_label not in completed or _result_valid(files,receipt):
+        return completed
+    first=final_label
+    if only:
+        # Base color is an approved preview, not produced by Surface maps.
+        # If it is gone/changed, reconstruct the input and repeat approval.
+        try:
+            old=json.loads(receipt.read_text("utf8"))
+        except (OSError,ValueError):
+            old={}
+        try:
+            current=_result_receipt({"basecolor":files["basecolor"]})
+            base_ok=not old or old.get("basecolor")==current["basecolor"]
+        except (OSError,ValueError):
+            base_ok=False
+        if not base_ok:
+            first=completed[0]
+        elif not (folder/"surface/iid/T_Surface_Roughness.png").is_file():
+            first="Marigold IID"
+    elif v3:
+        # Geometry and per-view checkpoints survive normal export; if an
+        # input was also removed, resume from its own producer.
+        requires={
+            "TripoSG":["raw.npz"],
+            "Cleaning hidden shells":["raw-clean.glb"],
+            "Direct3D-V3 geometry":["master.glb"],
+            "Moderate geometry reduction":["moderate.npz"],
+            "Cleaning refined geometry":["high-clean.npz"],
+            "Selective mesh optimization":["low.npz","high.npz"],
+            "Visibility-weighted UV":["uv-input.npz"],
+            "Blender UV packing":["uv-packed.npz","uv-packed.json"],
+            "Validating packed UV":["UV.glb"],
+            "Reference alignment":["alignment.json"],
+            "Direct3D-V3 Albedo":["albedo/Atlas2K.png"],
+        }
+        if final_label=="PBR tile and normal bake":
+            requires.update({"FLUX surface":["surface/T_Surface_BaseColor.png","surface/reference.png"],
+                             "Marigold material maps":["surface/iid/T_Surface_Roughness.png","surface/iid/T_Surface_Metallic.png"]})
+        else:
+            requires.update({
+                "Canonical surface views":[f"views/{role}_{i}.png" for role in ("color","normal") for i in range(6)],
+                "Marigold material maps":[f"views/iid_{i}/T_Surface_{role}.png" for role in ("Roughness","Metallic") for i in range(6)],
+            })
+        for label in completed:
+            if label in requires and any(not (folder/name).is_file() or not (folder/name).stat().st_size
+                                         for name in requires[label]):
+                first=label
+                break
+    elif "UV and high-to-low normal bake" in completed:
+        # Legacy PBR stage overwrites its input GLB. Recreate it before use.
+        first="UV and high-to-low normal bake"
+    return completed[:completed.index(first if first in completed else final_label)]
+
+
+def _revision_material_policy(original,history):
+    """Use the latest explicit material correction, not the pre-review PBR flag."""
+    from v3_tile import _families, _normalize
+    policy=original
+    for change in history:
+        value=_normalize(change)
+        destination=re.split(r"\b(?:with|into|to|на)\b",value)[-1]
+        families=_families(destination) or _families(value)
+        # A description that names both old and new material is ambiguous;
+        # let the actual revised color/material estimate decide.
+        if len(families)==1 and "metal" not in families:
+            policy="dielectric"
+        elif families=={"metal"}:
+            policy="bare" if re.search(r"\b(?:bare|unpainted|polished|exposed|solid metal)\b",value) else "mixed"
+        elif families or re.search(r"\b(?:material|fabric|cloth|leather|glass|painted|matte)\b",value):
+            policy="mixed"
+    return policy
 
 
 def _write_checkpoint(path, data, check, *, attempts=6):
@@ -522,19 +628,21 @@ def submit(args):
         _prune_failed_cache(cache, (folder,source))
         try:
             if resume:
+                _safe_cache_tree(cache,folder)
                 state=_cache_state(folder)
                 if state and state.get("state")=="failed":
-                    _safe_cache_tree(cache,folder)
                     _cache_state(folder,"working")
             result=generate(job)
             return result
         except PreviewRejected as exc:
             removed=_discard_cache(cache,folder)
             return False, str(exc)+("" if removed else " Temporary files retained.")
-        except (ValueError,OSError) as exc:
-            if job.cancel_requested:
+        except (ValueError,OSError,subprocess.SubprocessError) as exc:
+            if _explicit_cancel(job):
                 return False, "Cancelled by user"
-            return False, str(exc)+(" Resume ID "+key if (folder/"completed.json").exists() else "")
+            prefix="Interrupted; progress retained. " if job.cancel_requested else ""
+            stage=job.progress[-1] if isinstance(getattr(job,"progress",None),(list,deque)) and job.progress else ""
+            return False, prefix+str(exc)+(f" ({stage})" if stage else "") + (" Resume ID "+key if (folder/"completed.json").exists() else "")
         finally:
             # Do not mark an imported/exported job disposable after a later
             # placement or bookkeeping failure. Preserve failed checkpoints.
@@ -542,7 +650,7 @@ def submit(args):
                 try:
                     state=_cache_state(folder)
                     if state and state.get("state")=="working":
-                        if job.cancel_requested and _discard_cache(cache,folder):
+                        if _explicit_cancel(job) and _discard_cache(cache,folder):
                             pass
                         else:
                             _cache_state(folder,"failed")
@@ -584,6 +692,22 @@ def submit(args):
             manifest.write_text(json.dumps(request), encoding="utf8")
             checkpoint.write_text("[]")
             _cache_state(folder,"working")
+        # A missing or changed final output cannot be reported as exported.
+        # Resume the first stage that can reconstruct that output; the
+        # material/geometry source checkpoints and preview approval remain.
+        receipt=folder/"result-files.json"
+        final_files=({role.lower():str(folder/"surface"/("T_Surface_"+role+".png"))
+                     for role in ("BaseColor","Roughness","Metallic")} if only else
+                     {"mesh":str(folder/"Static.glb")})
+        final_label=("Surface maps" if only else
+                     "PBR tile and normal bake" if "PBR tile and normal bake" in completed else
+                     "PBR atlas and normal bake" if v3 else "PBR atlas")
+        if resume:
+            recovered=_recovery_prefix(folder,completed,final_label,final_files,receipt,v3=bool(v3),only=only)
+            if recovered!=completed:
+                completed=recovered
+                _write_checkpoint(checkpoint,completed,check)
+                receipt.unlink(missing_ok=True)
         remaining=iter(completed.copy())
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str,[root/"pixie-deps",root/"meshSG/deps"])),
                    CUDA_MODULE_LOADING="LAZY",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1",HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
@@ -649,6 +773,8 @@ def submit(args):
                 # than imposing the original object's stale metallic policy.
                 if kind=="object":
                     revised_policy="mixed"
+                else:
+                    revised_policy=_revision_material_policy(policy,history)
 
         def execute_stage(label,script,params,attempt):
             env["PIXIE_PRESSURE_RETRY"]=str(attempt)
@@ -789,7 +915,7 @@ def submit(args):
             review(folder/"surface","texture")
         if only:
             stage("Marigold IID","marigold_worker.py",root,folder/"surface/reference.png",folder/"surface/iid")
-            stage("Surface maps","view_pipeline.py","surface",folder/"surface",policy)
+            stage("Surface maps","view_pipeline.py","surface",folder/"surface",revised_policy)
             files = {role.lower():str(color.with_name("T_Surface_"+role+".png"))
                      for role in ("BaseColor","Roughness","Metallic")}
             summary = "Tile with estimated roughness and uniform metallic, no normal map."
@@ -893,16 +1019,19 @@ def submit(args):
                     stage("TripoSG","flux_worker.py","--mesh",root/"meshSG")
                     color = folder/"reference.png"
                 stage("UV and high-to-low normal bake","prepare_static.py",source/("Static.glb" if reuse else "raw.npz"),
-                      color,output,"--height",str(height),"--metallic",str(int(metal)),
-                      "--roughness","0.35" if metal else "0.65")
+                      color,output,"--height",str(height),"--metallic",str(int(revised_policy=="bare")),
+                      "--roughness","0.35" if revised_policy=="bare" else "0.65")
                 use_game = not reuse
                 stage("Visibility","view_pipeline.py","render",views,output,"512" if profile=="eco" else "768","sg" if use_game else "reuse")
                 if use_game:
                     stage("GameAsset-Tex","gameasset_worker.py",root,folder/"cut.png",views)
                 stage("Marigold IID","view_pipeline.py","estimate",views,root)
-                stage("PBR atlas","view_pipeline.py","combine",views,output,policy)
+                stage("PBR atlas","view_pipeline.py","combine",views,output,revised_policy)
                 files = {"mesh":str(output)}
                 summary = "Estimated PBR, high-to-low normals. Geometry ID "+source.name
+        # Final output must exist and be readable, including on a resumed
+        # job. A receipt detects same-size corruption on the next resume.
+        _write_checkpoint(receipt,_result_receipt(files),check)
         if not importing:
             _cache_state(folder,"protected")
             return True, summary+" "+json.dumps(files)

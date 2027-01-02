@@ -57,6 +57,15 @@ class GddCacheTest(unittest.TestCase):
             self.assertEqual(split.call_count, 2)
 
 
+    def test_missing_selected_document_clears_previous_context(self):
+        path=self.tmp/"old.txt"
+        path.write_text("Old project health 100",encoding="utf8")
+        self.assertTrue(gdd.load([str(path)]))
+        self.assertEqual(gdd.load([str(self.tmp/"missing.txt")]),"")
+        self.assertEqual(gdd.prompt_block(),"")
+        self.assertIn("No GDD loaded",gdd.search("health"))
+
+
 class MemoryWiringTest(unittest.TestCase):
     @property
     def main_src(self) -> str:

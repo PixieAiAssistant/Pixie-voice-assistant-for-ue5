@@ -183,15 +183,32 @@
     return true;
   }
 
+  let counterRequest = 0;
+  let endedCode = "";
+  let redeemPending = false;
+  let redeemed = false;
+  const normalizedCode = () => codeInput.value.trim().toUpperCase();
+
+  function syncRedeemButton() {
+    $("redeemBtn").disabled = redeemPending || redeemed ||
+      Boolean(endedCode && endedCode === normalizedCode());
+  }
+
   async function refreshCounter(countView) {
-    const code = codeInput.value.trim().toUpperCase();
+    const code = normalizedCode();
+    const request = ++counterRequest;
     $("bar").hidden = true;
-    if (code.length < 3) { counter.textContent = ""; return; }
+    counter.textContent = "";
+    counter.style.color = "";
+    if (code.length < 3) return;
     const view = countView && takeView(code) ? "&view=1" : "";
     try {
       const resp = await fetch(`${LICENSE_API_BASE}/promo/status?code=${encodeURIComponent(code)}${view}`);
       if (!resp.ok) return;
       const d = await resp.json();
+      // A slow response for an old code cannot change a newly typed one.
+      if (request !== counterRequest || code !== normalizedCode()) return;
+      endedCode = "";
       if (d.available) {
         const n = (x) => x.toLocaleString("en-US");
         counter.textContent = `${n(d.remaining)} of ${n(d.total)} gifts left · ${d.days} days of Pro each`;
@@ -201,16 +218,29 @@
       } else if (d.reason === "ended") {
         counter.textContent = "The giveaway has ended: all gift subscriptions have been claimed. Thank you!";
         counter.style.color = "var(--amber)";
-        $("formArea").style.display = "none";
+        endedCode = code;
+        // Leave the code input and the rest of the form accessible. A user
+        // may have another promo code, and can correct a mistyped one.
       } else {
         counter.textContent = "Unknown promo code.";
         counter.style.color = "var(--amber)";
       }
+      syncRedeemButton();
     } catch (e) { /* counter is optional */ }
   }
 
   let counterTimer;
-  codeInput.addEventListener("input", () => { clearTimeout(counterTimer); counterTimer = setTimeout(() => refreshCounter(false), 500); });
+  codeInput.addEventListener("input", () => {
+    // Invalidate immediately, not 500 ms later when the debounce callback runs.
+    ++counterRequest;
+    endedCode = "";
+    counter.textContent = "";
+    counter.style.color = "";
+    $("bar").hidden = true;
+    syncRedeemButton();
+    clearTimeout(counterTimer);
+    counterTimer = setTimeout(() => refreshCounter(false), 500);
+  });
   refreshCounter(true);
 
   $("redeemBtn").addEventListener("click", async () => {
@@ -220,8 +250,9 @@
     if (!email.includes("@")) return setStatus("Please enter a valid email.", "var(--red)");
     if (!$("consent").checked) return setStatus("Please accept the Terms and Privacy Policy.", "var(--red)");
 
-    const btn = $("redeemBtn");
-    btn.disabled = true;
+    if (redeemPending || redeemed || endedCode === code) return;
+    redeemPending = true;
+    syncRedeemButton();
     setStatus("Sending…", "var(--dim)");
     try {
       const resp = await fetch(`${LICENSE_API_BASE}/promo/redeem`, {
@@ -231,6 +262,7 @@
       let data = {};
       try { data = await resp.json(); } catch (e) {}
       if (resp.ok) {
+        redeemed = true;
         $("formArea").style.display = "none";
         setStatus(`Done! Your key is on its way to ${email}. Check your inbox and the spam folder, then follow the three steps below.`, "var(--green)");
         refreshCounter();
@@ -250,7 +282,8 @@
     } catch (e) {
       setStatus("Network error, please try again later.", "var(--red)");
     } finally {
-      btn.disabled = false;
+      redeemPending = false;
+      syncRedeemButton();
     }
   });
 

@@ -30,6 +30,9 @@ LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/lates
 CHECK_TIMEOUT = 5.0
 
 _VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
+# Legacy stable tags sometimes had two components or a "Release v" prefix.
+# A dotted substring in an -rc/-dev tag is never a stable release.
+_STABLE_RELEASE_RE = re.compile(r"(?:Release\s+)?v?(\d+(?:\.\d+){1,2})", re.IGNORECASE)
 
 
 def parse_version(text: str) -> tuple[int, ...]:
@@ -90,13 +93,14 @@ def _web_latest_release(get_url: Callable[[str, float], str] | None = None) -> t
         final = str(getter(RELEASES_PAGE, CHECK_TIMEOUT) or "")
     except Exception:
         return "", ""
-    match = re.search(r"/releases/tag/([^/?#]+)", final)
-    if not match:
+    parsed = urllib.parse.urlparse(final)
+    prefix = f"/{GITHUB_REPO}/releases/tag/"
+    if parsed.scheme != "https" or parsed.netloc.lower() != "github.com" or not parsed.path.startswith(prefix):
         return "", ""
-    version = _VERSION_RE.search(match.group(1))
+    version = _STABLE_RELEASE_RE.fullmatch(urllib.parse.unquote(parsed.path[len(prefix):]))
     if not version:
         return "", ""
-    return version.group(0), final
+    return version.group(1), final
 
 
 def fetch_latest_release(fetch: Callable[[str, float], dict] | None = None,
@@ -111,12 +115,12 @@ def fetch_latest_release(fetch: Callable[[str, float], dict] | None = None,
         data = getter(LATEST_RELEASE_API, CHECK_TIMEOUT)
     except Exception:
         data = None
-    if isinstance(data, dict):
+    if isinstance(data, dict) and not data.get("draft") and not data.get("prerelease"):
         raw = str(data.get("tag_name") or data.get("name") or "")
-        match = _VERSION_RE.search(raw)
+        match = _STABLE_RELEASE_RE.fullmatch(raw.strip())
         if match:
             url = str(data.get("html_url") or "").strip() or RELEASES_PAGE
-            return match.group(0), url
+            return match.group(1), url
     if fetch is not None and web_fetch is None:
         return "", ""      # an injected API stub (tests): never touch the network
     return _web_latest_release(web_fetch)
@@ -296,6 +300,8 @@ def download_file(urls: list[str], dest, on_progress: Callable[[int, int], None]
                     done += len(block)
                     if on_progress:
                         on_progress(done, total)
+            if cancel is not None and cancel.is_set():
+                raise DownloadCancelled()
             if total and done != total:
                 raise OSError(f"incomplete download: {done} of {total} bytes")
             if done < MIN_INSTALLER_BYTES:
@@ -303,9 +309,9 @@ def download_file(urls: list[str], dest, on_progress: Callable[[int, int], None]
             with open(part, "rb") as check:
                 if check.read(2) != b"MZ":
                     raise OSError("the file is not a Windows program")
-            if dest.exists():
-                dest.unlink()
-            part.rename(dest)
+            if cancel is not None and cancel.is_set():
+                raise DownloadCancelled()
+            part.replace(dest)
             return dest
         except DownloadCancelled:
             _remove_quietly(part)
@@ -323,65 +329,225 @@ def _remove_quietly(path) -> None:
         pass
 
 
-def user_backup_dir():
+def _install_identity(base_dir) -> str:
+    """Canonical identity of an installation, independent of the working directory."""
+    import os
+    from pathlib import Path
+    return os.path.normcase(str(Path(base_dir).resolve()))
+
+
+def _install_key(base_dir) -> str:
+    import hashlib
+    return hashlib.sha256(_install_identity(base_dir).encode("utf-8")).hexdigest()
+
+
+def user_backup_dir(base_dir=None):
+    """The recovery root, or the isolated recovery directory for one installation."""
     import os
     from pathlib import Path
     root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    return Path(root) / "Pixie" / "update_backup"
+    target = Path(root) / "Pixie" / "update_backup"
+    return target if base_dir is None else target / _install_key(base_dir)
+
+
+def _download_root(base_dir):
+    return user_backup_dir().parent / "updates" / _install_key(base_dir)
+
+
+def update_download_path(base_dir):
+    """Concurrent installs/downloads never write to the same .part file."""
+    import uuid
+    return _download_root(base_dir) / uuid.uuid4().hex / INSTALLER_NAME
+
+
+def _prune_old_downloads(base_dir, now: float) -> None:
+    """Remove only our expired installer downloads for this installation."""
+    try:
+        root = _download_root(base_dir).resolve()
+        for folder in root.iterdir():
+            if not re.fullmatch(r"[a-f0-9]{32}", folder.name):
+                continue
+            if (folder.is_symlink() or not folder.is_dir() or folder.resolve() != folder
+                    or folder.resolve().parent != root or now - folder.stat().st_mtime < BACKUP_MAX_AGE_SEC):
+                continue
+            files = list(folder.iterdir())
+            if any(path.name not in (INSTALLER_NAME, INSTALLER_NAME + ".part")
+                   or path.is_symlink() or not path.is_file()
+                   or path.resolve().parent != folder.resolve()
+                   or now - path.stat().st_mtime < BACKUP_MAX_AGE_SEC for path in files):
+                continue
+            # No recursive deletion, and never touch other installations.
+            for path in files:
+                _remove_quietly(path)
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _remove_backup_files(source) -> None:
+    """Remove only our known files, not unrelated data or another install's backup."""
+    for name in (*USER_DATA_FILES, "backup.json"):
+        _remove_quietly(source / name)
+    try:
+        source.rmdir()
+    except OSError:
+        pass
 
 
 def backup_user_data(base_dir, backup_dir=None, from_version: str = "", to_version: str = "") -> list[str]:
-    """Copies the settings/licence files to the backup folder before an update; returns the names copied."""
-    import shutil
-    import time
-    from pathlib import Path
-    base = Path(base_dir)
-    target = Path(backup_dir) if backup_dir else user_backup_dir()
-    target.mkdir(parents=True, exist_ok=True)
-    copied = []
-    for name in USER_DATA_FILES:
-        src = base / name
-        if src.is_file():
-            shutil.copy2(src, target / name)
-            copied.append(name)
-    (target / "backup.json").write_text(json.dumps({
-        "created": time.time(), "from": from_version, "to": to_version,
-        "app_dir": str(base), "files": copied,
-    }), encoding="utf-8")
-    return copied
+    """Stage an intact, installation-bound snapshot before starting the installer.
 
-
-def restore_user_data(base_dir, backup_dir=None, now: float | None = None) -> list[str]:
-    """On start after an update: puts back any backed-up file that is missing, then drops the backup.
-
-    Existing files are never overwritten. A backup older than BACKUP_MAX_AGE_SEC is dropped unused
-    (an update that never ran; after a deliberate uninstall no stale key comes back). Returns the
-    names restored.
+    Never replace a recovery copy left behind by a failed restore. A caller
+    may retry after recovering it; a different installation has its own area.
     """
+    import os
     import shutil
+    import tempfile
     import time
+    import uuid
     from pathlib import Path
-    source = Path(backup_dir) if backup_dir else user_backup_dir()
+    base = Path(base_dir).resolve()
+    target = Path(backup_dir) if backup_dir is not None else user_backup_dir(base)
+    if (target / "backup.json").is_file():
+        restore_user_data(base, target)
+    if target.exists():
+        # Only an empty directory may be reused. Unknown or partially
+        # restored data must not be discarded to make a new update succeed.
+        try:
+            target.rmdir()
+        except OSError as exc:
+            raise OSError("Unresolved update recovery copy") from exc
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=target.name + ".pending-", dir=target.parent))
+    copied = []
+    try:
+        for name in USER_DATA_FILES:
+            src = base / name
+            if src.is_file():
+                shutil.copy2(src, stage / name)
+                copied.append(name)
+        (stage / "backup.json").write_text(json.dumps({
+            "created": time.time(), "from": from_version, "to": to_version,
+            "app_dir": _install_identity(base), "id": uuid.uuid4().hex, "files": copied,
+        }), encoding="utf-8")
+        # No pre-existing recovery directory can be overwritten: it may be
+        # needed after an interrupted update.
+        if target.exists():
+            raise OSError("Unresolved update recovery copy")
+        os.rename(stage, target)
+        return copied
+    finally:
+        if stage.exists():
+            _remove_backup_files(stage)
+
+
+def _restore_backup(base, source, now: float) -> list[str]:
+    import logging
+    import os
+    import shutil
+    import tempfile
+    from pathlib import Path
     meta_path = source / "backup.json"
     if not meta_path.is_file():
         return []
     restored = []
     try:
+        import math
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        age = (time.time() if now is None else now) - float(meta.get("created") or 0)
-        if 0 <= age <= BACKUP_MAX_AGE_SEC:
-            base = Path(base_dir)
-            for name in meta.get("files") or []:
-                if name not in USER_DATA_FILES:
-                    continue
-                src, dst = source / name, base / name
-                if src.is_file() and not dst.exists():
-                    shutil.copy2(src, dst)
+        if not isinstance(meta, dict):
+            return []
+        # This also migrates eligible legacy (pre-per-install) backups. A
+        # copied portable app must not silently adopt another install's keys.
+        app_dir = meta.get("app_dir")
+        files = meta.get("files")
+        created = float(meta.get("created"))
+        if (not isinstance(app_dir, str) or not app_dir or
+                _install_identity(app_dir) != _install_identity(base) or
+                not isinstance(files, list) or any(name not in USER_DATA_FILES for name in files) or
+                not math.isfinite(created)):
+            return []
+        age = now - created
+        if age < 0:
+            return []
+        if age > BACKUP_MAX_AGE_SEC and not meta.get("restore_failed"):
+            # Expired snapshots never used for recovery can be removed only
+            # by their owner. A failed restore is still a recovery copy.
+            _remove_backup_files(source)
+            return []
+        failed = False
+        for name in files:
+            src, dst = source / name, base / name
+            if dst.exists():
+                continue
+            if not src.is_file():
+                failed = True
+                continue
+            temporary = None
+            try:
+                # A failed copy cannot leave a partial destination mistaken
+                # for a complete config on the next launch.
+                fd, tempname = tempfile.mkstemp(prefix=name + ".restore-", dir=base)
+                os.close(fd)
+                temporary = Path(tempname)
+                shutil.copy2(src, temporary)
+                # Publish completed bytes atomically without replacing a
+                # concurrently created destination. Windows rename refuses
+                # existing destinations (and supports portable FAT drives).
+                try:
+                    if os.name == "nt":
+                        os.rename(temporary, dst)
+                    else:
+                        os.link(temporary, dst)
                     restored.append(name)
-    except Exception:
-        pass
-    shutil.rmtree(source, ignore_errors=True)
+                except FileExistsError:
+                    pass
+            except OSError:
+                failed = True
+                logging.getLogger(__name__).warning("Update recovery copy retained after restore failure.")
+            finally:
+                if temporary is not None:
+                    _remove_quietly(temporary)
+        if failed:
+            # Retain this copy past the ordinary expiry: missing user data is
+            # more important than stale cache cleanup after a failed restore.
+            meta["restore_failed"] = True
+            fd, marker = tempfile.mkstemp(prefix="backup.json.", suffix=".tmp", dir=source)
+            os.close(fd)
+            marker_path = Path(marker)
+            try:
+                marker_path.write_text(json.dumps(meta), encoding="utf-8")
+                marker_path.replace(meta_path)
+            finally:
+                _remove_quietly(marker_path)
+        else:
+            _remove_backup_files(source)
+    except (OSError, ValueError, TypeError, KeyError):
+        logging.getLogger(__name__).warning("Update recovery copy retained: unreadable or invalid metadata.")
     return restored
+
+
+def restore_user_data(base_dir, backup_dir=None, now: float | None = None) -> list[str]:
+    """Restore missing files for this installation only; preserve failed copies.
+
+    Older single-directory snapshots are accepted only if their recorded
+    app_dir matches the current directory. Existing files are never overwritten.
+    """
+    import time
+    from pathlib import Path
+    base = Path(base_dir).resolve()
+    current_time = time.time() if now is None else now
+    if backup_dir is not None:
+        return _restore_backup(base, Path(backup_dir), current_time)
+    _prune_old_downloads(base, current_time)
+    # Prefer the newer isolated backup; a legacy global copy can remain after
+    # upgrading Pixie itself. Never remove the global root recursively.
+    source = user_backup_dir(base)
+    if (source / "backup.json").is_file():
+        return _restore_backup(base, source, current_time)
+    return _restore_backup(base, user_backup_dir(), current_time)
 
 
 def installer_command(installer, app_dir) -> list[str]:

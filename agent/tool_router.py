@@ -18,6 +18,7 @@ import asyncio
 import contextvars
 import inspect
 import json
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
@@ -175,13 +176,19 @@ class ToolRouter:
                     self.locks.hold(transient, resources, "Pixie")
                 return conflict
         # A background task: it may extend its own zone to anything nobody else holds.
-        return self.locks.acquire(owner, resources) if resources else None
+        with self.locks.mutex:
+            conflict = self.locks.acquire(owner, resources) if resources else None
+            if conflict is None and transient and resources:
+                # The provider may stop waiting before this thread exits.
+                # A child hold outlives the provider's own resource lock.
+                self.locks.hold(transient,resources,"Finishing "+name)
+            return conflict
 
     def blocked_text(self, owner: str, name: str, conflict: Conflict) -> str:
         holder = conflict.owner
         if owner == PIXIE:
             title = conflict.label
-            task = holder.split(":", 1)[-1]
+            task = holder.split(":")[1].split("@", 1)[0] if ":" in holder else holder
             who = _AGENT_LABELS.get(holder.split(":", 1)[0], "a background task")
             return (f"⛔ BLOCKED, nothing was changed: {who} is working on {resource_locks._pretty(conflict.held)} right now "
                     f"(background task #{task} \"{title}\"). Tell the user in ONE short sentence that {who} is working "
@@ -224,14 +231,18 @@ class ToolRouter:
                     "claude_delegate.")
         if self._owner_gone(owner):
             return f"❌ Refused: background task {owner} has already finished; this late call was not run."
+        if self._owner_cancelled(owner):
+            return f"❌ Refused: background task {owner} was cancelled; this call was not run."
         dup = self._duplicate(owner, name, args)
         if dup is not None:
             return dup
-        key = self._key(owner, name, args) if (name in DEDUP_TOOLS or name in INFLIGHT_ONLY_TOOLS) else None
+        key = self._key(owner, name, args) if (name in DEDUP_TOOLS or name in INFLIGHT_ONLY_TOOLS or owner != PIXIE or self._state_changed(name, args)) else None
         running = self._inflight.get(key) if key else None
         if running is not None:
             # The Live model re-sent a call that is still running (typical after a reconnect): wait for it.
             previous = await asyncio.shield(running)
+            if str(previous).lstrip().startswith(("❌", "⛔", "Error:")):
+                return "❌ DUPLICATE FAILED: identical tool was not run twice. Original failure: " + str(previous)[:300]
             return ("⚠️ DUPLICATE MERGED: this exact call was already running and was not started twice (nothing extra "
                     "was changed). Do not repeat the action or the answer; if you already said the result, say nothing "
                     "now. The single run's result: " + str(previous)[:300])
@@ -258,9 +269,10 @@ class ToolRouter:
 
         resources = resource_locks.tool_resources(name, args)
         transient = None
-        if owner == PIXIE and resources:
+        if resources and (owner == PIXIE or handler.mode=="thread"):
             self._seq += 1
-            transient = f"{PIXIE_BUSY}:{self._seq}"
+            transient = (f"{PIXIE_BUSY}:{self._seq}" if owner == PIXIE
+                         else f"{owner}:call:{self._seq}")
         conflict = self._conflict(owner, name, args, resources, transient)
         if conflict is not None:
             text = self.blocked_text(owner, name, conflict)
@@ -278,7 +290,7 @@ class ToolRouter:
             title = entry.title if entry is not None else None
         elif owner != PIXIE and resources:
             label = _AGENT_LABELS.get(owner.split(":", 1)[0], "Background")
-            title = f"{label} task #{owner.split(':', 1)[-1]}: {name}"
+            title = f"{label} task #{owner.split(':', 1)[-1].split('@', 1)[0]}: {name}"
         token = self.undo_title.set(title) if self.undo_title is not None else None
         owner_token = current_owner.set(owner)
         cancel_token = current_cancel.set(
@@ -322,7 +334,7 @@ class ToolRouter:
             if self.jobs is not None:
                 notes += self.jobs.take_notes()
             if notes:
-                result = "\n".join(notes) + "\n" + result
+                result = result + "\n" + "\n".join(notes)
         return result
 
     async def _call(self, handler: _Handler, args: dict, release: str | None = None) -> Any:
@@ -332,13 +344,25 @@ class ToolRouter:
             value = handler.fn(args)
             return await value if isinstance(value, Awaitable) else value
 
+        abandoned=threading.Event()
         def work():
             try:
+                cancel=current_cancel.get()
+                if abandoned.is_set() or (cancel is not None and cancel()):
+                    return "❌ Cancelled before tool execution."
                 return handler.fn(args)
             finally:
                 if release:
                     self._release_transient(release)
-        return await asyncio.to_thread(work)
+        task=asyncio.create_task(asyncio.to_thread(work))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # The executor cannot interrupt a running call. If queued, skip
+            # its handler; in both cases its finally releases the child hold.
+            abandoned.set()
+            task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+            raise
 
     def call_from_thread(self, loop: asyncio.AbstractEventLoop, name: str, args: dict, owner: str,
                          timeout: float = 900.0) -> str:
@@ -347,5 +371,7 @@ class ToolRouter:
         try:
             return future.result(timeout)
         except TimeoutError:
-            future.cancel()
-            return f"❌ {name}: no reply from Unreal within {int(timeout)} s."
+            # The caller timed out, not necessarily the actual tool. Retain
+            # its in-flight identity and lock until it completes so a retry
+            # merges instead of performing the same edit a second time.
+            return f"❌ {name}: no reply from Unreal within {int(timeout)} s. The operation may still be running; do not repeat it blindly."

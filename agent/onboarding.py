@@ -26,6 +26,9 @@ Nothing requires the user to edit files by hand.
 from __future__ import annotations
 
 import shutil
+import hashlib
+import tempfile
+import os
 import threading
 import tkinter
 import webbrowser
@@ -36,7 +39,7 @@ import customtkinter as ctk
 
 import licensing
 import ui_theme as theme
-from config_loader import BASE_DIR, LIVE_MODELS, load_config, resolve_live_model, save_config
+from config_loader import BASE_DIR, LIVE_MODELS, load_config, resolve_live_model, config_transaction, update_config_checked
 from presets import (
     AI_PROVIDERS,
     DEFAULT_PERSONALITY,
@@ -149,13 +152,62 @@ def _project_options(lang: str) -> dict[str, str]:
     return {project_label(key, lang): key for key in PROJECT_TYPES}
 
 
-def _gdd_display(path: str, lang: str) -> str:
+def _gdd_display(path: str, lang: str, name: str = "") -> str:
     # The settings start with "./gdd.pdf" whether there is such a file or not: a new user was told it was attached.
-    return _loc("gdd_attached", lang, name=Path(path).name) if _gdd_exists(path) else _loc("gdd_none", lang)
+    return _loc("gdd_attached", lang, name=name or Path(path).name) if _gdd_exists(path) else _loc("gdd_none", lang)
 
 
 def _gdd_exists(path: str) -> bool:
     return bool(path) and (BASE_DIR / path).is_file()
+
+
+def _save_settings_delta(delta):
+    """Commit a selected GDD and the settings pointer together.
+
+    Selection itself does not change the active document. A content-addressed
+    copied source is never used until config.json was written successfully.
+    """
+    delta=dict(delta)
+    created=None
+    scratch=None
+    try:
+        with config_transaction():
+            selected=delta.get("gdd_path")
+            if selected and Path(selected).is_absolute():
+                source=Path(selected)
+                suffix=source.suffix.lower()
+                if suffix not in (".pdf",".txt",".md"):
+                    raise OSError("Unsupported document format")
+                fd,tmp=tempfile.mkstemp(prefix=".gdd-stage-",suffix=suffix,dir=BASE_DIR)
+                scratch=Path(tmp)
+                with os.fdopen(fd,"wb") as target,source.open("rb") as src:
+                    shutil.copyfileobj(src,target)
+                with scratch.open("rb") as f:
+                    digest=hashlib.file_digest(f,"sha256").hexdigest()
+                dest=BASE_DIR/f"gdd.{digest}{suffix}"
+                if dest.exists():
+                    with dest.open("rb") as f:
+                        existing=hashlib.file_digest(f,"sha256").hexdigest()
+                    if existing!=digest:
+                        raise OSError("Existing GDD copy has different content")
+                else:
+                    scratch.replace(dest)
+                    created=dest
+                delta["gdd_path"]="./"+dest.name
+                delta["gdd_display_name"]=source.name
+            saved,data=update_config_checked(**delta)
+            if not saved and created is not None:
+                created.unlink(missing_ok=True)
+            return saved,data
+    except (OSError,ValueError):
+        if created is not None:
+            try: created.unlink(missing_ok=True)
+            except OSError: pass
+        return False,load_config()
+    finally:
+        if scratch is not None:
+            try: scratch.unlink(missing_ok=True)
+            except OSError: pass
 
 
 def _gdd_filetypes(lang: str):
@@ -371,7 +423,7 @@ class UnrealSetupStep(_StepFrame):
         theme.button(gdd_row, _loc("gdd_upload_btn", lang), "secondary", icon_name="document", width=90,
                      command=self._browse_gdd).pack(side="right", padx=(12, 0))
         self.gdd_label = theme.autowrap(ctk.CTkLabel(
-            gdd_row, text=_gdd_display(data.get("gdd_path", ""), lang), font=theme.FONT_BODY,
+            gdd_row, text=_gdd_display(data.get("gdd_path", ""), lang,data.get("gdd_display_name","")), font=theme.FONT_BODY,
             text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
         ), pad=170, minimum=80)
         self.gdd_label.pack(side="left", fill="x", expand=True)
@@ -391,6 +443,7 @@ class UnrealSetupStep(_StepFrame):
     def _browse_folder(self):
         folder = filedialog.askdirectory(title=_loc("select_ue_folder", self._lang))
         if folder:
+            self._project_selected_explicit=True
             self.path_entry.delete(0, "end")
             self.path_entry.insert(0, folder)
 
@@ -402,10 +455,10 @@ class UnrealSetupStep(_StepFrame):
         if not file_path:
             return
         try:
-            dest_name = "gdd" + Path(file_path).suffix.lower()
-            dest_path = BASE_DIR / dest_name
-            shutil.copy(file_path, dest_path)
-            self._gdd_path_value = f"./{dest_name}"
+            selected=Path(file_path).resolve(strict=True)
+            if not selected.is_file() or selected.suffix.lower() not in (".pdf",".txt",".md"):
+                raise OSError("Unsupported document format")
+            self._gdd_path_value = str(selected)
             # EXPLICIT confirmation: green color + check mark + a temporary
             # "Document attached successfully" banner under the field.
             self.gdd_label.configure(
@@ -439,7 +492,10 @@ class UnrealSetupStep(_StepFrame):
         self.after(3500, _remove)
 
     def save(self, data: dict) -> None:
-        data["ue_project_path"] = self.path_entry.get().strip()
+        chosen=self.path_entry.get().strip()
+        if chosen!=data.get("ue_project_path") or getattr(self,"_project_selected_explicit",False) is True:
+            data["ue_project_manual"]=bool(chosen)
+        data["ue_project_path"]=chosen
         data["gdd_path"] = self._gdd_path_value
 
 
@@ -466,7 +522,7 @@ class SummaryStep(_StepFrame):
             (_loc("personality_row", lang), _personality_name(data.get("personality", DEFAULT_PERSONALITY), lang)),
             (_loc("project_row", lang), project_label(data.get("project_type", DEFAULT_PROJECT_TYPE), lang)),
             (_loc("ue_path_row", lang), data.get("ue_project_path") or _loc("not_set", lang)),
-            (_loc("gdd_path_row", lang), Path(data["gdd_path"]).name if _gdd_exists(data.get("gdd_path", "")) else _loc("not_attached", lang)),
+            (_loc("gdd_path_row", lang), (data.get("gdd_display_name") or Path(data["gdd_path"]).name) if _gdd_exists(data.get("gdd_path", "")) else _loc("not_attached", lang)),
         ]
         for i, (label, value) in enumerate(rows):
             if i:
@@ -489,6 +545,7 @@ class OnboardingWizard(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.data = load_config()
+        self._initial_data=dict(self.data)
         self.title(_loc("wizard_title", _lang_of(self.data)))
         self.minsize(theme.APP_MIN_W, theme.APP_MIN_H)
         self.resizable(True, True)
@@ -617,10 +674,23 @@ class OnboardingWizard(ctk.CTk):
         else:
             self._finish()
 
+    def _persist(self):
+        baseline=getattr(self,"_initial_data",{})
+        delta={k:v for k,v in self.data.items() if baseline.get(k)!=v and k!="license_key"}
+        if "ue_project_path" in delta or "ue_project_manual" in delta:
+            delta["ue_project_path"]=self.data.get("ue_project_path","")
+            delta["ue_project_manual"]=bool(self.data.get("ue_project_manual"))
+        saved,data=_save_settings_delta(delta)
+        if not saved:
+            self.error_label.configure(text=_loc("settings_save_failed",_lang_of(self.data)))
+            return False
+        self.data=data
+        return True
+
     def _finish(self):
         self.data["onboarding_complete"] = True
-        save_config(self.data)
-        self.destroy()
+        if self._persist():
+            self.destroy()
 
     def _on_close(self):
         # If the user closed the window with the X before finishing the first run,
@@ -629,8 +699,8 @@ class OnboardingWizard(ctk.CTk):
         # would be left with an incomplete config.json and no way to finish setting it up).
         if self.current_step:
             self.current_step.save(self.data)
-        save_config(self.data)
-        self.destroy()
+        if self._persist():
+            self.destroy()
 
 
 # ---------------------------------------------------------------------------
@@ -718,12 +788,12 @@ class QuickSettingsPage(ctk.CTkFrame):
         # is shown and removed in close(); Esc is routed here by the host window.
         top = self.winfo_toplevel()
         self._ctrl_bind = (top, top.bind("<Control-KeyPress>", self._on_ctrl_key, "+"))
-        self.after(300, self._remember_initial)
+        self._remember_initial()
 
     # The config keys this page shows: the host keeps the built page between visits (building ~240 widgets is
     # the slow part of opening it) and reuses it while none of these changed.
     SHOWN_KEYS = ("language", "theme", "ai_provider", "live_model", "gemini_api_key", "assistant_name", "voice_name",
-                  "personality", "project_type", "ue_project_path", "gdd_path", "audio_input_device",
+                  "personality", "project_type", "ue_project_path", "ue_project_manual", "gdd_path", "gdd_display_name", "audio_input_device",
                   "audio_output_device", "mic_mode", "ptt_hotkey", "license_key")
 
     def shown_values(self, data: dict | None = None) -> tuple:
@@ -744,6 +814,8 @@ class QuickSettingsPage(ctk.CTkFrame):
         self.data = dict(data)
         self.saved = False
         self.reopen = False
+        self._project_selected_explicit=False
+        self._gdd_path_value=self.data.get("gdd_path","")
         self._license_tried = ""
         # The running Pixie may have changed keys this page does not show (volume, panel position): compared with the
         # old snapshot they looked like unsaved edits, and "Back" asked to save changes nobody had made.
@@ -1016,6 +1088,7 @@ class QuickSettingsPage(ctk.CTkFrame):
     def _browse_folder(self):
         folder = filedialog.askdirectory(title=self._t("select_ue_folder"))
         if folder:
+            self._project_selected_explicit=True
             self.path_entry.delete(0, "end")
             self.path_entry.insert(0, folder)
 
@@ -1025,7 +1098,7 @@ class QuickSettingsPage(ctk.CTkFrame):
         theme.button(row, self._t("gdd_upload_btn"), "secondary", icon_name="document", width=90,
                      command=self._browse_gdd).pack(side="right", padx=(12, 0))
         self.gdd_label = theme.autowrap(ctk.CTkLabel(
-            row, text=_gdd_display(self._gdd_path_value, self._lang), font=theme.FONT_BODY,
+            row, text=_gdd_display(self._gdd_path_value, self._lang,self.data.get("gdd_display_name","")), font=theme.FONT_BODY,
             text_color=theme.COLOR_TEXT_DIM, justify="left", anchor="w",
         ), pad=170, minimum=80)
         self.gdd_label.pack(side="left", fill="x", expand=True)
@@ -1038,10 +1111,10 @@ class QuickSettingsPage(ctk.CTkFrame):
         if not file_path:
             return
         try:
-            dest_name = "gdd" + Path(file_path).suffix.lower()
-            dest_path = BASE_DIR / dest_name
-            shutil.copy(file_path, dest_path)
-            self._gdd_path_value = f"./{dest_name}"
+            selected=Path(file_path).resolve(strict=True)
+            if not selected.is_file() or selected.suffix.lower() not in (".pdf",".txt",".md"):
+                raise OSError("Unsupported document format")
+            self._gdd_path_value = str(selected)
             self.gdd_label.configure(
                 text=_gdd_display(self._gdd_path_value, self._lang), text_color=theme.COLOR_SUCCESS,
             )
@@ -1299,7 +1372,7 @@ class QuickSettingsPage(ctk.CTkFrame):
         self.data["personality"] = self._personality_label_to_key.get(self.personality_var.get(), DEFAULT_PERSONALITY)
         self.data["project_type"] = self._project_label_to_key.get(self.project_var.get(), DEFAULT_PROJECT_TYPE)
         chosen=self.path_entry.get().strip()
-        if chosen!=self.data.get("ue_project_path"):
+        if chosen!=self.data.get("ue_project_path") or getattr(self,"_project_selected_explicit",False) is True:
             self.data["ue_project_manual"]=bool(chosen)
         self.data["ue_project_path"] = chosen
         self.data["gdd_path"] = self._gdd_path_value
@@ -1324,14 +1397,25 @@ class QuickSettingsPage(ctk.CTkFrame):
             self._scroll.scroll_to_top()          # the licence card shows what happens
             self._on_activate_license()
             return
+        baseline=getattr(self,"_initial_snapshot",None)
+        if not isinstance(baseline,dict):
+            baseline=dict(self.data)
         data = self._collect()
-        # Only this page's settings go on top of the file as it is NOW: Pixie may be running and writing her own keys
-        # (volume, panel position, hotkeys) while the page is open.
-        fresh = load_config()
-        fresh.update({key: data[key] for key in (*self.SHOWN_KEYS, "live_model_user_set", "onboarding_complete")
-                      if key in data and key != "license_key"})
-        data = self.data = fresh
-        save_config(data)
+        keys=(*self.SHOWN_KEYS,"live_model_user_set","onboarding_complete")
+        delta={key:data[key] for key in keys
+               if key in data and key!="license_key" and baseline.get(key)!=data[key]}
+        # A manual path and its selection flag must be applied as one pair.
+        if "ue_project_path" in delta or "ue_project_manual" in delta:
+            delta["ue_project_path"]=data["ue_project_path"]
+            delta["ue_project_manual"]=bool(data.get("ue_project_manual"))
+        saved,fresh=_save_settings_delta(delta)
+        if not saved:
+            self.saved=False
+            self.status_label.configure(text=self._t("settings_save_failed"),text_color=theme.COLOR_DANGER)
+            return
+        data=self.data=fresh
+        self._gdd_path_value=data.get("gdd_path","")
+        self._project_selected_explicit=False
         self.saved = True
         self.reopen = data["language"] != self._lang
         self._built_from = dict(data)

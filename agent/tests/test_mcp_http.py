@@ -109,6 +109,24 @@ class McpServerTest(unittest.TestCase):
         _, res = post(self.srv.port, {"id": 8, "method": "ping"}, token=self.token)
         self.assertEqual(res["error"]["code"], -32600)
 
+    def test_malformed_params_return_json_rpc_errors_not_dropped_connections(self):
+        for params in ("bad",42,["bad"]):
+            with self.subTest(params=params):
+                st,res=post(self.srv.port,{"jsonrpc":"2.0","id":9,"method":"tools/call","params":params},token=self.token)
+                self.assertEqual(st,200)
+                self.assertEqual(res["error"]["code"],-32602)
+        for arguments in ("bad",[],42):
+            st,res=post(self.srv.port,{"jsonrpc":"2.0","id":10,"method":"tools/call",
+                "params":{"name":"ue_spawn_actor","arguments":arguments}},token=self.token)
+            self.assertEqual(st,200)
+            self.assertEqual(res["error"]["code"],-32602)
+        self.assertEqual(self.calls,[])
+
+    def test_bad_origin_and_non_ascii_token_do_not_crash_handler(self):
+        ping={"jsonrpc":"2.0","id":1,"method":"ping"}
+        self.assertEqual(post(self.srv.port,ping,token="é")[0],401)
+        self.assertEqual(post(self.srv.port,ping,token=self.token,origin="http://[bad")[0],403)
+
     def test_batch(self):
         st, res = post(self.srv.port, [{"jsonrpc": "2.0", "id": 1, "method": "ping"},
                                        {"jsonrpc": "2.0", "method": "notifications/initialized"},

@@ -226,7 +226,8 @@ class ProtectLinksTest(unittest.TestCase):
 
     def test_graph_unreadable(self):
         ops = [{"op": "connect", "from": "N1.then", "to": "X.execute"}]
-        self.assertEqual(bpt.protect_existing_links(ops, lambda: None), (ops, []))
+        with self.assertRaises(ValueError):
+            bpt.protect_existing_links(ops, lambda: None)
 
 
 if __name__ == "__main__":

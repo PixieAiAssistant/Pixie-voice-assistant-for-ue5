@@ -203,7 +203,7 @@ def primary_ready(root, profile):
         critical=("runtime/python.exe","runtime/python313.zip","runtime/python313._pth",
                   "runtime/Lib/site-packages/torch/__init__.py","sd/sd-cli.exe",
                   "meshSG/weights/vae/config.json")
-        return all((root/f).is_file() for f in critical) and all(
+        return v3_install.embedded_python_ready(root/'runtime',v3_install.PRIMARY_PATHS) and all((root/f).is_file() for f in critical) and all(
             spec["versions"].get(k)==MANIFEST[k] and all(file_path(root,k,f).is_file() and
                 file_path(root,k,f).stat().st_size==value[0] for f,value in MANIFEST[k]["files"].items())
             for k in plan(profile) if k not in v3_install.COMPONENTS and k!="TripoSG-code")
@@ -371,7 +371,7 @@ def models_ready(root):
         spec = json.loads((root/"installed.json").read_text())
         if profile != spec["profile"] or profile not in PROFILES:
             return False
-        return (root/"runtime/python.exe").is_file() and (root/"sd/sd-cli.exe").is_file() and v3_install.ready(root) and all(
+        return primary_ready(root,profile) and v3_install.ready(root) and all(
             MANIFEST[k]==spec["versions"][k] and all(file_path(root,k,f).stat().st_size==v[0]
                 for f,v in MANIFEST[k]["files"].items()) for k in plan(profile))
     except (OSError,ValueError,TypeError,KeyError):

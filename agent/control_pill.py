@@ -243,8 +243,10 @@ class Pill:
             if getattr(self,"ticks",0)%3 == 0:
                 import asset_preview
                 asset_preview.tick(self,_LANG)
-                pill_files.follow(self,_LANG.startswith("ru"))
+                pill_files.follow(self,_LANG)
                 pill_files.progress(self,_LANG)
+            else:
+                pill_files.follow_strip(self)
             for _request in self._brain_requests():
                 self.toggle_console()
             self.ticks = getattr(self, "ticks", 0) + 1
@@ -547,7 +549,7 @@ class Pill:
             if what == "mic":
                 audio_control.toggle_mic()
             elif what == "clip":
-                pill_files.picker(self, _LANG.startswith("ru"))
+                pill_files.picker(self, _LANG)
             elif what == "brain":
                 self.toggle_console()
             elif what == "keys":
@@ -810,7 +812,12 @@ class Island:
             img = self._render(content, now)
             self.photo = ImageTk.PhotoImage(img, master=self.win)
             self.label.configure(image=self.photo)
-        self._position()
+        if not self._position():
+            if self.shown:
+                self.win.withdraw()
+                self.shown = False
+                self.fade = 0.0
+            return
         if not self.shown:
             user32 = ctypes.windll.user32
             previous = user32.GetForegroundWindow()
@@ -839,21 +846,12 @@ class Island:
             logger.debug("island NOACTIVATE: %s", exc)
 
     def _position(self):
-        root = self.pill.root
-        px, py = root.winfo_x(), root.winfo_y()
-        px += self.pill.w - self.size[0]
-        w, h = self.size
-        gap = int(8 * self.scale)
-        screen_h = root.winfo_screenheight()
-        # Panel at the bottom of the screen: island above it; at the top: below it. The chat window opens on the
-        # same side, right next to the panel: then the island stacks beyond the chat so the two never overlap.
-        chat = self.pill.chat
-        step = chat.occupied() if chat is not None else 0
-        if py + self.pill.h / 2 > screen_h / 2:
-            y = py - h - gap - step
-        else:
-            y = py + self.pill.h + gap + step
-        self.win.geometry(f"{w}x{h}+{px}+{max(0, y)}")
+        box=pill_files.layout(self.pill,island_size=self.size).get("island")
+        if box is None:
+            return False
+        x,y,w,h=box
+        self.win.geometry(f"{w}x{h}+{x}+{y}")
+        return True
 
     # ---------------------------------------------------------------- drawing
     def _render(self, content, now) -> Image.Image:

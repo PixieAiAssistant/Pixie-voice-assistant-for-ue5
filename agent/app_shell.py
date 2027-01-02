@@ -9,7 +9,6 @@ corners; the light/dark theme switches on the fly.
 from __future__ import annotations
 
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -75,73 +74,43 @@ def _agent_command() -> list[str]:
 
 # Settings the running Pixie takes only when she starts.
 AGENT_START_KEYS = ("language", "live_model", "gemini_api_key", "assistant_name", "voice_name", "personality",
-                    "project_type", "ue_project_path", "gdd_path", "audio_input_device", "audio_output_device")
+                    "project_type", "ue_project_path", "ue_project_manual", "gdd_path", "audio_input_device", "audio_output_device")
 
 
-def _kill_agent_tree(pid: int) -> bool:
-    """Forcefully terminates the agent process together with the helpers it runs (second-brain CLIs, commands).
+def _kill_agent_tree(proc: subprocess.Popen) -> bool:
+    """Stop only the child process launched by this dashboard and its helpers.
 
-    NOT `taskkill /T`: the programs Pixie opened for the user (Unreal Editor, Notepad…) are children of her process
-    too, and pressing Stop used to close them all without saving (win_apps.own_process_tree leaves them alone).
-    Bounded: a stuck taskkill must never freeze the dashboard; a direct kill is the fallback.
+    Do not enumerate Pixie instances by executable name: license URI launches
+    and independent installations can have a different live dashboard/agent.
+    Popen retains the original process handle even if Windows reuses its PID.
+    Never use taskkill /T (which also closes applications opened for the user).
     """
-    if not pid:
+    if proc is None or proc.poll() is not None:
         return False
+    pid = proc.pid
+    helpers = []
     try:
         import win_apps
-        pids = win_apps.own_process_tree(int(pid))
-    except Exception:
-        pids = [int(pid)]
-    args = ["taskkill", "/F"]
-    for one in pids:
-        args += ["/PID", str(one)]
-    try:
-        proc = subprocess.run(
-            args,
-            capture_output=True, text=True,
-            encoding="utf-8", errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            timeout=10,
-        )
-        if proc.returncode == 0:
-            return True
+        helpers = [one for one in win_apps.own_process_tree(pid) if one != pid]
     except Exception:
         pass
+    if helpers and proc.poll() is None:
+        try:
+            args = ["taskkill", "/F"]
+            for helper in helpers:
+                args += ["/PID", str(helper)]
+            subprocess.run(
+                args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=10,
+            )
+        except Exception:
+            pass
     try:
-        os.kill(int(pid), signal.SIGTERM)   # TerminateProcess on Windows
+        if proc.poll() is None:
+            proc.kill()   # the owned process handle, not a possibly reused PID
         return True
     except Exception:
         return False
-
-
-def _kill_all_pixie_agents() -> bool:
-    """Ends every other Pixie agent process, so that closing the window leaves nothing hanging in Task Manager."""
-    pids: list[int] = []
-    if getattr(sys, "frozen", False):
-        try:
-            import win_apps
-            pids = [pid for pid, (_parent, exe) in win_apps.process_table().items() if exe == "pixie.exe"]
-        except Exception:
-            pids = []
-    else:
-        # Running from source: only python processes that run THIS main.py with --agent. (wmic, used before, is gone
-        # from new Windows 11 builds, and it matched any program with an --agent option.)
-        try:
-            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py").replace("'", "''")
-            query = ("Get-CimInstance Win32_Process -Filter \"name like 'python%'\" | Where-Object { $_.CommandLine -and "
-                     f"$_.CommandLine.Contains('{script}') -and $_.CommandLine.Contains('{AGENT_ARG}') }} | "
-                     "ForEach-Object { $_.ProcessId }")
-            out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
-                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=10)
-            pids = [int(line) for line in (out.stdout or "").split() if line.isdigit()]
-        except Exception:
-            pids = []
-    killed_any = False
-    for pid in pids:
-        if pid != os.getpid() and _kill_agent_tree(pid):
-            killed_any = True
-    return killed_any
 
 
 # The home column: a transparent scrollable area that follows live theme switches (moved to ui_theme).
@@ -404,7 +373,7 @@ class Dashboard(ctk.CTk):
             # Follow the project's engine version until the user picks one by hand.
             self.data = update_config(ue_version=project_version)
         self.ue_version_var = ctk.StringVar(value=ue_versions.selected_version(self.data))
-        self._ue_menu_var = ctk.StringVar(value=f"UE {self.ue_version_var.get()}")
+        self._ue_menu_var = ctk.StringVar(value=f"UE {self.ue_version_var.get()}" if self.data.get("ue_version_user_set") else "Auto")
         theme.option_menu(
             row, values=["Auto"]+[f"UE {v}" for v in versions], width=104,
             variable=self._ue_menu_var, command=self._on_ue_version_pick,
@@ -418,20 +387,27 @@ class Dashboard(ctk.CTk):
         self._ensure_plugin()
         def follow():
             fresh=load_config()
-            for field in ("ue_project_path","ue_version","ue_version_user_set"):
+            for field in ("ue_project_path","ue_project_manual","ue_version","ue_version_user_set"):
                 self.data[field]=fresh.get(field)
             v=ue_versions.selected_version(fresh)
             self.ue_version_var.set(v)
-            self._ue_menu_var.set(f"UE {v}")
+            self._ue_menu_var.set(f"UE {v}" if fresh.get("ue_version_user_set") else "Auto")
             card.after(2500,follow)
         card.after(2500,follow)
 
     def _on_ue_version_pick(self, label: str):
-        if label=="Auto":
-            self.data=update_config(ue_version_user_set=False,ue_project_manual=False)
+        if label == "Auto":
+            # "Auto" refers to Unreal ENGINE VERSION only, not project choice.
+            version = ue_versions.best_version_for_project(self.data.get("ue_project_path"))
+            changes = {"ue_version_user_set": False}
+            if version:
+                changes["ue_version"] = version
+            self.data = update_config(**changes)
+            self.ue_version_var.set(ue_versions.selected_version(self.data))
+            self._ensure_plugin()
             return
         version = label.replace("UE", "").strip()
-        if version == self.ue_version_var.get():
+        if version == self.ue_version_var.get() and self.data.get("ue_version_user_set"):
             return
         self.ue_version_var.set(version)
         self.data = update_config(ue_version=version, ue_version_user_set=True)
@@ -708,7 +684,7 @@ class Dashboard(ctk.CTk):
         if self._update_status_label is not None:
             self._update_status_label.pack_forget()
         self._render_update_progress()
-        dest = updates.user_backup_dir().parent / "updates" / updates.INSTALLER_NAME
+        dest = updates.update_download_path(BASE_DIR)
         last = {"t": 0.0}
 
         def on_progress(done, total):
@@ -716,18 +692,18 @@ class Dashboard(ctk.CTk):
             if now - last["t"] < 0.15 and done != total:
                 return      # ~7 repaints a second is plenty
             last["t"] = now
-            self._ui_call(lambda: self._on_update_progress(done, total))
+            self._ui_call(lambda: self._on_update_progress(done, total, cancel))
 
         def work():
             try:
                 path = updates.download_file(updates.installer_urls(version), dest, on_progress, cancel)
             except updates.DownloadCancelled:
-                self._ui_call(lambda: self._on_update_failed(""))
+                self._ui_call(lambda: self._on_update_failed("", cancel))
                 return
             except Exception:
-                self._ui_call(lambda: self._on_update_failed("update_download_failed"))
+                self._ui_call(lambda: self._on_update_failed("update_download_failed", cancel))
                 return
-            self._ui_call(lambda: self._on_update_downloaded(path))
+            self._ui_call(lambda: self._on_update_downloaded(path, cancel))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -737,30 +713,38 @@ class Dashboard(ctk.CTk):
         except Exception:
             pass    # the window is gone
 
-    def _on_update_progress(self, done, total):
-        if not self._app_updating or not self.winfo_exists():
+    def _on_update_progress(self, done, total, cancel=None):
+        if (cancel is not None and cancel is not self._update_cancel) or not self._app_updating or not self.winfo_exists():
             return
         self._update_bytes = (done, total)
         self._paint_update_progress()
 
     def _cancel_app_update(self):
-        if self._update_cancel is not None:
+        if self._update_phase == "downloading" and self._update_cancel is not None:
             self._update_cancel.set()
 
-    def _on_update_failed(self, key: str):
-        if not self.winfo_exists():
+    def _on_update_failed(self, key: str, cancel=None):
+        if (cancel is not None and cancel is not self._update_cancel) or not self.winfo_exists():
             return
         self._app_updating = False
         self._update_phase = ""
+        self._update_cancel = None
         view = updates.banner_view(self._update_info, self._lang, self._app_version) if self._update_info else None
         if view is not None and self._update_buttons is not None:
             self._render_update_buttons(view["buttons"])
         if key:
             self._set_update_status(_loc(key, self._lang))
 
-    def _on_update_downloaded(self, path):
-        """The installer is here: save the settings aside, start it silently and close Pixie for it."""
-        if not self.winfo_exists():
+    def _on_update_downloaded(self, path, cancel=None):
+        """Install only the active, uncancelled download; never launch a stale callback."""
+        if cancel is None:
+            cancel = self._update_cancel
+        if cancel is not self._update_cancel or not self._app_updating or not self.winfo_exists():
+            updates._remove_quietly(path)
+            return
+        if cancel is not None and cancel.is_set():
+            updates._remove_quietly(path)
+            self._on_update_failed("", cancel)
             return
         self._update_phase = "installing"
         self._paint_update_progress()
@@ -769,12 +753,19 @@ class Dashboard(ctk.CTk):
             updates.backup_user_data(BASE_DIR, from_version=self._app_version,
                                      to_version=self._update_info.app_latest if self._update_info else "")
         except Exception:
-            pass    # the installer keeps these files anyway: the backup is only a spare copy
+            # Do not risk settings without a valid recovery copy.
+            updates._remove_quietly(path)
+            self._on_update_failed("update_start_failed", cancel)
+            return
+        if cancel is not self._update_cancel or (cancel is not None and cancel.is_set()) or not self.winfo_exists():
+            updates._remove_quietly(path)
+            self._on_update_failed("", cancel)
+            return
         try:
-            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
             subprocess.Popen(updates.installer_command(path, BASE_DIR), close_fds=True, creationflags=flags)
         except Exception:
-            self._on_update_failed("update_start_failed")
+            self._on_update_failed("update_start_failed", cancel)
             return
         # The installer replaces the files of this very program: leave right away (it restarts Pixie).
         self.after(800, self._on_exit)
@@ -1449,7 +1440,7 @@ class Dashboard(ctk.CTk):
 
     def _exit_message(self):
         code=getattr(self,"_agent_exit_code",None)
-        text="Pixie остановилась. Подробности в pixie_agent.log" if self._lang=="ru" else "Pixie stopped. See pixie_agent.log"
+        text = _loc("agent_exit_log", self._lang)
         return text if code is None else f"{text} (0x{code & 0xffffffff:08X})"
 
     def _on_start_stop(self):
@@ -1491,15 +1482,30 @@ class Dashboard(ctk.CTk):
         self._poll_loading()
 
     def _stop_agent(self):
-        """Stops the agent (keeps the app running). Never blocks the dashboard's Tk loop."""
+        """Stop the owned agent without permitting a second start until it exits."""
         self._hide_loading()
-        self._agent_expected = False
-        pid = self._agent_pid
-        self._agent_proc = None
-        self._agent_pid = None
-        if pid:
-            threading.Thread(target=_kill_agent_tree, args=(pid,), name="pixie-agent-stop", daemon=True).start()
-        self._refresh_agent_state()
+        self._agent_expected=False
+        proc=self._agent_proc
+        if proc is None or proc.poll() is not None:
+            self._refresh_agent_state()
+            return
+        if getattr(self,"_stopping_agent",None) is proc:
+            return
+        self._stopping_agent=proc
+        # Keep the Popen until it really exits: Start and Restart cannot
+        # race the asynchronous kill and create a second active worker.
+        threading.Thread(target=_kill_agent_tree,args=(proc,),name="pixie-agent-stop",daemon=True).start()
+        deadline=time.monotonic()+15
+        def finish_stop():
+            if self._agent_proc is not proc:
+                self._stopping_agent=None
+                return
+            if proc.poll() is not None or time.monotonic()>=deadline:
+                self._stopping_agent=None
+                self._refresh_agent_state()
+                return
+            self.after(150,finish_stop)
+        self.after(150,finish_stop)
 
     def _poll_agent(self):
         """Periodically (every 2 s) checks whether the agent is alive and updates the button."""
@@ -1735,9 +1741,11 @@ class Dashboard(ctk.CTk):
         deadline = time.monotonic() + 8
 
         def wait():
-            if old is not None and old.poll() is None and time.monotonic() < deadline:
-                self.after(150, wait)
-            elif not self._is_agent_running():
+            if old is not None and old.poll() is None:
+                if time.monotonic()<deadline:
+                    self.after(150,wait)
+                return
+            if not self._is_agent_running():
                 self._start_agent()
 
         wait()
@@ -1768,20 +1776,18 @@ class Dashboard(ctk.CTk):
             self._show_update_banner(self._update_info)
 
     def _on_exit(self):
-        """Closing with the X: kill ALL agent processes and exit."""
+        """Closing with the X: finish this dashboard's own agent, if any."""
         # The setup page may be waiting for a key check or downloading a model list: stop it first
         self._close_setup_page()
         if self._update_cancel is not None:
             self._update_cancel.set()      # a Pixie update still downloading stops with the window
 
-        # Forcefully kill all Pixie agent processes (including their child tree)
-        _kill_all_pixie_agents()
-
-        # If the agent was started by this dashboard, also finish off its PID
-        if self._agent_pid:
-            _kill_agent_tree(self._agent_pid)
-            self._agent_proc = None
-            self._agent_pid = None
+        # The Popen belongs to this dashboard, not to another Pixie window.
+        proc = self._agent_proc
+        self._agent_proc = None
+        self._agent_pid = None
+        if proc is not None:
+            _kill_agent_tree(proc)
 
         self.action = "exit"
         self.destroy()

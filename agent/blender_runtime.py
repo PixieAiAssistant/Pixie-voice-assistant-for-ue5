@@ -12,6 +12,7 @@ import re
 import stat
 import subprocess
 import zipfile
+import uuid
 
 PACKAGE = "Blender-portable"
 VERSION = (4, 5, 9)
@@ -148,8 +149,17 @@ def _extract(root, archive, stop, progress):
     root = Path(root).resolve()
     base = _safe_under(root / "blender", root)
     final = _safe_under(base / STEM, root)
-    if final.exists():
-        raise ValueError("Existing portable Blender folder is incomplete; choose another model location")
+    repair = final.exists()
+    if repair:
+        # Only a positively identified Pixie-owned folder may be replaced.
+        # Unknown or unmarked user folders are never moved or overwritten.
+        marker=_safe_under(final/MARKER,root)
+        try:
+            owned=(not marker.is_symlink() and json.loads(marker.read_text("utf8"))=={"sha256":SHA256})
+        except (OSError,ValueError,TypeError):
+            owned=False
+        if not owned:
+            raise ValueError("Existing portable Blender folder is incomplete or unmanaged; choose another model location")
     stage = _safe_under(base / (".staging-" + STEM), root)
     stage.mkdir(exist_ok=True, parents=True)
     with zipfile.ZipFile(archive) as z:
@@ -203,12 +213,29 @@ def _extract(root, archive, stop, progress):
     if not exe:
         raise ValueError("Portable Blender failed its CLI version check")
     (extracted / MARKER).write_text(json.dumps({"sha256": SHA256}), encoding="utf-8")
-    extracted.rename(final)
+    if stop.is_set():
+        raise InterruptedError("Paused")
+    backup=None
+    if repair:
+        # Validate a complete replacement before moving the old copy.
+        backup=_safe_under(base/(STEM+".pixie-corrupt-"+uuid.uuid4().hex),root)
+        final.rename(backup)
+    try:
+        extracted.rename(final)
+        installed=_validated(final/"blender.exe")
+        if not installed:
+            raise ValueError("Portable Blender failed post-replacement version check")
+    except (OSError,ValueError):
+        if backup is not None:
+            if final.exists():
+                final.rename(_safe_under(base/(STEM+".pixie-failed-"+uuid.uuid4().hex),root))
+            backup.rename(final)
+        raise
     try:
         stage.rmdir()
     except OSError:
         pass
-    return _validated(final / "blender.exe")
+    return installed
 
 
 def ensure_blender(root, stop, progress, install):
