@@ -214,3 +214,82 @@ def test_edit_pipeline_reuses_exact_image_before_any_heavy_stage(tmp_path,monkey
     else:
         assert scripts[:3]==["v3_reference.py","v3_reference.py","v3_tile.py"]
         assert "make it darker" in " ".join(calls[2][1])
+
+@pytest.mark.parametrize("answer,route",[
+    ("one","tile"),("multiple","unique"),("uncertain","unique"),(None,"tile"),(None,"unique")
+])
+@pytest.mark.parametrize("edit",[False,True])
+def test_attached_photo_approved_then_classified_before_mesh(tmp_path,monkeypatch,answer,route,edit):
+    import time,sys
+    import local_assets as la
+    import content_tools as ct
+    python=Path(sys.executable)
+    root=tmp_path/"pack";root.mkdir()
+    (root/".pixie-local-v1").write_text("sg")
+    source=tmp_path/"attached.png";source.write_bytes(b"attached exact image")
+    calls=[]
+    class Proc:
+        returncode=0
+        def __init__(self,cmd,**kwargs):
+            cmd=list(map(str,cmd))
+            script=next(Path(x).name for x in cmd if x.endswith(".py"))
+            calls.append((script,cmd))
+            if "--photo" in cmd:
+                path=Path(cmd[cmd.index("--photo")+2])
+                path.mkdir(parents=True,exist_ok=True)
+                assert Path(cmd[cmd.index("--photo")+1])==source
+                (path/"reference.png").write_bytes(b"prepared approved photo")
+                (path/"cut.png").write_bytes(b"prepared cutout")
+            if script=="v3_reference.py":
+                assert edit and "--edit" in cmd
+                path=Path(cmd[cmd.index(str(root/"models"))+1])
+                assert Path(cmd[cmd.index("--edit")+1]).read_bytes()==b"prepared approved photo"
+                (path/"reference-original.png").write_bytes(b"edited approved photo")
+                (path/"cut.png").write_bytes(b"edited cutout")
+            if "--output" in cmd:
+                assert "--photo" not in cmd  # no forced unique in local fallback
+                path=Path(cmd[cmd.index("--output")+1])
+                path.write_text(json.dumps({"route":route,"material_brief":"uniform white marble" if route=="tile" else None}))
+        def poll(self):return self.returncode
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+    approved=b"edited approved photo" if edit else b"prepared approved photo"
+    def approve(image,prompt,check,**kw):
+        assert image.read_bytes()==approved
+        assert len(calls)==1+int(edit) and "--photo" in calls[0][1]
+        return True
+    def classify(image,check):
+        assert image.read_bytes()==approved
+        assert len(calls)==1+int(edit)
+        return answer
+    monkeypatch.setattr("licensing.is_pro_active",lambda:True)
+    monkeypatch.setattr("local_materials.enabled",lambda:True)
+    monkeypatch.setattr(la,"runtime",lambda:(python,root,root/"sd"))
+    monkeypatch.setattr(la,"v3_runtime",lambda *a:(root/"v3",python))
+    monkeypatch.setattr("blender_runtime.resolve_blender",lambda *a:root/"Blender")
+    monkeypatch.setattr("pixie_files.reference",lambda _:source)
+    monkeypatch.setattr("asset_preview.BROKER.wait",approve)
+    classifier=Mock(side_effect=classify)
+    monkeypatch.setattr("live_texture_route.BROKER.request",classifier)
+    monkeypatch.setattr(ct,"_project_dir",lambda:tmp_path)
+    monkeypatch.setattr("ml_install.gpu_info",lambda:dict(free=10000,available=6000,commit_free=7500))
+    monkeypatch.setattr(la.subprocess,"Popen",Proc)
+    monkeypatch.setattr(la.jobs,"attach_process",lambda *a:True)
+    submit=Mock(return_value=Mock(id=42))
+    monkeypatch.setattr(la.jobs,"submit",submit)
+    la.submit(dict(prompt="statue from my photo",surface="uniform white marble",reference="attached",edit_reference=edit,import_to_ue=False))
+    result=submit.call_args.args[2](Mock(cancel_requested=False,created=time.time()))
+    assert result[0],result
+    classifier.assert_called_once()
+    scripts=[script for script,_ in calls]
+    assert scripts.count("v3_reference.py")==int(edit) # only redraw when explicitly requested
+    tile_calls=[(i,cmd) for i,(script,cmd) in enumerate(calls) if script=="flux_worker.py" and "--surface" in cmd]
+    if route=="tile":
+        assert len(tile_calls)==1
+        i,cmd=tile_calls[0]
+        assert "--edit" in cmd and Path(cmd[cmd.index("--edit")+1]).read_bytes()==approved
+        assert "swatch" in cmd[-1]
+        assert i<next(i for i,(_,cmd) in enumerate(calls) if "--mesh" in cmd)
+        assert "v3_albedo.py" not in scripts
+    else:
+        assert not tile_calls and "v3_albedo.py" in scripts

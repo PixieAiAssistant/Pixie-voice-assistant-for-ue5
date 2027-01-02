@@ -522,10 +522,10 @@ def submit(args):
         def execute_stage(label,script,params,attempt):
             env["PIXIE_PRESSURE_RETRY"]=str(attempt)
             job.add_progress(label)
-            if script=="v3_tile.py" and params[0]=="assess" and not photo and texture_mode!="unique":
+            if script=="v3_tile.py" and params[0]=="assess" and texture_mode!="unique":
                 from live_texture_route import BROKER, route_from_answer
-                image=folder/"reference-original.png"
-                if not image.is_file():image=folder/"cut.png"
+                from asset_preview import reference_identity
+                image,_=reference_identity(folder)
                 started=time.monotonic()
                 job.add_progress("Pixie: analyzing reference material")
                 answer=BROKER.request(image,check)
@@ -670,8 +670,9 @@ def submit(args):
                 route_args=["assess","--prompt",prompt,"--surface",reviewed_surface,
                             "--reference",folder/"cut.png","--mode",texture_mode,
                             "--output",route_path]
-                if photo:
-                    route_args+=["--photo",photo]
+                # The cutout is already prepared and approved, whether it came
+                # from FLUX or a supplied photo. Run the same visual fallback;
+                # do not pass the obsolete photo veto to the legacy worker.
                 stage("Assessing reference material","v3_tile.py",*route_args)
                 try:
                     route=json.loads(route_path.read_text("utf8"))
@@ -679,7 +680,7 @@ def submit(args):
                         raise ValueError("Invalid texture-route checkpoint")
                 except (OSError,ValueError,TypeError) as exc:
                     raise ValueError("Missing or invalid texture-route checkpoint") from exc
-                tile=(route["route"]=="tile" and texture_mode!="unique" and not photo)
+                tile=(route["route"]=="tile" and texture_mode!="unique")
                 chosen_policy=revised_policy
                 if tile:
                     material=str(route.get("material_brief") or "").strip()
@@ -687,7 +688,20 @@ def submit(args):
                         raise ValueError("Invalid homogeneous material checkpoint")
                     from v3_tile import resolve_tile_policy
                     chosen_policy=resolve_tile_policy(prompt,material,revised_policy)
-                    stage("FLUX surface","flux_worker.py","--surface",sd,root/"models",folder/"surface","--",material)
+                    if photo:
+                        # Use the exact approved photo (or edited photo) as the
+                        # FLUX image reference; make a flat material swatch,
+                        # never draw the object itself into its tile.
+                        from asset_preview import reference_identity
+                        image,_=reference_identity(folder)
+                        tile_prompt=("Extract the single surface material visible on the object in the supplied image. "
+                                     "Create a flat, full-frame, seamless repeating material swatch matching its color, grain and finish. "
+                                     "Do not draw the object, its silhouette, shape, geometry, background, or cast shadows. "
+                                     "Material description: "+material)
+                        stage("FLUX surface","flux_worker.py","--surface",sd,root/"models",folder/"surface",
+                              "--edit",image,"--",tile_prompt)
+                    else:
+                        stage("FLUX surface","flux_worker.py","--surface",sd,root/"models",folder/"surface","--",material)
                 stage("TripoSG","flux_worker.py","--mesh",root/"meshSG")
                 stage("Cleaning hidden shells","v3_mesh.py","preclean",folder)
                 stage("Direct3D-V3 geometry","v3_geometry.py",v3root,folder)
